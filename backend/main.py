@@ -11,9 +11,15 @@ import uuid
 import time
 import base64
 import shutil
+import concurrent.futures
+from functools import partial
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# 设置线程池大小
+MAX_WORKERS = 4
+thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
 
 app = Flask(__name__)
 CORS(app)
@@ -375,7 +381,7 @@ def get_lora_files():
     try:
         config = load_config()
         base_path = config.get('lora_path', '')
-        sub_path = request.args.get('path', '').strip('/')  # 修改这里
+        sub_path = request.args.get('path', '').strip('/')
 
         if not base_path or not os.path.exists(base_path):
             return jsonify({'error': 'Invalid base path'}), 404
@@ -390,32 +396,21 @@ def get_lora_files():
         lora_files = []
         files = os.listdir(current_path)
 
-        def process_lora_info(lora_info):
-            # 如果配置中标记为兼容 Illustrious，添加到元数据中
-            if lora_info.get('config', {}).get('works_in_illustrious'):
-                if 'metadata' not in lora_info:
-                    lora_info['metadata'] = {}
-                # 添加 Illustrious 到 model_info 列表中
-                if 'model_info' not in lora_info['metadata']:
-                    lora_info['metadata']['model_info'] = []
-                if 'SDXL-Illustrious' not in lora_info['metadata']['model_info']:
-                    lora_info['metadata']['model_info'].append('SDXL-Illustrious')
-            return lora_info
+        def process_lora_file(file):
+            try:
+                if not file.endswith('.safetensors'):
+                    return None
 
-        for file in files:
-            if file.endswith('.safetensors'):
                 base_name = file[:-11]
                 full_path = os.path.join(current_path, file)
 
                 metadata = get_lora_metadata(full_path)
 
                 # 检查相关文件
-                preview_file = next((f for f in files if f.startswith(
-                    base_name) and f.endswith('.png')), None)
-                config_file = next((f for f in files if f.startswith(
-                    base_name) and f.endswith('.json')), None)
+                preview_file = next((f for f in files if f.startswith(base_name) and f.endswith('.png')), None)
+                config_file = next((f for f in files if f.startswith(base_name) and f.endswith('.json')), None)
 
-                # 获取或创建空的配置数据
+                # 获取配置数据
                 config_data = {}
                 if config_file:
                     config_path = os.path.join(current_path, config_file)
@@ -428,13 +423,27 @@ def get_lora_files():
                     'has_config': bool(config_file),
                     'preview_path': f'/preview?path={sub_path}&file={preview_file}' if preview_file else None,
                     'metadata': metadata,
-                    'config': config_data  # 即使没有配置文件也返回空对象
+                    'config': config_data
                 }
                 
                 # 处理 Illustrious 兼容信息
                 lora_info = process_lora_info(lora_info)
-                lora_info = add_click_count_to_lora_info(lora_info)
-                lora_files.append(lora_info)
+                return add_click_count_to_lora_info(lora_info)
+            except Exception as e:
+                logger.error(f"Error processing lora file {file}: {e}")
+                return None
+
+        # 使用线程池并行处理所有文件
+        futures = [thread_pool.submit(process_lora_file, file) for file in files]
+        
+        # 收集结果
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                result = future.result()
+                if result:
+                    lora_files.append(result)
+            except Exception as e:
+                logger.error(f"Error collecting lora file result: {e}")
 
         return jsonify({
             'lora_files': lora_files,
@@ -704,9 +713,42 @@ def scan_all_loras():
             return jsonify({'error': 'Invalid base path'}), 404
 
         all_lora_files = []
-        search_term = normalize_search_term(request.args.get('search_term'))  # 添加搜索词参数
+        search_term = normalize_search_term(request.args.get('search_term'))
+
+        def process_lora_file(directory, item, relative_path):
+            try:
+                full_path = os.path.join(directory, item)
+                base_name = item[:-11]  # 移除 .safetensors 后缀
+                metadata = get_lora_metadata(full_path)
+
+                # 检查相关文件
+                dir_files = os.listdir(directory)
+                preview_file = next((f for f in dir_files if f.startswith(base_name) and f.endswith('.png')), None)
+                config_file = next((f for f in dir_files if f.startswith(base_name) and f.endswith('.json')), None)
+
+                # 获取配置数据
+                config_data = {}
+                if config_file:
+                    config_path = os.path.join(directory, config_file)
+                    config_data = get_lora_config(config_path)
+
+                lora_info = {
+                    'name': item,
+                    'base_name': base_name,
+                    'has_preview': bool(preview_file),
+                    'has_config': bool(config_file),
+                    'preview_path': f'/preview?path={relative_path}&file={preview_file}' if preview_file else None,
+                    'metadata': metadata,
+                    'config': config_data,
+                    'relative_path': relative_path
+                }
+                return add_click_count_to_lora_info(lora_info, search_term)
+            except Exception as e:
+                logger.error(f"Error processing lora file {item}: {e}")
+                return None
 
         def scan_directory(directory, relative_path=''):
+            lora_tasks = []
             try:
                 for item in os.listdir(directory):
                     full_path = os.path.join(directory, item)
@@ -716,32 +758,20 @@ def scan_all_loras():
                         # 递归扫描子目录
                         scan_directory(full_path, item_relative_path)
                     elif item.endswith('.safetensors'):
-                        # 处理 LoRA 文件
-                        base_name = item[:-11]
-                        metadata = get_lora_metadata(full_path)
+                        # 将 LoRA 文件处理添加到任务列表
+                        lora_tasks.append(
+                            thread_pool.submit(process_lora_file, directory, item, relative_path)
+                        )
 
-                        # 检查相关文件
-                        preview_file = next((f for f in os.listdir(directory) if f.startswith(base_name) and f.endswith('.png')), None)
-                        config_file = next((f for f in os.listdir(directory) if f.startswith(base_name) and f.endswith('.json')), None)
+                # 等待所有任务完成并收集结果
+                for future in concurrent.futures.as_completed(lora_tasks):
+                    try:
+                        result = future.result()
+                        if result:
+                            all_lora_files.append(result)
+                    except Exception as e:
+                        logger.error(f"Error collecting lora file result: {e}")
 
-                        # 获取配置数据
-                        config_data = {}
-                        if config_file:
-                            config_path = os.path.join(directory, config_file)
-                            config_data = get_lora_config(config_path)
-
-                        lora_info = {
-                            'name': item,
-                            'base_name': base_name,
-                            'has_preview': bool(preview_file),
-                            'has_config': bool(config_file),
-                            'preview_path': f'/preview?path={relative_path}&file={preview_file}' if preview_file else None,
-                            'metadata': metadata,
-                            'config': config_data,
-                            'relative_path': relative_path  # 添加相对路径信息
-                        }
-                        lora_info = add_click_count_to_lora_info(lora_info, search_term)
-                        all_lora_files.append(lora_info)
             except Exception as e:
                 logger.error(f"Error scanning directory {directory}: {e}")
 
@@ -1029,6 +1059,18 @@ def move_lora():
     except Exception as e:
         logger.error(f"Error moving lora files: {str(e)}")
         return jsonify({'error': str(e)}), 500
+
+def process_lora_info(lora_info):
+    # 如果配置中标记为兼容 Illustrious，添加到元数据中
+    if lora_info.get('config', {}).get('works_in_illustrious'):
+        if 'metadata' not in lora_info:
+            lora_info['metadata'] = {}
+        # 添加 Illustrious 到 model_info 列表中
+        if 'model_info' not in lora_info['metadata']:
+            lora_info['metadata']['model_info'] = []
+        if 'SDXL-Illustrious' not in lora_info['metadata']['model_info']:
+            lora_info['metadata']['model_info'].append('SDXL-Illustrious')
+    return lora_info
 
 if __name__ == '__main__':
     try:
