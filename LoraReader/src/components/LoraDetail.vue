@@ -1,586 +1,1090 @@
 <script setup>
-import { defineProps, defineEmits, ref, onMounted, watch } from 'vue';
-import '@/assets/styles/LoraDetail.css';
+import { ref, computed, onMounted, watch } from 'vue';
 import { globalState } from '../utils/globalVar';
-import CostumeDisplay from './CostumeDisplay.vue';
+import { mergePrompts, copyToClipboard } from '../utils/promptMerger.js';
+import '@/assets/styles/LoraDetail.css';
 
 const props = defineProps({
-    lora: {
-        type: Object,
-        required: false, // 改为不必需
-        default: () => ({}) // 提供默认值
-    },
-    show: {
-        type: Boolean,
-        default: false
-    },
-    currentPath: {  // 添加当前路径属性
-        type: String,
-        required: true
-    }
+  lora: { type: Object, required: false, default: () => ({}) },
+  show: { type: Boolean, default: false },
+  currentPath: { type: String, required: true }
 });
 
 const emit = defineEmits(['close']);
+
+// Tab management
+const activeTab = ref('costumes'); // 'info', 'config', 'costumes'
+const tabs = [
+  { id: 'costumes', label: '👗 服装', count: 0 },
+  { id: 'config', label: '⚙️ 配置' },
+  { id: 'info', label: '📋 信息' }
+];
+
+// Preview gallery
 const currentPreviewIndex = ref(0);
 const previews = ref([]);
-const showUploadBox = ref(false);
-const isHovering = ref(false);
-const isUploading = ref(false);
-const uploadProgress = ref(0);
+
+// Costume display
+const selectedCostumeIndex = ref(0);
+const showCopiedToast = ref(false);
+const copiedType = ref('');
+
+// Config editing
 const isEditing = ref(false);
 const editedConfig = ref(null);
-const showCopySuccess = ref(false);
-const showCostumeEditor = ref(false);
-
-// 添加基础模型列表状态
 const baseModels = ref([]);
 const selectedBaseModel = ref('');
 
-// 重置状态的函数
-function resetState() {
-    currentPreviewIndex.value = 0;
-    previews.value = [];
-    if (props.lora?.has_preview) {  // 添加可选链操作符
-        previews.value = [props.lora.preview_path];
-    }
-}
-
-// 监听 lora 的变化
-watch(() => props.lora, async (newLora) => {
-    if (!newLora) return; // 添加空值检查
-    resetState();
-    if (newLora.has_preview) {
-        await loadPreviews();
-    }
-}, { deep: true });
-
-// 修改 onMounted
-onMounted(async () => {
-    if (!props.lora) return; // 添加空值检查
-    resetState();
-    if (props.lora.has_preview) {
-        await loadPreviews();
-    }
-    loadBaseModels();
+// Computed
+const costumes = computed(() => props.lora?.costumes || []);
+const selectedCostume = computed(() => costumes.value[selectedCostumeIndex.value]);
+const costumePreviews = computed(() => selectedCostume.value?.previews || []);
+const currentCostumePreview = computed(() => {
+  if (costumePreviews.value.length === 0) return null;
+  return costumePreviews.value[currentPreviewIndex.value];
 });
 
-async function loadPreviews() {
-    try {
-        const params = new URLSearchParams({
-            name: props.lora.base_name,
-            path: props.currentPath // 使用当前路径
-        }).toString();
-        
-        const response = await fetch(`http://localhost:5000/previews?${params}`);
-        const data = await response.json();
-        if (data.previews.length > 0) {
-            // 确保主预览图在第一位
-            const mainPreview = props.lora.preview_path;
-            const otherPreviews = data.previews.filter(p => p !== mainPreview);
-            previews.value = [mainPreview, ...otherPreviews];
-        }
-    } catch (error) {
-        console.error('获取预览图列表失败:', error);
-    }
-}
+// Update tab counts
+watch(costumes, (newVal) => {
+  const costumesTab = tabs.find(t => t.id === 'costumes');
+  if (costumesTab) costumesTab.count = newVal.length;
+}, { immediate: true });
 
-async function setAsMainPreview() {
-    try {
-        const response = await fetch('http://localhost:5000/swap-preview', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                path: props.currentPath,
-                lora_name: props.lora.base_name,
-                preview_index: currentPreviewIndex.value
-            })
-        });
-
-        if (response.ok) {
-            // 重新加载预览图列表
-            await loadPreviews();
-            // 重置索引到第一张
-            currentPreviewIndex.value = 0;
-        } else {
-            alert('设置主预览图失败');
-        }
-    } catch (error) {
-        console.error('设置主预览图失败:', error);
-        alert('设置主预览图失败');
-    }
-}
-
+// Methods
 function handleOverlayClick(e) {
-    if (e.target.classList.contains('lora-overlay')) {
-        emit('close');
-    }
-}
-
-function previousPreview() {
-    if (currentPreviewIndex.value > 0) {
-        currentPreviewIndex.value--;
-    }
+  if (e.target.classList.contains('overlay')) emit('close');
 }
 
 function nextPreview() {
-    if (currentPreviewIndex.value < previews.value.length - 1) {
-        currentPreviewIndex.value++;
-    }
+  if (currentPreviewIndex.value < previews.value.length - 1) currentPreviewIndex.value++;
 }
 
-function toggleUploadBox() {
-    showUploadBox.value = !showUploadBox.value;
+function prevPreview() {
+  if (currentPreviewIndex.value > 0) currentPreviewIndex.value--;
 }
 
-function handleButtonHover(enter) {
-    isHovering.value = enter;
+function selectCostume(index) {
+  selectedCostumeIndex.value = index;
+  currentPreviewIndex.value = 0;
 }
 
-async function handleDrop(e) {
-    e.preventDefault();
-    const file = e.dataTransfer.files[0];
-    if (!file.type.startsWith('image/')) {
-        alert('请上传图片文件');
-        return;
-    }
-
-    isUploading.value = true;
-    uploadProgress.value = 0;
-    
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('lora_name', props.lora.base_name);
-    formData.append('path', props.currentPath);  // 使用当前路径
-
-    try {
-        const xhr = new XMLHttpRequest();
-        xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable) {
-                uploadProgress.value = (e.loaded / e.total) * 100;
-            }
-        };
-        
-        xhr.onload = async () => {
-            if (xhr.status === 200) {
-                await loadPreviews();
-                showUploadBox.value = false;
-            } else {
-                alert('上传失败');
-            }
-            isUploading.value = false;
-        };
-        
-        xhr.onerror = () => {
-            alert('上传失败');
-            isUploading.value = false;
-        };
-        
-        xhr.open('POST', 'http://localhost:5000/upload-preview');
-        xhr.send(formData);
-    } catch (error) {
-        console.error('上传失败:', error);
-        alert('上传失败');
-        isUploading.value = false;
-    }
+function nextCostumePreview() {
+  if (currentPreviewIndex.value < costumePreviews.value.length - 1) currentPreviewIndex.value++;
 }
 
-function handleDragOver(e) {
-    e.preventDefault();
+function prevCostumePreview() {
+  if (currentPreviewIndex.value > 0) currentPreviewIndex.value--;
 }
 
-// 添加获取基础模型列表的函数
+async function copyCostumePrompt() {
+  if (!selectedCostume.value) return;
+  const success = await copyToClipboard(selectedCostume.value.prompt);
+  if (success) {
+    copiedType.value = '服装提示词';
+    showToast();
+  }
+}
+
+async function copyFullPrompt() {
+  if (!selectedCostume.value) return;
+  const activationText = props.lora?.config?.activation_text || '';
+  const merged = mergePrompts(activationText, selectedCostume.value.prompt);
+  const success = await copyToClipboard(merged);
+  if (success) {
+    copiedType.value = '完整提示词';
+    showToast();
+  }
+}
+
+function showToast() {
+  showCopiedToast.value = true;
+  setTimeout(() => showCopiedToast.value = false, 2000);
+}
+
 async function loadBaseModels() {
-    try {
-        const response = await fetch('http://localhost:5000/base-models');
-        if (response.ok) {
-            baseModels.value = await response.json();
-        }
-    } catch (error) {
-        console.error('Error loading base models:', error);
-    }
+  try {
+    const response = await fetch('http://localhost:5000/base-models');
+    if (response.ok) baseModels.value = await response.json();
+  } catch (error) {
+    console.error('Error loading base models:', error);
+  }
 }
 
-// 修改编辑模式初始化
 function startEditing() {
-    editedConfig.value = {
-        activation_text: props.lora.config?.activation_text || '',
-        preferred_weight: props.lora.config?.preferred_weight || 0,
-        notes: props.lora.config?.notes || '',
-        description: props.lora.config?.description || '',
-        base_model: props.lora.config?.base_model || props.lora.metadata?.base_model || '',
-        civitai_link: props.lora.config?.civitai_link || '',
-        works_in_illustrious: props.lora.config?.works_in_illustrious || 
-            props.lora.metadata?.base_model === 'SDXL-Illustrious'  // 添加新字段
-    };
-    selectedBaseModel.value = editedConfig.value.base_model;
-    isEditing.value = true;
+  editedConfig.value = {
+    activation_text: props.lora?.config?.activation_text || '',
+    preferred_weight: props.lora?.config?.preferred_weight || 0,
+    notes: props.lora?.config?.notes || '',
+    description: props.lora?.config?.description || '',
+    base_model: props.lora?.config?.base_model || props.lora?.metadata?.base_model || '',
+    civitai_link: props.lora?.config?.civitai_link || ''
+  };
+  selectedBaseModel.value = editedConfig.value.base_model;
+  isEditing.value = true;
 }
 
-// 修改保存配置函数
 async function saveConfig() {
-    try {
-        const configToSave = {
-            ...editedConfig.value,
-            base_model: selectedBaseModel.value
-        };
-        
-        console.log('Saving config:', {
-            path: props.currentPath,
-            lora_name: props.lora.base_name,
-            config: configToSave
-        });
+  try {
+    const configToSave = { ...editedConfig.value, base_model: selectedBaseModel.value };
+    const response = await fetch('http://localhost:5000/update-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: props.currentPath,
+        lora_name: props.lora?.base_name,
+        config: configToSave
+      })
+    });
 
-        const response = await fetch('http://localhost:5000/update-config', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                path: props.currentPath,
-                lora_name: props.lora.base_name,
-                config: configToSave
-            })
-        });
-
-        const result = await response.json();
-        
-        if (!response.ok) {
-            throw new Error(result.error || '保存失败');
-        }
-
-        // 更新本地数据
-        props.lora.config = configToSave;
-        props.lora.has_config = true;
-        
-        // 更新元数据中的基础模型（最高优先级）
-        if (props.lora.metadata) {
-            props.lora.metadata.base_model = selectedBaseModel.value;
-        }
-        
-        isEditing.value = false;
-        
-        // 添加成功提示
-        alert('配置保存成功！');
-        
-    } catch (error) {
-        console.error('保存配置失败:', error);
-        alert(error.message || '保存失败');
-    }
+    if (!response.ok) throw new Error('保存失败');
+    
+    props.lora.config = configToSave;
+    props.lora.has_config = true;
+    if (props.lora.metadata) props.lora.metadata.base_model = selectedBaseModel.value;
+    isEditing.value = false;
+    alert('配置保存成功！');
+  } catch (error) {
+    console.error('保存配置失败:', error);
+    alert(error.message || '保存失败');
+  }
 }
 
-async function copyActivationText(text) {
-    try {
-        await navigator.clipboard.writeText(text);
-        showCopySuccess.value = true;
-        setTimeout(() => {
-            showCopySuccess.value = false;
-        }, 2000);
-    } catch (err) {
-        console.error('复制失败:', err);
-    }
-}
-
-// 添加处理关闭事件的函数
-function handleClose() {
-    // 确保关闭时保留筛选状态
-    emit('close', props.lora.activeFilters);
-}
-
-// 修改图片点击处理方法
 function handleImageClick(imageUrl) {
-    globalState.openImageDetail(imageUrl); // 移除 zIndex 参数，使用栈长度来计算
+  globalState.openImageDetail(imageUrl);
 }
 
-// 监听 show 属性变化
-watch(() => props.show, (newVal) => {
-    if (!newVal) {
-        // 当面板关闭时重置状态
-        isEditing.value = false;
-        editedConfig.value = null;
+function resetState() {
+  currentPreviewIndex.value = 0;
+  selectedCostumeIndex.value = 0;
+  previews.value = [];
+  if (props.lora?.has_preview) previews.value = [props.lora.preview_path];
+}
+
+// Watch for lora changes
+watch(() => props.lora, async (newLora) => {
+  if (!newLora) return;
+  resetState();
+  if (newLora.has_preview) {
+    // Load all previews
+    try {
+      const params = new URLSearchParams({ name: newLora.base_name, path: props.currentPath }).toString();
+      const response = await fetch(`http://localhost:5000/previews?${params}`);
+      const data = await response.json();
+      if (data.previews?.length > 0) {
+        const mainPreview = newLora.preview_path;
+        const otherPreviews = data.previews.filter(p => p !== mainPreview);
+        previews.value = [mainPreview, ...otherPreviews];
+      }
+    } catch (error) {
+      console.error('获取预览图列表失败:', error);
     }
+  }
+}, { deep: true });
+
+onMounted(() => {
+  if (!props.lora) return;
+  resetState();
+  loadBaseModels();
 });
 </script>
 
 <template>
-    <Transition name="fade">
-        <div v-if="show && lora" class="overlay lora-overlay" @click="handleOverlayClick">
-            <div class="detail-card">
-                <button class="close-btn" @click="handleClose">×</button>
-                
-                <div class="content-wrapper">
-                    <div class="preview-section">
-                        <div v-if="previews.length > 0 || lora.has_preview" class="preview-container">
-                            <div class="image-wrapper" @click="handleImageClick(`http://localhost:5000${previews[currentPreviewIndex] || lora.preview_path}`)">
-                                <img :src="`http://localhost:5000${previews[currentPreviewIndex] || lora.preview_path}`" 
-                                     :alt="lora.name" 
-                                     class="preview-image"
-                                />
-                            </div>
-                            <div class="controls-wrapper">
-                                <div class="preview-controls">
-                                    <button @click="previousPreview" 
-                                            :disabled="currentPreviewIndex === 0"
-                                            class="nav-btn"
-                                            @mouseenter="handleButtonHover(true)"
-                                            @mouseleave="handleButtonHover(false)">
-                                        <span class="btn-content">←</span>
-                                        <span class="btn-tooltip">上一张</span>
-                                    </button>
-                                    <button @click="toggleUploadBox" 
-                                            class="add-btn"
-                                            @mouseenter="handleButtonHover(true)"
-                                            @mouseleave="handleButtonHover(false)">
-                                        <span class="btn-content">+</span>
-                                        <span class="btn-tooltip">添加预览图</span>
-                                    </button>
-                                    <!-- 添加设为主预览图按钮 -->
-                                    <button v-if="currentPreviewIndex > 0"
-                                            @click="setAsMainPreview"
-                                            class="set-main-btn"
-                                            @mouseenter="handleButtonHover(true)"
-                                            @mouseleave="handleButtonHover(false)">
-                                        <span class="btn-content">★</span>
-                                        <span class="btn-tooltip">设为主预览图</span>
-                                    </button>
-                                    <button @click="nextPreview" 
-                                            :disabled="currentPreviewIndex === previews.length - 1"
-                                            class="nav-btn"
-                                            @mouseenter="handleButtonHover(true)"
-                                            @mouseleave="handleButtonHover(false)">
-                                        <span class="btn-content">→</span>
-                                        <span class="btn-tooltip">下一张</span>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                        <div v-else class="no-preview">
-                            <div class="no-preview-text">无预览图</div>
-                            <div class="controls-wrapper">
-                                <button @click="toggleUploadBox" class="add-btn">+</button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="info-section">
-                        <h2 class="title">{{ lora.name.replace('.safetensors', '') }}</h2>
-                        
-                        <div class="metadata-grid">
-                            <div class="metadata-item">
-                                <span class="label">适用版本</span>
-                                <span class="value">{{ lora.metadata?.ss_base_model_version || 'Unknown' }}</span>
-                            </div>
-                            
-                            <div class="metadata-item">
-                                <span class="label">Module</span>
-                                <span class="value">{{ lora.metadata?.ss_network_module || 'N/A' }}</span>
-                            </div>
-                            
-                            <div class="metadata-item">
-                                <span class="label">Dim</span>
-                                <span class="value">{{ lora.metadata?.ss_network_dim || 'N/A' }}</span>
-                            </div>
-                            
-                            <div class="metadata-item">
-                                <span class="label">Alpha</span>
-                                <span class="value">{{ lora.metadata?.ss_network_alpha || 'N/A' }}</span>
-                            </div>
-
-                            <div class="metadata-item">
-                                <span class="label">基础模型</span>
-                                <template v-if="isEditing">
-                                    <select v-model="selectedBaseModel" class="model-select">
-                                        <option value="">-- 选择基础模型 --</option>
-                                        <option v-for="model in baseModels" 
-                                                :key="model" 
-                                                :value="model">
-                                            {{ model }}
-                                        </option>
-                                    </select>
-                                </template>
-                                <span v-else class="value">
-                                    {{ lora.config?.base_model || lora.metadata?.base_model || 'Unknown' }}
-                                </span>
-                            </div>
-                        </div>
-
-                        <!-- 修改配置信息显示部分 -->
-                        <div class="config-section">
-                            <div class="config-header">
-                                <h3>配置信息</h3>
-                                <button v-if="!isEditing" 
-                                        @click="startEditing" 
-                                        class="edit-btn">
-                                    {{ lora.has_config ? '编辑' : '创建配置' }}
-                                </button>
-                                <button v-else 
-                                        @click="saveConfig" 
-                                        class="save-btn">
-                                    保存
-                                </button>
-                            </div>
-
-                            <template v-if="isEditing">
-                                <div class="config-item">
-                                    <h3 class="config-title">触发词</h3>
-                                    <textarea 
-                                        v-model="editedConfig.activation_text"
-                                        class="config-input activation-text"
-                                        rows="3"
-                                    ></textarea>
-                                </div>
-                                
-                                <div class="config-item">
-                                    <h3 class="config-title">推荐权重</h3>
-                                    <input 
-                                        type="number" 
-                                        v-model.number="editedConfig.preferred_weight"
-                                        class="config-input weight"
-                                        step="0.1"
-                                    />
-                                </div>
-                                
-                                <div class="config-item">
-                                    <h3 class="config-title">备注</h3>
-                                    <textarea 
-                                        v-model="editedConfig.notes"
-                                        class="config-input notes"
-                                        rows="5"
-                                    ></textarea>
-                                </div>
-
-                                <div class="config-item">
-                                    <h3 class="config-title">Civitai 链接</h3>
-                                    <input 
-                                        type="text" 
-                                        v-model="editedConfig.civitai_link"
-                                        class="config-input civitai-link"
-                                        placeholder="请输入 Civitai 模型页面链接"
-                                    />
-                                </div>
-
-                                <!-- 添加 Illustrious 兼容选项 -->
-                                <div class="config-item">
-                                    <label class="illustrious-option">
-                                        <input 
-                                            type="checkbox" 
-                                            v-model="editedConfig.works_in_illustrious"
-                                            class="illustrious-checkbox"
-                                        />
-                                        <span class="illustrious-label">在 SDXL-Illustrious 中可用</span>
-                                    </label>
-                                </div>
-                            </template>
-                            <template v-else>
-                                <template v-if="lora.has_config">
-                                    <!-- ...existing config display... -->
-                                    <div v-if="lora.config.activation_text" class="config-item">
-                                        <div class="config-header">
-                                            <h3 class="config-title">触发词</h3>
-                                            <button @click="copyActivationText(lora.config.activation_text)" 
-                                                    class="copy-btn"
-                                                    :class="{ 'success': showCopySuccess }">
-                                                {{ showCopySuccess ? '已复制!' : '复制' }}
-                                            </button>
-                                        </div>
-                                        <div class="config-content activation-text">
-                                            {{ lora.config.activation_text }}
-                                        </div>
-                                    </div>
-                                    
-                                    <div v-if="lora.config.preferred_weight" class="config-item">
-                                        <h3 class="config-title">推荐权重</h3>
-                                        <div class="config-content weight">
-                                            {{ lora.config.preferred_weight }}
-                                        </div>
-                                    </div>
-                                    
-                                    <!-- 只有在没有提取出服装时才显示原始 notes -->
-                                    <div v-if="lora.config.notes && (!lora.costumes || lora.costumes.length === 0)" class="config-item">
-                                        <h3 class="config-title">备注</h3>
-                                        <div class="config-content notes">
-                                            <pre>{{ lora.config.notes }}</pre>
-                                        </div>
-                                    </div>
-
-                                    <div v-if="lora.config.description" class="config-item">
-                                        <h3 class="config-title">描述</h3>
-                                        <div class="config-content description">
-                                            {{ lora.config.description }}
-                                        </div>
-                                    </div>
-
-                                    <div v-if="lora.config.civitai_link" class="config-item">
-                                        <h3 class="config-title">Civitai 链接</h3>
-                                        <div class="config-content civitai-link">
-                                            <a :href="lora.config.civitai_link" 
-                                               target="_blank" 
-                                               rel="noopener noreferrer"
-                                               class="civitai-link">
-                                                访问 Civitai 页面
-                                            </a>
-                                        </div>
-                                    </div>
-
-                                    <!-- 显示 Illustrious 兼容状态 -->
-                                    <div v-if="lora.config.works_in_illustrious" class="config-item">
-                                        <h3 class="config-title">Illustrious 兼容性</h3>
-                                        <div class="config-content illustrious-status">
-                                            <span class="illustrious-badge">✓ 可用于 SDXL-Illustrious</span>
-                                        </div>
-                                    </div>
-                                </template>
-                                <div v-else class="no-config-message">
-                                    尚未创建配置文件，点击"创建配置"来添加触发词等信息
-                                </div>
-                            </template>
-                        </div>
-
-                        <!-- 服装配置区域 -->
-                        <CostumeDisplay
-                            v-if="lora.costumes && lora.costumes.length > 0"
-                            :lora="lora"
-                            :current-path="currentPath"
-                            @edit="showCostumeEditor = true"
-                        />
-
-                        <!-- 没有服装时的引导 -->
-                        <div v-else-if="!isEditing" class="no-costumes-section">
-                            <div class="no-costumes-content">
-                                <span class="icon">👗</span>
-                                <h4>暂无服装配置</h4>
-                                <p>为这个角色添加不同服装的提示词，方便后续使用</p>
-                                <button class="add-costume-btn" @click="showCostumeEditor = true">
-                                    添加服装配置
-                                </button>
-                            </div>
-                        </div>
-                    </div>
+  <Transition name="fade">
+    <div v-if="show && lora" class="overlay" @click="handleOverlayClick">
+      <div class="detail-card">
+        <button class="close-btn" @click="emit('close')">×</button>
+        
+        <div class="detail-layout">
+          <!-- Left: Preview Gallery -->
+          <div class="preview-column">
+            <div class="main-preview">
+              <div v-if="previews.length > 0" class="image-wrapper" @click="handleImageClick(`http://localhost:5000${previews[currentPreviewIndex]}`)">
+                <img :src="`http://localhost:5000${previews[currentPreviewIndex]}`" :alt="lora.name" class="preview-image" />
+                <div class="image-overlay">
+                  <span>🔍 查看大图</span>
                 </div>
-
-                <div v-if="showUploadBox" 
-                     class="upload-box"
-                     @drop="handleDrop"
-                     @dragover="handleDragOver">
-                    <div class="upload-content" :class="{ 'is-uploading': isUploading }">
-                        <button class="close-upload-btn" @click="toggleUploadBox">×</button> <!-- 添加关闭按钮 -->
-                        <template v-if="isUploading">
-                            <div class="upload-progress">
-                                <div class="progress-bar" :style="{ width: uploadProgress + '%' }"></div>
-                            </div>
-                            <div class="progress-text">上传中 {{ Math.round(uploadProgress) }}%</div>
-                        </template>
-                        <template v-else>
-                            将图片拖放到此处上传
-                        </template>
-                    </div>
-                </div>
+              </div>
+              <div v-else class="no-preview">
+                <span class="icon">🖼️</span>
+                <span>无预览图</span>
+              </div>
             </div>
+            
+            <!-- Preview Navigation -->
+            <div v-if="previews.length > 1" class="preview-nav">
+              <button class="nav-btn" @click="prevPreview" :disabled="currentPreviewIndex === 0">◀</button>
+              <div class="preview-indicators">
+                <span
+                  v-for="(_, idx) in previews"
+                  :key="idx"
+                  class="indicator"
+                  :class="{ active: currentPreviewIndex === idx }"
+                  @click="currentPreviewIndex = idx"
+                ></span>
+              </div>
+              <button class="nav-btn" @click="nextPreview" :disabled="currentPreviewIndex === previews.length - 1">▶</button>
+            </div>
+          </div>
+          
+          <!-- Right: Content Area -->
+          <div class="content-column">
+            <!-- Header -->
+            <div class="content-header">
+              <h1 class="lora-title">{{ lora.name.replace('.safetensors', '') }}</h1>
+              <div class="meta-badges">
+                <span class="badge model">{{ lora.metadata?.base_model || 'Unknown' }}</span>
+                <span class="badge version">SD {{ lora.metadata?.ss_base_model_version || '?' }}</span>
+                <span v-if="costumes.length > 0" class="badge costumes">👗 {{ costumes.length }}套服装</span>
+              </div>
+            </div>
+            
+            <!-- Tabs -->
+            <div class="tabs-container">
+              <div class="tabs">
+                <button
+                  v-for="tab in tabs"
+                  :key="tab.id"
+                  class="tab-btn"
+                  :class="{ active: activeTab === tab.id }"
+                  @click="activeTab = tab.id"
+                >
+                  {{ tab.label }}
+                  <span v-if="tab.count" class="tab-count">{{ tab.count }}</span>
+                </button>
+              </div>
+              
+              <!-- Tab Content -->
+              <div class="tab-content">
+                <!-- Costumes Tab -->
+                <div v-if="activeTab === 'costumes'" class="costumes-panel">
+                  <div v-if="costumes.length > 0" class="costumes-layout">
+                    <!-- Costume Selector -->
+                    <div class="costume-list">
+                      <button
+                        v-for="(costume, idx) in costumes"
+                        :key="idx"
+                        class="costume-item"
+                        :class="{ active: selectedCostumeIndex === idx }"
+                        @click="selectCostume(idx)"
+                      >
+                        <span class="costume-number">{{ idx + 1 }}</span>
+                        <span class="costume-name">{{ costume.name }}</span>
+                      </button>
+                    </div>
+                    
+                    <!-- Selected Costume Detail -->
+                    <div v-if="selectedCostume" class="costume-detail">
+                      <h3 class="detail-title">{{ selectedCostume.name }}</h3>
+                      
+                      <!-- Costume Preview -->
+                      <div class="costume-preview" v-if="costumePreviews.length > 0">
+                        <div class="preview-frame">
+                          <img :src="`http://localhost:5000${currentCostumePreview}`" :alt="selectedCostume.name" />
+                        </div>
+                        <div v-if="costumePreviews.length > 1" class="costume-preview-nav">
+                          <button @click="prevCostumePreview" :disabled="currentPreviewIndex === 0">◀</button>
+                          <span>{{ currentPreviewIndex + 1 }} / {{ costumePreviews.length }}</span>
+                          <button @click="nextCostumePreview" :disabled="currentPreviewIndex === costumePreviews.length - 1">▶</button>
+                        </div>
+                      </div>
+                      
+                      <!-- Prompt Display -->
+                      <div class="prompt-section">
+                        <label>服装提示词</label>
+                        <div class="prompt-box">
+                          <pre>{{ selectedCostume.prompt }}</pre>
+                        </div>
+                      </div>
+                      
+                      <!-- Action Buttons -->
+                      <div class="action-buttons">
+                        <button class="btn-secondary" @click="copyCostumePrompt">
+                          <span>📋</span> 复制服装提示词
+                        </button>
+                        <button class="btn-primary" @click="copyFullPrompt">
+                          <span>📋</span> 复制完整提示词
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  
+                  <!-- Empty State -->
+                  <div v-else class="empty-costumes">
+                    <div class="empty-icon">👗</div>
+                    <h3>暂无服装配置</h3>
+                    <p>为这个角色添加不同服装的提示词，方便后续使用</p>
+                    <button class="btn-primary" @click="activeTab = 'config'; startEditing()">
+                      在配置中添加
+                    </button>
+                  </div>
+                </div>
+                
+                <!-- Config Tab -->
+                <div v-if="activeTab === 'config'" class="config-panel">
+                  <div class="panel-header">
+                    <h3>配置信息</h3>
+                    <button v-if="!isEditing" class="btn-text" @click="startEditing">编辑</button>
+                    <button v-else class="btn-primary" @click="saveConfig">保存</button>
+                  </div>
+                  
+                  <div v-if="isEditing" class="edit-form">
+                    <div class="form-group">
+                      <label>触发词</label>
+                      <textarea v-model="editedConfig.activation_text" rows="3"></textarea>
+                    </div>
+                    <div class="form-row">
+                      <div class="form-group">
+                        <label>推荐权重</label>
+                        <input type="number" v-model.number="editedConfig.preferred_weight" step="0.1" />
+                      </div>
+                      <div class="form-group">
+                        <label>基础模型</label>
+                        <select v-model="selectedBaseModel">
+                          <option value="">-- 选择 --</option>
+                          <option v-for="model in baseModels" :key="model" :value="model">{{ model }}</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="form-group">
+                      <label>备注 / 服装配置</label>
+                      <textarea v-model="editedConfig.notes" rows="6" placeholder="每套服装一行：服装名: 提示词"></textarea>
+                    </div>
+                    <div class="form-group">
+                      <label>Civitai 链接</label>
+                      <input type="text" v-model="editedConfig.civitai_link" />
+                    </div>
+                  </div>
+                  
+                  <div v-else class="view-form">
+                    <div class="info-row">
+                      <span class="label">触发词</span>
+                      <span class="value">{{ lora.config?.activation_text || '未设置' }}</span>
+                    </div>
+                    <div class="info-row">
+                      <span class="label">推荐权重</span>
+                      <span class="value">{{ lora.config?.preferred_weight || '未设置' }}</span>
+                    </div>
+                    <div class="info-row">
+                      <span class="label">基础模型</span>
+                      <span class="value">{{ lora.config?.base_model || lora.metadata?.base_model || 'Unknown' }}</span>
+                    </div>
+                    <div v-if="lora.config?.civitai_link" class="info-row">
+                      <span class="label">Civitai</span>
+                      <a :href="lora.config.civitai_link" target="_blank" class="link">访问页面 →</a>
+                    </div>
+                  </div>
+                </div>
+                
+                <!-- Info Tab -->
+                <div v-if="activeTab === 'info'" class="info-panel">
+                  <div class="metadata-grid">
+                    <div class="meta-card">
+                      <span class="meta-label">适用版本</span>
+                      <span class="meta-value">{{ lora.metadata?.ss_base_model_version || 'Unknown' }}</span>
+                    </div>
+                    <div class="meta-card">
+                      <span class="meta-label">Module</span>
+                      <span class="meta-value">{{ lora.metadata?.ss_network_module || 'N/A' }}</span>
+                    </div>
+                    <div class="meta-card">
+                      <span class="meta-label">Dim</span>
+                      <span class="meta-value">{{ lora.metadata?.ss_network_dim || 'N/A' }}</span>
+                    </div>
+                    <div class="meta-card">
+                      <span class="meta-label">Alpha</span>
+                      <span class="meta-value">{{ lora.metadata?.ss_network_alpha || 'N/A' }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
-    </Transition>
+        
+        <!-- Toast -->
+        <div class="toast" :class="{ show: showCopiedToast }">
+          ✓ {{ copiedType }}已复制
+        </div>
+      </div>
+    </div>
+  </Transition>
 </template>
 
 <style scoped>
+/* ===== Overlay & Card ===== */
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(45, 52, 54, 0.7);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: var(--space-6);
+}
 
+.detail-card {
+  background: var(--bg-secondary);
+  border-radius: var(--radius-xl);
+  width: 100%;
+  max-width: 1200px;
+  max-height: 90vh;
+  overflow: hidden;
+  position: relative;
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--border-light);
+  animation: slideUp 0.4s var(--ease-spring);
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(30px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.close-btn {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-light);
+  font-size: var(--text-xl);
+  cursor: pointer;
+  z-index: 10;
+  transition: all var(--duration-fast);
+}
+
+.close-btn:hover {
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  transform: rotate(90deg);
+}
+
+/* ===== Layout ===== */
+.detail-layout {
+  display: grid;
+  grid-template-columns: 420px 1fr;
+  height: 90vh;
+}
+
+@media (max-width: 900px) {
+  .detail-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+}
+
+/* ===== Left Column: Preview ===== */
+.preview-column {
+  background: linear-gradient(135deg, var(--bg-tertiary), var(--bg-hover));
+  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  border-right: 1px solid var(--border-light);
+}
+
+.main-preview {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.image-wrapper {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--bg-secondary);
+  box-shadow: var(--shadow-md);
+  cursor: zoom-in;
+}
+
+.preview-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.5s var(--ease-default);
+}
+
+.image-wrapper:hover .preview-image {
+  transform: scale(1.05);
+}
+
+.image-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.image-overlay span {
+  color: white;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  padding: var(--space-2) var(--space-4);
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-full);
+  backdrop-filter: blur(4px);
+}
+
+.image-wrapper:hover .image-overlay {
+  opacity: 1;
+}
+
+.no-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
+
+.no-preview .icon {
+  font-size: var(--text-4xl);
+  opacity: 0.5;
+}
+
+.preview-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+.nav-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  cursor: pointer;
+  transition: all var(--duration-fast);
+}
+
+.nav-btn:hover:not(:disabled) {
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  border-color: var(--accent-primary);
+}
+
+.nav-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.preview-indicators {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--border-medium);
+  cursor: pointer;
+  transition: all var(--duration-fast);
+}
+
+.indicator.active {
+  background: var(--accent-primary);
+  width: 24px;
+}
+
+/* ===== Right Column: Content ===== */
+.content-column {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.content-header {
+  padding: var(--space-6) var(--space-6) var(--space-4);
+  border-bottom: 1px solid var(--divider);
+}
+
+.lora-title {
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: var(--font-normal);
+  color: var(--text-primary);
+  margin: 0 0 var(--space-3) 0;
+  line-height: 1.2;
+}
+
+.meta-badges {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+}
+
+.badge.model {
+  background: var(--accent-light);
+  color: var(--accent-primary);
+}
+
+.badge.version {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.badge.costumes {
+  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
+  color: var(--text-inverse);
+}
+
+/* ===== Tabs ===== */
+.tabs-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tabs {
+  display: flex;
+  padding: 0 var(--space-6);
+  border-bottom: 1px solid var(--divider);
+  gap: var(--space-1);
+}
+
+.tab-btn {
+  position: relative;
+  padding: var(--space-3) var(--space-5);
+  background: none;
+  border: none;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all var(--duration-fast);
+}
+
+.tab-btn:hover {
+  color: var(--text-primary);
+}
+
+.tab-btn.active {
+  color: var(--accent-primary);
+}
+
+.tab-btn.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent-primary);
+  border-radius: 2px 2px 0 0;
+}
+
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: var(--space-1);
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  border-radius: var(--radius-full);
+  font-size: 10px;
+}
+
+.tab-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-6);
+}
+
+/* ===== Costumes Panel ===== */
+.costumes-layout {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: var(--space-5);
+  height: 100%;
+}
+
+.costume-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.costume-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-tertiary);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: all var(--duration-fast);
+  text-align: left;
+}
+
+.costume-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-light);
+}
+
+.costume-item.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-inverse);
+}
+
+.costume-number {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: var(--font-bold);
+}
+
+.costume-name {
+  flex: 1;
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Costume Detail */
+.costume-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.detail-title {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--font-normal);
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.costume-preview {
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-lg);
+  padding: var(--space-3);
+}
+
+.preview-frame {
+  aspect-ratio: 1;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-secondary);
+}
+
+.preview-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.costume-preview-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.costume-preview-nav button {
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.prompt-section label {
+  display: block;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: var(--space-2);
+}
+
+.prompt-box {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.prompt-box pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.action-buttons {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: auto;
+}
+
+/* ===== Buttons ===== */
+.btn-primary, .btn-secondary, .btn-text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+  transition: all var(--duration-fast);
+}
+
+.btn-primary {
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  border: none;
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn-secondary {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-light);
+}
+
+.btn-secondary:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-medium);
+}
+
+.btn-text {
+  background: none;
+  color: var(--accent-primary);
+  border: none;
+  padding: var(--space-2) var(--space-3);
+}
+
+.btn-text:hover {
+  background: var(--accent-light);
+}
+
+/* ===== Config Panel ===== */
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--space-5);
+}
+
+.panel-header h3 {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: var(--font-normal);
+  margin: 0;
+}
+
+.edit-form, .view-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.form-group label {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.form-group input,
+.form-group textarea,
+.form-group select {
+  padding: var(--space-3);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.form-group input:focus,
+.form-group textarea:focus,
+.form-group select:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--accent-light);
+}
+
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--divider);
+}
+
+.info-row .label {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.info-row .value {
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+
+.link {
+  color: var(--accent-primary);
+  text-decoration: none;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+/* ===== Info Panel ===== */
+.metadata-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-4);
+}
+
+.meta-card {
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.meta-label {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.meta-value {
+  font-size: var(--text-lg);
+  font-weight: var(--font-medium);
+  color: var(--text-primary);
+}
+
+/* ===== Empty State ===== */
+.empty-costumes {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-10);
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.empty-icon {
+  font-size: var(--text-5xl);
+  margin-bottom: var(--space-4);
+}
+
+.empty-costumes h3 {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--font-normal);
+  color: var(--text-primary);
+  margin: 0 0 var(--space-2) 0;
+}
+
+.empty-costumes p {
+  font-size: var(--text-sm);
+  margin: 0 0 var(--space-5) 0;
+}
+
+/* ===== Toast ===== */
+.toast {
+  position: fixed;
+  bottom: var(--space-8);
+  left: 50%;
+  transform: translateX(-50%) translateY(100px);
+  background: var(--text-primary);
+  color: var(--text-inverse);
+  padding: var(--space-3) var(--space-6);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  opacity: 0;
+  transition: all var(--duration-normal) var(--ease-spring);
+  z-index: 1001;
+}
+
+.toast.show {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+}
+
+/* ===== Transitions ===== */
+.fade-enter-active, .fade-leave-active {
+  transition: opacity var(--duration-normal);
+}
+
+.fade-enter-from, .fade-leave-to {
+  opacity: 0;
+}
 </style>
