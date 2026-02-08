@@ -2,6 +2,7 @@
 import { defineProps, defineEmits, ref, onMounted, watch } from 'vue';
 import '@/assets/styles/LoraDetail.css';
 import { globalState } from '../utils/globalVar';
+import CostumeDisplay from './CostumeDisplay.vue';
 
 const props = defineProps({
     lora: {
@@ -29,6 +30,7 @@ const uploadProgress = ref(0);
 const isEditing = ref(false);
 const editedConfig = ref(null);
 const showCopySuccess = ref(false);
+const showCostumeEditor = ref(false);
 
 // 添加基础模型列表状态
 const baseModels = ref([]);
@@ -533,6 +535,26 @@ watch(() => props.show, (newVal) => {
                                 </div>
                             </template>
                         </div>
+                    </div>
+                </div>
+
+                <!-- 服装配置区域 -->
+                <CostumeDisplay
+                    v-if="lora.costumes && lora.costumes.length > 0"
+                    :lora="lora"
+                    :current-path="currentPath"
+                    @edit="showCostumeEditor = true"
+                />
+
+                <!-- 没有服装时的引导 -->
+                <div v-else-if="!isEditing" class="no-costumes-section">
+                    <div class="no-costumes-content">
+                        <span class="icon">👗</span>
+                        <h4>暂无服装配置</h4>
+                        <p>为这个角色添加不同服装的提示词，方便后续使用</p>
+                        <button class="add-costume-btn" @click="showCostumeEditor = true">
+                            添加服装配置
+                        </button>
                     </div>
                 </div>
 

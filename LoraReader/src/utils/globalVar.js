@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { parseNotesToCostumes, hasCostumeInfo } from './costumeParser.js'
 
 // 当前页面的 LoRA 映射
 export const globalLoraMap = ref(new Map())
@@ -395,4 +396,80 @@ function normalizeSearchTerm(term) {
         .replace(/<[^>]*>/g, '')
         .replace(/[\s-]+/g, '_')  // 将空格和连字符统一转换为下划线
         .trim();
+}
+
+// ============================================
+// 服装管理相关函数
+// ============================================
+
+/**
+ * 初始化 LoRA 的服装数据
+ * 优先使用现有的 costumes 数组，否则尝试解析 notes
+ * @param {Object} lora - LoRA 对象
+ */
+export function initializeLoraCostumes(lora) {
+    if (!lora) return;
+    
+    // 如果已有 costumes 数组，直接使用
+    if (lora.config?.costumes && Array.isArray(lora.config.costumes)) {
+        lora.costumes = lora.config.costumes;
+        return;
+    }
+    
+    // 尝试解析 notes
+    if (lora.config?.notes) {
+        const parsed = parseNotesToCostumes(lora.config.notes);
+        if (parsed.length > 0) {
+            lora.costumes = parsed;
+            return;
+        }
+    }
+    
+    // 默认空数组
+    lora.costumes = [];
+}
+
+/**
+ * 获取 LoRA 的服装数量（用于显示徽章）
+ * @param {Object} lora - LoRA 对象
+ * @returns {number} 服装数量
+ */
+export function getCostumeCount(lora) {
+    if (!lora) return 0;
+    
+    // 优先使用已解析的 costumes
+    if (lora.costumes) {
+        return lora.costumes.length;
+    }
+    
+    // 否则重新计算
+    if (lora.config?.costumes?.length) {
+        return lora.config.costumes.length;
+    }
+    
+    if (lora.config?.notes) {
+        return parseNotesToCostumes(lora.config.notes).length;
+    }
+    
+    return 0;
+}
+
+/**
+ * 检测 LoRA 是否可能有服装信息
+ * @param {Object} lora - LoRA 对象
+ * @returns {boolean}
+ */
+export function mayHaveCostumes(lora) {
+    if (!lora) return false;
+    
+    // 已有 costumes 数组
+    if (lora.config?.costumes?.length > 0) return true;
+    if (lora.costumes?.length > 0) return true;
+    
+    // notes 字段可能包含服装信息
+    if (lora.config?.notes) {
+        return hasCostumeInfo(lora.config.notes);
+    }
+    
+    return false;
 }

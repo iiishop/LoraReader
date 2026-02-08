@@ -569,6 +569,53 @@
     border: 2px dashed var(--border-light);
 }
 
+/* No Costumes Section */
+.no-costumes-section {
+    margin-top: var(--space-6);
+    padding: var(--space-8);
+    background: linear-gradient(135deg, var(--bg-tertiary), var(--bg-hover));
+    border: 2px dashed var(--border-medium);
+    border-radius: var(--radius-lg);
+    text-align: center;
+}
+
+.no-costumes-content .icon {
+    font-size: var(--text-3xl);
+    display: block;
+    margin-bottom: var(--space-3);
+}
+
+.no-costumes-content h4 {
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    color: var(--text-primary);
+    margin-bottom: var(--space-2);
+}
+
+.no-costumes-content p {
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+    margin-bottom: var(--space-4);
+}
+
+.add-costume-btn {
+    padding: var(--space-3) var(--space-6);
+    background: var(--accent-primary);
+    border: none;
+    border-radius: var(--radius-md);
+    color: var(--text-inverse);
+    font-size: var(--text-sm);
+    font-weight: var(--font-medium);
+    cursor: pointer;
+    transition: all var(--duration-fast) var(--ease-default);
+}
+
+.add-costume-btn:hover {
+    background: var(--accent-hover);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-sm);
+}
+
 .close-upload-btn {
     position: absolute;
     top: var(--space-2);

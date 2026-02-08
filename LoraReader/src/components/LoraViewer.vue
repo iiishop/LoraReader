@@ -2,7 +2,7 @@
 import { ref, watch, computed } from 'vue';
 import { gsap } from 'gsap';
 import { TransitionGroup } from 'vue';
-import { globalLoraMap, updateLoraData, globalState } from '../utils/globalVar';
+import { globalLoraMap, updateLoraData, globalState, initializeLoraCostumes, getCostumeCount } from '../utils/globalVar';
 
 const props = defineProps({
     currentPath: {
@@ -196,6 +196,12 @@ async function loadLoraFiles(path) {
             const selectedLoraName = selectedLora.value?.name;
             
             updateLoraData(data.lora_files);
+            
+            // 初始化每个 LoRA 的服装数据
+            for (const lora of data.lora_files) {
+                initializeLoraCostumes(lora);
+            }
+            
             emit('lora-files-change', data.lora_files);
             
             // 如果之前有选中的文件，找到并更新它
@@ -394,6 +400,9 @@ function handleDragEnd(event) {
                         <span class="model-tag">{{ lora.metadata.base_model }}</span>
                         <span class="version-tag">
                             SD {{ lora.metadata.ss_base_model_version || 'Unknown' }}
+                        </span>
+                        <span v-if="getCostumeCount(lora) > 0" class="costume-badge">
+                            {{ getCostumeCount(lora) > 9 ? '9+' : getCostumeCount(lora) }}套服装
                         </span>
                         <div class="metadata-details" v-if="lora.metadata.ss_network_dim">
                             <span class="detail-tag">
@@ -709,6 +718,19 @@ function handleDragEnd(event) {
     font-size: var(--text-xs);
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-light);
+}
+
+.costume-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-2);
+    background: linear-gradient(135deg, var(--accent-light), rgba(244, 162, 97, 0.15));
+    color: var(--accent-primary);
+    border-radius: var(--radius-full);
+    font-size: var(--text-xs);
+    font-weight: var(--font-semibold);
+    border: 1px solid rgba(224, 122, 95, 0.2);
 }
 
 /* ============================================
