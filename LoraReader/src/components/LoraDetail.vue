@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { globalState } from '../utils/globalVar';
 import { mergePrompts, copyToClipboard } from '../utils/promptMerger.js';
+import CostumeEditor from './CostumeEditor.vue';
 import '@/assets/styles/LoraDetail.css';
 
 const props = defineProps({
@@ -34,6 +35,7 @@ const isEditing = ref(false);
 const editedConfig = ref(null);
 const baseModels = ref([]);
 const selectedBaseModel = ref('');
+const showCostumeEditor = ref(false);
 
 // Computed
 const costumes = computed(() => props.lora?.costumes || []);
@@ -151,6 +153,38 @@ async function saveConfig() {
 
 function handleImageClick(imageUrl) {
   globalState.openImageDetail(imageUrl);
+}
+
+async function handleSaveCostumes(costumes) {
+  try {
+    // Update the lora object directly for immediate UI update
+    props.lora.costumes = costumes;
+    
+    // Also update config if it exists
+    if (!props.lora.config) {
+      props.lora.config = {};
+    }
+    props.lora.config.costumes = costumes;
+    
+    // Save to backend
+    const response = await fetch('http://localhost:5000/update-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: props.currentPath,
+        lora_name: props.lora?.base_name,
+        config: props.lora.config
+      })
+    });
+
+    if (!response.ok) throw new Error('保存失败');
+    
+    showCostumeEditor.value = false;
+    alert('服装配置保存成功！');
+  } catch (error) {
+    console.error('保存服装配置失败:', error);
+    alert(error.message || '保存失败');
+  }
 }
 
 function resetState() {
@@ -296,24 +330,31 @@ onMounted(() => {
                         </div>
                       </div>
                       
-                      <!-- Action Buttons -->
-                      <div class="action-buttons">
-                        <button class="btn-secondary" @click="copyCostumePrompt">
-                          <span>📋</span> 复制服装提示词
-                        </button>
-                        <button class="btn-primary" @click="copyFullPrompt">
-                          <span>📋</span> 复制完整提示词
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                       <!-- Action Buttons -->
+                       <div class="action-buttons">
+                         <button class="btn-secondary" @click="copyCostumePrompt">
+                           <span>📋</span> 复制服装提示词
+                         </button>
+                         <button class="btn-primary" @click="copyFullPrompt">
+                           <span>📋</span> 复制完整提示词
+                         </button>
+                       </div>
+                       
+                       <!-- Manage Button -->
+                       <div class="manage-section">
+                         <button class="btn-text" @click="showCostumeEditor = true">
+                           ⚙️ 管理服装和预览图
+                         </button>
+                       </div>
+                     </div>
+                   </div>
                   
-                  <!-- Empty State -->
-                  <div v-else class="empty-costumes">
-                    <div class="empty-icon">👗</div>
-                    <h3>暂无服装配置</h3>
-                    <p>为这个角色添加不同服装的提示词，方便后续使用</p>
-                    <button class="btn-primary" @click="activeTab = 'config'; startEditing()">
+                   <!-- Empty State -->
+                   <div v-else class="empty-costumes">
+                     <div class="empty-icon">👗</div>
+                     <h3>暂无服装配置</h3>
+                     <p>为这个角色添加不同服装的提示词，方便后续使用</p>
+                     <button class="btn-primary" @click="showCostumeEditor = true">
                       在配置中添加
                     </button>
                   </div>
@@ -401,14 +442,23 @@ onMounted(() => {
           </div>
         </div>
         
-        <!-- Toast -->
-        <div class="toast" :class="{ show: showCopiedToast }">
-          ✓ {{ copiedType }}已复制
-        </div>
-      </div>
-    </div>
-  </Transition>
-</template>
+         <!-- Toast -->
+         <div class="toast" :class="{ show: showCopiedToast }">
+           ✓ {{ copiedType }}已复制
+         </div>
+         
+         <!-- Costume Editor Modal -->
+         <CostumeEditor
+           v-if="showCostumeEditor"
+           :lora="lora"
+           :current-path="currentPath"
+           @save="handleSaveCostumes"
+           @cancel="showCostumeEditor = false"
+         />
+       </div>
+     </div>
+   </Transition>
+ </template>
 
 <style scoped>
 /* ===== Overlay & Card ===== */
@@ -862,6 +912,14 @@ onMounted(() => {
   display: flex;
   gap: var(--space-3);
   margin-top: auto;
+}
+
+.manage-section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--divider);
+  display: flex;
+  justify-content: center;
 }
 
 /* ===== Buttons ===== */
