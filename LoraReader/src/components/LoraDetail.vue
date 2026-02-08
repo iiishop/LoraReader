@@ -496,7 +496,8 @@ watch(() => props.show, (newVal) => {
                                         </div>
                                     </div>
                                     
-                                    <div v-if="lora.config.notes" class="config-item">
+                                    <!-- 只有在没有提取出服装时才显示原始 notes -->
+                                    <div v-if="lora.config.notes && (!lora.costumes || lora.costumes.length === 0)" class="config-item">
                                         <h3 class="config-title">备注</h3>
                                         <div class="config-content notes">
                                             <pre>{{ lora.config.notes }}</pre>
