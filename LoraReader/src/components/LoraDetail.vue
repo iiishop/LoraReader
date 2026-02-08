@@ -535,26 +535,26 @@ watch(() => props.show, (newVal) => {
                                 </div>
                             </template>
                         </div>
-                    </div>
-                </div>
 
-                <!-- 服装配置区域 -->
-                <CostumeDisplay
-                    v-if="lora.costumes && lora.costumes.length > 0"
-                    :lora="lora"
-                    :current-path="currentPath"
-                    @edit="showCostumeEditor = true"
-                />
+                        <!-- 服装配置区域 -->
+                        <CostumeDisplay
+                            v-if="lora.costumes && lora.costumes.length > 0"
+                            :lora="lora"
+                            :current-path="currentPath"
+                            @edit="showCostumeEditor = true"
+                        />
 
-                <!-- 没有服装时的引导 -->
-                <div v-else-if="!isEditing" class="no-costumes-section">
-                    <div class="no-costumes-content">
-                        <span class="icon">👗</span>
-                        <h4>暂无服装配置</h4>
-                        <p>为这个角色添加不同服装的提示词，方便后续使用</p>
-                        <button class="add-costume-btn" @click="showCostumeEditor = true">
-                            添加服装配置
-                        </button>
+                        <!-- 没有服装时的引导 -->
+                        <div v-else-if="!isEditing" class="no-costumes-section">
+                            <div class="no-costumes-content">
+                                <span class="icon">👗</span>
+                                <h4>暂无服装配置</h4>
+                                <p>为这个角色添加不同服装的提示词，方便后续使用</p>
+                                <button class="add-costume-btn" @click="showCostumeEditor = true">
+                                    添加服装配置
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
