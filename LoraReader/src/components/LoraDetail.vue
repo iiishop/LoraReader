@@ -203,21 +203,23 @@ async function uploadPreview(file) {
     alert('请上传图片文件');
     return;
   }
-  
+
   const formData = new FormData();
   formData.append('file', file);
   formData.append('lora_name', props.lora?.base_name);
   formData.append('path', props.currentPath);
-  
+
   try {
     const response = await fetch('http://localhost:5000/upload-preview', {
       method: 'POST',
       body: formData
     });
-    
+
     if (response.ok) {
       const data = await response.json();
-      allPreviews.value.push(data.preview_path);
+      // Build preview path from filename: /preview?path=...&file=...
+      const previewPath = `/preview?path=${encodeURIComponent(props.currentPath)}&file=${encodeURIComponent(data.filename)}`;
+      allPreviews.value.push(previewPath);
       showToast('预览图上传成功');
     }
   } catch (error) {
@@ -226,24 +228,23 @@ async function uploadPreview(file) {
   }
 }
 
-// Set main preview
-async function setMainPreview(previewPath) {
+// Set main preview - uses swap-preview endpoint with index
+async function setMainPreview(previewIndex) {
   try {
-    const response = await fetch('http://localhost:5000/set-main-preview', {
+    const response = await fetch('http://localhost:5000/swap-preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: props.currentPath,
         lora_name: props.lora?.base_name,
-        preview_path: previewPath
+        preview_index: previewIndex
       })
     });
-    
+
     if (response.ok) {
-      // Move to first position
-      const index = allPreviews.value.indexOf(previewPath);
-      if (index > 0) {
-        const [preview] = allPreviews.value.splice(index, 1);
+      // Swap in local array: move selected to first position
+      if (previewIndex > 0 && previewIndex < allPreviews.value.length) {
+        const [preview] = allPreviews.value.splice(previewIndex, 1);
         allPreviews.value.unshift(preview);
         currentPreviewIndex.value = 0;
       }
@@ -437,7 +438,7 @@ onMounted(() => {
             <button 
               v-if="allPreviews.length > 1 && currentPreviewIndex > 0" 
               class="btn-secondary full-width"
-              @click="setMainPreview(allPreviews[currentPreviewIndex])"
+              @click="setMainPreview(currentPreviewIndex)"
             >
               设为主预览图
             </button>
