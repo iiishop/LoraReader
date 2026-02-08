@@ -15,6 +15,7 @@ export function parseNotesToCostumes(notes) {
   
   // 格式1: 使用冒号分隔 "服装名: 提示词"
   // 尝试匹配 "名称: 内容" 或 "名称：内容"
+  // 注意：对于冒号格式，我们信任用户的输入，不做过多的名称验证
   const colonPattern = /^([^:\n]+)[:：]\s*(.+)$/gm;
   let match;
   
@@ -22,8 +23,9 @@ export function parseNotesToCostumes(notes) {
     const name = match[1].trim();
     const prompt = match[2].trim();
     
-    // 检查名称是否看起来像服装名
-    if (isLikelyCostumeName(name)) {
+    // 冒号格式：只要名称不太离谱就接受
+    // 名称不应该超过50个字符，不应该包含换行
+    if (name.length > 0 && name.length <= 50 && !name.includes('\n')) {
       costumes.push({
         name: name,
         prompt: prompt,
@@ -103,22 +105,27 @@ export function parseNotesToCostumes(notes) {
  * @returns {boolean}
  */
 function isLikelyCostumeName(str) {
-  // 名称不应该太长
-  if (str.length > 30) return false;
+  // 名称不应该太长（放宽到50字符）
+  if (str.length > 50) return false;
   
-  // 不应该包含太多逗号（像是提示词）
-  if (str.split(',').length > 3) return false;
+  // 不应该包含太多逗号（像是提示词）- 放宽到5个
+  if (str.split(',').length > 5) return false;
   
   // 可以包含常见服装关键词列表做验证
   const costumeKeywords = [
-    '服', '装', '衣', '裙', '裤', '衫',
+    '服', '装', '衣', '裙', '裤', '衫', '套',
     'dress', 'uniform', 'swimsuit', 'bikini', 'wedding', 
     'casual', 'school', 'office', 'sportswear', 'yukata',
     'kimono', 'maid', 'nurse', 'police', 'cheerleader',
-    'outfit', 'attire', 'clothing', 'costume'
+    'outfit', 'attire', 'clothing', 'costume', 'style'
   ];
   
-  return costumeKeywords.some(kw => str.toLowerCase().includes(kw)) || str.length <= 10;
+  // 包含关键词，或者较短（<=15字符），或者是大写开头（可能是标题）
+  const hasKeyword = costumeKeywords.some(kw => str.toLowerCase().includes(kw));
+  const isShort = str.length <= 15;
+  const isCapitalized = str[0] === str[0].toUpperCase();
+  
+  return hasKeyword || isShort || isCapitalized;
 }
 
 /**
