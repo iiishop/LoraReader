@@ -3,7 +3,8 @@ import { ref, computed, watch } from 'vue';
 
 const props = defineProps({
   lora: { type: Object, required: true },
-  currentPath: { type: String, required: true }
+  currentPath: { type: String, required: true },
+  allPreviews: { type: Array, default: () => [] }
 });
 
 const emit = defineEmits(['save', 'cancel']);
@@ -23,27 +24,14 @@ watch(() => props.lora, (newLora) => {
     localCostumes.value = [];
   }
   selectedIndex.value = 0;
-  loadAvailablePreviews();
 }, { immediate: true });
 
 const selectedCostume = computed(() => localCostumes.value[selectedIndex.value]);
 
-// Load all available preview images for this LoRA
-async function loadAvailablePreviews() {
-  try {
-    const params = new URLSearchParams({
-      name: props.lora.base_name,
-      path: props.currentPath
-    }).toString();
-    
-    const response = await fetch(`http://localhost:5000/previews?${params}`);
-    const data = await response.json();
-    availablePreviews.value = data.previews || [];
-  } catch (error) {
-    console.error('加载预览图失败:', error);
-    availablePreviews.value = [];
-  }
-}
+// Use passed allPreviews or fetch if not provided
+watch(() => props.allPreviews, (newVal) => {
+  availablePreviews.value = newVal || [];
+}, { immediate: true });
 
 // Add new costume
 function addCostume() {
