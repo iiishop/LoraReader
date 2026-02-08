@@ -2,6 +2,10 @@ import { createApp } from 'vue'
 import App from './App.vue'
 import { updateLoraData, initializeAllLoras, initGlobalState, globalState } from './utils/globalVar'
 
+// 引入设计系统（必须在 App 之前）
+import './assets/design-system.css'
+import './assets/base.css'
+
 const app = createApp(App)
 
 // 初始化应用数据

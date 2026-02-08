@@ -214,17 +214,23 @@ function handleDragLeave(e) {
 </template>
 
 <style scoped>
+/* ============================================
+   FolderList - 有机现代风格
+   使用 Design System 变量
+   ============================================ */
+
 .folder-list {
     position: fixed;
     left: 0;
     top: 0;
     bottom: 6rem;
-    background: white;
+    background: linear-gradient(180deg, var(--bg-secondary) 0%, var(--bg-primary) 100%);
     width: 300px;
-    box-shadow: 2px 0 5px rgba(0, 0, 0, 0.1);
-    transition: width 0.3s ease;
+    box-shadow: 2px 0 8px rgba(45, 52, 54, 0.06);
+    transition: width var(--duration-normal) var(--ease-default);
     overflow-x: hidden;
     display: flex;
+    border-right: 1px solid var(--border-light);
 }
 
 .folder-list.collapsed {
@@ -236,77 +242,152 @@ function handleDragLeave(e) {
     right: 0;
     top: 50%;
     transform: translateY(-50%);
-    background: #4a90e2;
-    color: white;
+    background: var(--accent-primary);
+    color: var(--text-inverse);
     border: none;
-    width: 24px;
-    height: 40px;
+    width: 28px;
+    height: 48px;
     cursor: pointer;
     z-index: 2;
-    border-radius: 0 4px 4px 0;
+    border-radius: 0 var(--radius-md) var(--radius-md) 0;
     padding: 0;
-    font-size: 12px;
+    font-size: var(--text-xs);
+    transition: all var(--duration-fast) var(--ease-default);
+    box-shadow: var(--shadow-sm);
 }
 
 .toggle-btn:hover {
-    background: #357abd;
+    background: var(--accent-hover);
+    width: 32px;
 }
 
 .content {
     flex: 1;
-    padding: 1rem;
+    padding: var(--space-5);
     overflow-y: auto;
     min-width: 280px;
 }
 
+/* View Mode Toggle */
+.view-mode-toggle {
+    margin-bottom: var(--space-5);
+    padding: var(--space-3);
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-light);
+}
+
+.view-all-btn {
+    width: 100%;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    color: var(--accent-primary);
+    font-weight: var(--font-medium);
+    font-size: var(--text-sm);
+    cursor: pointer;
+    transition: all var(--duration-fast) var(--ease-default);
+    box-shadow: var(--shadow-sm);
+}
+
+.view-all-btn:hover {
+    background: var(--accent-light);
+    border-color: var(--accent-primary);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
+}
+
+.view-all-btn.active {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--text-inverse);
+    box-shadow: var(--shadow-md);
+}
+
+/* Section Title */
+h2 {
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    font-weight: var(--font-normal);
+    color: var(--text-primary);
+    margin-bottom: var(--space-4);
+    padding-bottom: var(--space-3);
+    border-bottom: 1px solid var(--divider);
+}
+
+/* Folder List */
 .folders {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
-    margin-bottom: 3rem;
+    gap: var(--space-2);
+    margin-bottom: var(--space-16);
 }
 
 .folder-item {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.8rem;
-    background: #f8f9fa;
-    border-radius: 6px;
-    transition: all 0.2s;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    background: var(--bg-secondary);
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
     cursor: pointer;
     position: relative;
-    transition: all 0.3s ease;
+    transition: all var(--duration-fast) var(--ease-default);
+    font-size: var(--text-sm);
+    color: var(--text-primary);
 }
 
 .folder-item:hover {
-    background: #e9ecef;
-    transform: translateX(5px);
+    background: var(--bg-tertiary);
+    transform: translateX(6px);
+    border-color: var(--border-light);
 }
 
+.folder-item.back-item {
+    background: linear-gradient(135deg, var(--bg-tertiary), var(--bg-hover));
+    border: 1px solid var(--border-light);
+}
+
+.folder-item.back-item:hover {
+    background: linear-gradient(135deg, var(--bg-hover), var(--bg-tertiary));
+    border-color: var(--border-medium);
+}
+
+/* Drag & Drop States */
 .folder-item.drag-over {
-    transform: scale(1.02) translateX(10px);
-    background: #e3f2fd;
-    border: 2px dashed #1976d2;
-    box-shadow: 0 0 10px rgba(25, 118, 210, 0.2);
+    transform: scale(1.02) translateX(12px);
+    background: var(--accent-light);
+    border: 2px dashed var(--accent-primary);
+    box-shadow: 0 0 20px rgba(224, 122, 95, 0.2);
+}
+
+.drop-success {
+    animation: successPulse 0.8s ease;
+}
+
+.drop-error {
+    animation: errorShake 0.5s ease;
 }
 
 .drop-indicator {
     position: absolute;
-    right: 1rem;
+    right: var(--space-3);
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    color: #1976d2;
-    font-size: 0.9rem;
-    animation: fadeInRight 0.3s ease;
-    pointer-events: none; /* 防止指示器干扰拖拽事件 */
+    gap: var(--space-2);
+    color: var(--accent-primary);
+    font-size: var(--text-sm);
+    font-weight: var(--font-medium);
+    animation: fadeInRight 0.3s var(--ease-out);
+    pointer-events: none;
 }
 
 @keyframes fadeInRight {
     from {
         opacity: 0;
-        transform: translateX(-10px);
+        transform: translateX(-8px);
     }
     to {
         opacity: 1;
@@ -314,94 +395,66 @@ function handleDragLeave(e) {
     }
 }
 
-.drop-success {
-    animation: successPulse 1s ease;
-}
-
-.drop-error {
-    animation: errorShake 0.5s ease;
-}
-
 @keyframes successPulse {
-    0% { background: #e3f2fd; }
-    50% { background: #a5d6a7; }
-    100% { background: #f8f9fa; }
+    0% { background: var(--bg-secondary); }
+    50% { background: rgba(39, 174, 96, 0.15); }
+    100% { background: var(--bg-secondary); }
 }
 
 @keyframes errorShake {
     0%, 100% { transform: translateX(0); }
-    25% { transform: translateX(-5px); }
-    75% { transform: translateX(5px); }
+    25% { transform: translateX(-4px); }
+    75% { transform: translateX(4px); }
 }
 
-.error {
-    color: #dc3545;
-    padding: 1rem;
-    background: #fee;
-    border-radius: 8px;
-    margin-top: 1rem;
-}
-
-h2 {
-    color: #333;
-    margin-bottom: 1rem;
-    font-size: 1.2rem;
-}
-
+/* Folder Icons */
 .folder-icon {
-    font-size: 1.2rem;
+    font-size: var(--text-lg);
+    opacity: 0.8;
 }
 
-.back-item {
-    background-color: #edf2f7;
-    border: 1px solid #e2e8f0;
+/* Error State */
+.error {
+    padding: var(--space-4);
+    background: linear-gradient(135deg, rgba(231, 76, 60, 0.1), rgba(231, 76, 60, 0.05));
+    border: 1px solid rgba(231, 76, 60, 0.2);
+    border-radius: var(--radius-lg);
+    color: var(--error);
+    font-size: var(--text-sm);
+    text-align: center;
+    margin-top: var(--space-4);
 }
 
-.back-item:hover {
-    background-color: #e2e8f0;
-}
-
+/* Current Path */
 .current-path {
     position: absolute;
     bottom: 0;
     left: 0;
     right: 0;
-    padding: 1rem;
-    background-color: #f8f9fa;
-    border-top: 1px solid #e2e8f0;
-    font-size: 0.9rem;
-    color: #666;
+    padding: var(--space-4) var(--space-5);
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--border-light);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
     word-break: break-all;
+    font-family: var(--font-mono);
 }
 
-.view-mode-toggle {
-    margin-bottom: 1rem;
-    padding: 0.5rem;
-    background: #f0f4f8;
-    border-radius: 8px;
+/* Scrollbar Styling */
+.content::-webkit-scrollbar {
+    width: 6px;
 }
 
-.view-all-btn {
-    width: 100%;
-    padding: 0.8rem;
-    border: none;
-    border-radius: 6px;
-    background: white;
-    color: #1976d2;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.3s ease;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+.content::-webkit-scrollbar-track {
+    background: transparent;
 }
 
-.view-all-btn:hover {
-    background: #e3f2fd;
-    transform: translateY(-1px);
-    box-shadow: 0 3px 6px rgba(0, 0, 0, 0.1);
+.content::-webkit-scrollbar-thumb {
+    background: var(--border-medium);
+    border-radius: var(--radius-full);
 }
 
-.view-all-btn.active {
-    background: #1976d2;
-    color: white;
+.content::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
 }
 </style>
