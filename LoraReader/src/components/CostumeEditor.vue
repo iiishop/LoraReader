@@ -119,11 +119,8 @@ async function handleFileUpload(event) {
   } catch (error) {
     console.error('上传失败:', error);
     alert('上传预览图失败');
-  }
-}
-  } catch (error) {
-    console.error('上传失败:', error);
-    alert('上传预览图失败');
+      }
+    }
   }
 }
 
