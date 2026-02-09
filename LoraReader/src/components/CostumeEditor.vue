@@ -99,19 +99,28 @@ async function handleFileUpload(event) {
   formData.append('file', file);
   formData.append('lora_name', props.lora.base_name);
   formData.append('path', props.currentPath);
-  formData.append('costume_name', selectedCostume.value.name);
   
   try {
-    const response = await fetch('http://localhost:5000/upload-costume-preview', {
+    const response = await fetch('http://localhost:5000/upload-preview', {
       method: 'POST',
       body: formData
     });
     
     if (response.ok) {
       const data = await response.json();
-      selectedCostume.value.previews.push(data.preview_path);
-      await loadAvailablePreviews(); // Refresh available list
+      // Build preview path from filename
+      const previewPath = `/preview?path=${encodeURIComponent(props.currentPath)}&file=${encodeURIComponent(data.filename)}`;
+      selectedCostume.value.previews.push(previewPath);
+      // Also add to available previews
+      if (!availablePreviews.value.includes(previewPath)) {
+        availablePreviews.value.push(previewPath);
+      }
     }
+  } catch (error) {
+    console.error('上传失败:', error);
+    alert('上传预览图失败');
+  }
+}
   } catch (error) {
     console.error('上传失败:', error);
     alert('上传预览图失败');
@@ -196,7 +205,7 @@ function importFromNotes() {
       <h3>服装配置管理</h3>
       <div class="header-actions">
         <button class="btn-secondary" @click="importFromNotes">
-          📥 从备注导入
+          从备注导入
         </button>
         <button class="btn-primary" @click="addCostume">
           ➕ 添加服装
@@ -245,7 +254,7 @@ function importFromNotes() {
           <div class="card-actions">
             <button @click.stop="moveCostume(index, -1)" :disabled="index === 0">▲</button>
             <button @click.stop="moveCostume(index, 1)" :disabled="index === localCostumes.length - 1">▼</button>
-            <button @click.stop="removeCostume(index)" class="danger">🗑️</button>
+            <button @click.stop="removeCostume(index)" class="danger">
           </div>
         </div>
       </div>
@@ -287,21 +296,21 @@ function importFromNotes() {
                   @click="setMainPreview(idx)"
                   title="设为主预览"
                 >
-                  ★
+                  <span class="star">*</span>
                 </button>
                 <span v-else class="main-badge">封面</span>
-                <button @click="removePreview(idx)" class="danger" title="删除">🗑️</button>
+                  <button @click="removePreview(idx)" class="danger" title="删除">删除</button>
               </div>
             </div>
             
             <!-- Add Preview Buttons -->
             <div class="add-preview">
               <button @click="showPreviewSelector = true">
-                <span>📁</span>
+                <span>选择</span>
                 从现有选择
               </button>
               <label class="upload-btn">
-                <span>📤</span>
+                <span>上传</span>
                 上传新图
                 <input type="file" accept="image/*" @change="handleFileUpload" hidden />
               </label>
@@ -313,7 +322,7 @@ function importFromNotes() {
       <!-- Empty State -->
       <div class="detail-editor empty" v-else>
         <div class="empty-message">
-          <span class="icon">👗</span>
+          <span class="icon">服装</span>
           <p>选择左侧服装进行编辑，或添加新服装</p>
         </div>
       </div>

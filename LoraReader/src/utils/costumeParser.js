@@ -158,3 +158,104 @@ export function hasCostumeInfo(notes) {
 export function normalizeCostumeName(name) {
   return name.trim().replace(/[:：]\s*$/, '');
 }
+
+/**
+ * 检测是否为人物类LoRA
+ * 通过检查文件路径或名称是否包含character等关键词
+ * @param {Object} lora - LoRA对象
+ * @returns {boolean}
+ */
+export function isCharacterLora(lora) {
+  if (!lora) return false;
+  
+  // 检查路径和名称
+  const path = (lora.path || '').toLowerCase();
+  const name = (lora.name || '').toLowerCase();
+  const baseName = (lora.base_name || '').toLowerCase();
+  
+  // 人物类关键词
+  const characterKeywords = [
+    'character', 'char', '人物', '角色',
+    'girl', 'boy', 'woman', 'man', 'lady', 'female', 'male',
+    'person', 'people', 'original', 'oc'
+  ];
+  
+  // 排除词（可能是风格、背景等非人物类）
+  const excludeKeywords = [
+    'style', 'background', 'scene', 'item', 'weapon', 'vehicle',
+    '风格', '背景', '场景', '物品', '武器', '载具'
+  ];
+  
+  const textToCheck = `${path} ${name} ${baseName}`;
+  
+  // 如果包含排除词，可能不是人物类
+  const hasExclude = excludeKeywords.some(kw => textToCheck.includes(kw));
+  if (hasExclude) return false;
+  
+  // 检查是否包含人物关键词
+  return characterKeywords.some(kw => textToCheck.includes(kw));
+}
+
+/**
+ * 创建默认服装（使用触发词）
+ * @param {string} activationText - 触发词
+ * @returns {Object|null} 默认服装对象
+ */
+export function createDefaultCostume(activationText) {
+  if (!activationText || typeof activationText !== 'string') return null;
+  
+  const trimmed = activationText.trim();
+  if (!trimmed) return null;
+  
+  return {
+    name: '默认',
+    prompt: trimmed,
+    previews: [],
+    main_preview_index: 0,
+    is_auto_detected: true,
+    is_default: true, // 标记为默认服装
+    source: 'activation_text'
+  };
+}
+
+/**
+ * 初始化LoRA服装列表（包含自动创建默认服装）
+ * @param {Object} lora - LoRA对象
+ * @returns {Array} 完整的服装列表
+ */
+export function initializeCostumeList(lora) {
+  if (!isCharacterLora(lora)) {
+    return []; // 非人物类LoRA返回空数组
+  }
+  
+  const costumes = [];
+  
+  // 1. 首先添加默认服装（触发词）
+  const defaultCostume = createDefaultCostume(lora.config?.activation_text);
+  if (defaultCostume) {
+    costumes.push(defaultCostume);
+  }
+  
+  // 2. 解析notes中的其他服装
+  if (lora.config?.notes) {
+    const parsed = parseNotesToCostumes(lora.config.notes);
+    costumes.push(...parsed);
+  }
+  
+  // 3. 合并已有的costumes（如果有）
+  if (lora.config?.costumes && Array.isArray(lora.config.costumes)) {
+    // 过滤掉默认服装（避免重复）
+    const existingNonDefault = lora.config.costumes.filter(c => !c.is_default);
+    
+    // 合并时避免重复（基于名称）
+    const existingNames = new Set(costumes.map(c => c.name.toLowerCase()));
+    for (const costume of existingNonDefault) {
+      if (!existingNames.has(costume.name.toLowerCase())) {
+        costumes.push(costume);
+        existingNames.add(costume.name.toLowerCase());
+      }
+    }
+  }
+  
+  return costumes;
+}
