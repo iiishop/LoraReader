@@ -35,11 +35,14 @@ function cancel() {
   editing.value = false
   draft.value = fields()
 }
-function edit() {
+function edit(field?: string | Event) {
+  if (props.asset.config.error) return
   baseline.value = fields()
   draft.value = { ...baseline.value }
   editing.value = true
-  nextTick(() => form.value?.querySelector('textarea')?.focus())
+  nextTick(() =>
+    form.value?.querySelectorAll('textarea')[field === 'note' ? 1 : 0]?.focus(),
+  )
 }
 function save() {
   if (!form.value?.reportValidity()) return
@@ -52,7 +55,7 @@ function save() {
   }
   emit('save', patch)
 }
-defineExpose({ dirty, save, cancel })
+defineExpose({ dirty, save, cancel, edit })
 </script>
 <template>
   <div class="row wrap">

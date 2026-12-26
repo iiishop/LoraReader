@@ -1,0 +1,102 @@
+<script setup lang="ts">
+import { computed, ref, shallowRef, nextTick, watch } from 'vue'
+import { Plus, Layers } from 'lucide-vue-next'
+import { assets, library, revision, busy } from '../stores/library'
+import { useLatest } from '../composables/latest'
+import { request } from '../api'
+import {
+  compatibility,
+  resolve,
+  title,
+  preview,
+  type Recipe,
+} from '../stores/recipe'
+import RecipeDrawer from './RecipeDrawer.vue'
+
+const { data, loading, error, load } = useLatest<Recipe[]>()
+const edit = shallowRef<Recipe | null>(),
+  origin = ref<HTMLButtonElement>()
+const index = computed(() => new Map(assets.value.map((a) => [a.rel_path, a])))
+const cards = computed(() =>
+  (data.value || []).map((recipe) => {
+    const rows = recipe.loras.map((m) => resolve(m, index.value))
+    return {
+      recipe,
+      summary:
+        rows.slice(0, 2).map(title).join('、') +
+        (rows.length > 2 ? ' · 另 ' + (rows.length - 2) + ' 枚' : ''),
+      risk: compatibility(rows),
+    }
+  }),
+)
+function refresh() {
+  return load(() => request<Recipe[]>('lora-combinations', library.value))
+}
+watch(revision, refresh, { immediate: true })
+function open(recipe: Recipe | null, e: MouseEvent) {
+  origin.value = e.currentTarget as HTMLButtonElement
+  edit.value = recipe
+}
+async function close(changed: boolean, id?: string) {
+  edit.value = undefined
+  if (changed) await refresh()
+  await nextTick()
+  if (edit.value !== undefined) return
+  const card = [
+    ...document.querySelectorAll<HTMLButtonElement>('.recipe-card'),
+  ].find((el) => el.dataset.id === id)
+  ;(card || origin.value)?.focus()
+}
+</script>
+<template>
+  <section class="desk">
+    <div class="line">
+      <h1>组合配方</h1>
+      <small v-if="data">{{ data.length }} 组</small>
+      <button
+        class="primary push"
+        :disabled="!!busy || loading"
+        @click="open(null, $event)"
+      >
+        <Plus />
+        新建配方
+      </button>
+    </div>
+    <p v-if="loading">正在读取配方</p>
+    <p v-else-if="error" role="alert">
+      {{ error }}
+      <button @click="refresh">重试</button>
+    </p>
+    <div v-else-if="!cards.length" class="empty">
+      <Layers />
+      <h2>组合多枚 LoRA，调好权重后复制提示词</h2>
+      <span class="muted">支持 WebUI 标签与 ComfyUI 清单</span>
+    </div>
+    <div v-else class="recipe-grid">
+      <button
+        v-for="{ recipe, summary, risk } in cards"
+        :key="recipe.id"
+        :data-id="recipe.id"
+        class="recipe-card"
+        @click="open(recipe, $event)"
+      >
+        <span class="recipe-cover">
+          <img
+            v-if="recipe.preview_path"
+            :src="preview(recipe.preview_path, library, recipe.revision)"
+            alt=""
+            loading="lazy"
+          />
+          <Layers v-else />
+        </span>
+        <div class="line">
+          <strong>{{ recipe.name || '未命名配方' }}</strong>
+          <small class="push">{{ recipe.loras.length }} 枚</small>
+        </div>
+        <small>{{ summary }}</small>
+        <small :class="{ risk: /核对/.test(risk) }">{{ risk }}</small>
+      </button>
+    </div>
+    <RecipeDrawer v-if="edit !== undefined" :recipe="edit" @close="close" />
+  </section>
+</template>

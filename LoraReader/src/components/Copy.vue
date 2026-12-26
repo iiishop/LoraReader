@@ -21,9 +21,14 @@ watch(() => props.value, reset, { flush: 'sync' })
 onBeforeUnmount(reset)
 async function copy() {
   if (state.value === 'pending') return
+  if (state.value === 'ok') {
+    clearTimeout(timer)
+    timer = window.setTimeout(reset, 1500)
+    return
+  }
   clearTimeout(timer)
   const id = ++turn
-  if (state.value !== 'ok') state.value = 'pending'
+  state.value = 'pending'
   try {
     await navigator.clipboard.writeText(props.value)
     if (id !== turn) return

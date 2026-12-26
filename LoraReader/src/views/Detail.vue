@@ -35,6 +35,7 @@ import Editor from '../components/Editor.vue'
 import Inspector from './Inspector.vue'
 const props = defineProps<{
   asset: Asset
+  repair?: string
   initial: number
   origin: HTMLImageElement | null
 }>()
@@ -57,6 +58,7 @@ const writing = ref(false),
 const editor = ref<InstanceType<typeof Editor>>(),
   hero = ref<HTMLImageElement>(),
   strip = ref<HTMLElement>(),
+  addPreview = ref<HTMLButtonElement>(),
   file = ref<HTMLInputElement>()
 const deletion = ref<Picture>(),
   moving = ref(false),
@@ -301,8 +303,10 @@ function move() {
       issue.value = '已移动，请重新扫描核对位置'
       return
     }
-    reset()
-    filters.folder = destination.value
+    if (!props.repair) {
+      reset()
+      filters.folder = destination.value
+    }
     notify('已移至 ' + (destination.value || '/'))
     emit('close', 0)
   })
@@ -345,6 +349,9 @@ onMounted(async () => {
   const animateOpen = canAnimate()
   await refresh()
   await nextTick()
+  if (props.repair === 'preview') addPreview.value?.focus()
+  if (props.repair === 'trigger' || props.repair === 'note')
+    editor.value?.edit(props.repair)
   if (
     animateOpen &&
     hero.value &&
@@ -428,7 +435,11 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
         </button>
       </div>
       <div class="row wrap">
-        <button :disabled="locked || uncertain" @click="file?.click()">
+        <button
+          ref="addPreview"
+          :disabled="locked || uncertain"
+          @click="file?.click()"
+        >
           <ImagePlus />
           添加预览
         </button>

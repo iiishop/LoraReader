@@ -500,6 +500,8 @@ def keyboard_layout(browser, url, app, root):
 
 
 def run():
+    from workbench_browser import workbench
+
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp) / "library"
@@ -524,6 +526,7 @@ def run():
                 ]:
                     recovery(browser, url, app, Path(tmp), case)
                 keyboard_layout(browser, url, app, Path(tmp) / "layout")
+                workbench(browser, url, app, Path(tmp) / "workbench")
                 browser.close()
             finally:
                 server.shutdown()
