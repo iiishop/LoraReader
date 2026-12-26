@@ -1,0 +1,236 @@
+"""Disposable per-library index. JSON sidecars and image membership are checked on every scan."""
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from collections import Counter, defaultdict
+from contextlib import closing
+from pathlib import Path
+
+from werkzeug.exceptions import BadRequest
+
+from .files import ALIASES, directory, images, load, preview_url
+from .safetensors_meta import identify, read_header
+
+
+def term(value):
+    if value is not None and not isinstance(value, str):
+        raise BadRequest("Expected search text")
+    return re.sub(r"[\s-]+", "_", (value or "").strip().lower())
+
+
+def clicks(state):
+    data = load(state / "clicks.json", {})
+    if "global" not in data and "search" not in data:
+        data = {"global": data}
+    data.setdefault("global", {})
+    data.setdefault("search", {})
+    return data
+
+
+def parse(path):
+    try:
+        meta, keys, digest = read_header(path)
+        return dict(meta, **identify(meta, keys)), digest
+    except (ValueError, RecursionError):
+        return dict(error="invalid_header", **identify({}, [])), ""
+
+
+def sidecar(path, meta):
+    try:
+        config = load(path, {}) if path else {}
+    except (ValueError, RecursionError):
+        return {"error": "invalid_sidecar"}
+    for key, alias in ALIASES.items():
+        if alias in config:
+            config[key] = config.pop(alias)
+    config.setdefault(
+        "activation_text",
+        meta.get("modelspec.trigger_phrase", meta.get("ss_trigger_words", "")),
+    )
+    return config
+
+
+def scan(root, state, args, folder=None, *, ephemeral=False):
+    if ephemeral:
+        with closing(sqlite3.connect(":memory:")) as db:
+            return synchronize(db, root, state, args, folder)
+    db_path = state / (hashlib.sha256(str(root).encode()).hexdigest() + ".sqlite")
+    for attempt in range(2):
+        try:
+            with closing(sqlite3.connect(db_path)) as db, db:
+                return synchronize(db, root, state, args, folder)
+        except sqlite3.DatabaseError as exc:
+            if attempt or getattr(exc, "sqlite_errorcode", None) not in (
+                sqlite3.SQLITE_CORRUPT,
+                sqlite3.SQLITE_NOTADB,
+            ):
+                raise
+            db_path.unlink(missing_ok=True)
+
+
+def synchronize(db, root, state, args, folder):
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS assets(path TEXT PRIMARY KEY,mtime INTEGER,size INTEGER,meta TEXT,digest TEXT,body TEXT)"
+    )
+    db.execute(
+        'CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize="trigram")'
+    )
+    cache = {row[1]: row for row in db.execute("SELECT rowid,* FROM assets")}
+    counts = clicks(state)
+    hits = counts["search"].get(term(args.get("search_term")), {})
+    results = {}
+
+    def fail(exc):
+        raise exc
+
+    for current, dirs, names in os.walk(root, onerror=fail):
+        here = Path(current)
+        dirs[:] = [
+            d
+            for d in dirs
+            if d.lower() != "loracombine"
+            and not (here / d).is_symlink()
+            and (here / d).resolve() == here / d
+        ]
+        files = {
+            n for n in names if not (here / n).is_symlink() and (here / n).is_file()
+        }
+        previews = images(files)
+        relative = here.relative_to(root).as_posix() if here != root else ""
+        for name in files:
+            if not name.endswith(".safetensors"):
+                continue
+            path = here / name
+            if not path.resolve().is_relative_to(root):
+                continue
+            rel = path.relative_to(root).as_posix()
+            stat = path.stat()
+            signature = (stat.st_mtime_ns, stat.st_size)
+            old = cache.pop(rel, None)
+            changed = (
+                not old or old[2:4] != signature or args.get("force") in ("1", "true")
+            )
+            if changed:
+                meta, digest = parse(path)
+                raw = json.dumps(meta)
+            else:
+                raw, digest = old[4:6]
+                meta = json.loads(raw)
+            side = path.with_suffix(".json")
+            has_config = side.name in files and side.resolve().is_relative_to(root)
+            config = sidecar(side if has_config else None, meta)
+            if isinstance(config.get("base_model"), str) and config["base_model"]:
+                meta.update(
+                    base_model=config["base_model"],
+                    confidence=1,
+                    model_info=["sidecar.base_model"],
+                )
+            elif meta["base_model"] in ("Unknown", "SDXL") and config.get("notes"):
+                inferred = identify({"notes": config["notes"]}, [])
+                if inferred["confidence"]:
+                    meta.update(inferred)
+            if config.get("works_in_illustrious"):
+                meta["model_info"].append("SDXL-Illustrious")
+            meta.update(created_time=stat.st_ctime, modified_time=stat.st_mtime)
+            body = " ".join(
+                str(v)
+                for v in (
+                    rel,
+                    meta["base_model"],
+                    meta.get("ss_training_comment", ""),
+                    *config.values(),
+                )
+            ).casefold()
+            if changed or old[6] != body:
+                if old:
+                    db.execute("DELETE FROM search WHERE rowid=?", (old[0],))
+                row = db.execute(
+                    "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?)",
+                    (rel, *signature, raw, digest, body),
+                ).lastrowid
+                db.execute("INSERT INTO search(rowid,body) VALUES (?,?)", (row, body))
+            pics = previews.get(path.stem, [])
+            results[rel] = {
+                "name": name,
+                "base_name": path.stem,
+                "rel_path": rel,
+                "relative_path": relative,
+                "file_size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "metadata": meta,
+                "config": config,
+                "has_config": has_config,
+                "has_preview": bool(pics),
+                "preview_path": preview_url(relative, pics[0]) if pics else None,
+                "global_clicks": counts["global"].get(name, 0),
+                "search_clicks": hits.get(name, 0),
+                "header_hash": digest,
+            }
+    for row in cache.values():
+        db.execute("DELETE FROM search WHERE rowid=?", (row[0],))
+        db.execute("DELETE FROM assets WHERE rowid=?", (row[0],))
+    return query(db, root, args, folder, results)
+
+
+def query(db, root, args, folder, results):
+    for word in args.get("q", "").casefold().split():
+        if len(word) >= 3:
+            rows = db.execute(
+                "SELECT path FROM assets JOIN search ON assets.rowid=search.rowid WHERE search MATCH ?",
+                ('"' + word.replace('"', '""') + '"',),
+            )
+        else:
+            rows = db.execute("SELECT path FROM assets WHERE instr(body,?)", (word,))
+        results = {rel: results[rel] for (rel,) in rows if rel in results}
+    if args.get("folder"):
+        directory(root, args["folder"])
+    folder = args.get("folder", folder) if folder is None else folder
+
+    def matches(x):
+        return (
+            (folder is None or x["relative_path"] == folder.strip("/"))
+            and (
+                not args.get("base_model")
+                or x["metadata"]["base_model"] == args["base_model"]
+            )
+            and all(
+                k not in args or bool(v) == (args[k] in ("true", "1"))
+                for k, v in [
+                    ("has_preview", x["has_preview"]),
+                    ("has_trigger", x["config"].get("activation_text")),
+                ]
+            )
+        )
+
+    key = {
+        "name": "name",
+        "size": "file_size",
+        "mtime": "mtime_ns",
+        "clicks": "global_clicks",
+    }.get(args.get("sort", "name"))
+    if not key:
+        raise BadRequest("Invalid sort")
+    items = sorted(filter(matches, results.values()), key=lambda x: x["rel_path"])
+    return sorted(
+        items,
+        key=lambda x: x[key],
+        reverse=args.get("order", "asc" if key == "name" else "desc") == "desc",
+    )
+
+
+def health(items):
+    groups = defaultdict(list)
+    for item in items:
+        if item["header_hash"]:
+            groups[item["file_size"], item["header_hash"]].append(item["rel_path"])
+    return {
+        "base_models": Counter(x["metadata"]["base_model"] for x in items),
+        "missing_preview": [x["rel_path"] for x in items if not x["has_preview"]],
+        "missing_trigger": [
+            x["rel_path"] for x in items if not x["config"].get("activation_text")
+        ],
+        "duplicates": [group for group in groups.values() if len(group) > 1],
+    }

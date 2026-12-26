@@ -45,11 +45,11 @@ const uploadProgress = ref(0);
 async function loadPreviews() {
     if (!props.combination?.id) return;
     try {
-        const response = await fetch(`http://localhost:5000/combination-previews/${props.combination.id}`);
+        const response = await fetch(`/combination-previews/${props.combination.id}`);
         if (response.ok) {
             const data = await response.json();
             previewList.value = data.previews.map(p => ({
-                url: `http://localhost:5000${p}`,
+                url: `${p}`,
                 isLoaded: false
             }));
         }
@@ -121,7 +121,7 @@ async function handleDrop(e) {
     formData.append('file', file);
 
     try {
-        const response = await fetch(`http://localhost:5000/combination-preview/${props.combination.id}`, {
+        const response = await fetch(`/combination-preview/${props.combination.id}`, {
             method: 'POST',
             body: formData
         });
@@ -153,7 +153,7 @@ async function handleDeletePreview(preview) {
     try {
         // 从URL中获取文件名
         const filename = preview.url.split('/').pop();
-        const response = await fetch(`http://localhost:5000/combination-preview/${props.combination.id}/${filename}`, {
+        const response = await fetch(`/combination-preview/${props.combination.id}/${filename}`, {
             method: 'DELETE'
         });
 
@@ -180,7 +180,7 @@ async function handleDelete() {
     }
 
     try {
-        const response = await fetch(`http://localhost:5000/lora-combinations/${props.combination.id}`, {
+        const response = await fetch(`/lora-combinations/${props.combination.id}`, {
             method: 'DELETE'
         });
 
@@ -251,7 +251,7 @@ async function handleDelete() {
                                  class="lora-item"
                                  @click="handleLoraClick(lora)">
                                 <img v-if="lora.preview_path" 
-                                     :src="`http://localhost:5000${lora.preview_path}`" 
+                                     :src="`${lora.preview_path}`"
                                      :alt="lora.name"
                                      class="lora-preview" />
                                 <div class="lora-info">

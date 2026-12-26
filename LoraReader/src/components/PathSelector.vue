@@ -7,7 +7,7 @@ const emit = defineEmits(['confirm']);
 
 async function getCurrentPath() {
     try {
-        const response = await fetch('http://localhost:5000/config');
+        const response = await fetch('/config');
         const data = await response.json();
         folderPath.value = data.lora_path || '';
     } catch (error) {
@@ -26,7 +26,7 @@ async function openFolderSelector() {
         });
     } else {
         try {
-            const response = await fetch('http://localhost:5000/select-folder');
+            const response = await fetch('/select-folder');
             const data = await response.json();
             if (data.path) {
                 folderPath.value = data.path;

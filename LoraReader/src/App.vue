@@ -1,5 +1,5 @@
 <script setup>
-import { defineAsyncComponent, ref, onMounted, watch } from 'vue';
+import { defineAsyncComponent, ref, onMounted } from 'vue';
 import NavigationMenu from '@/components/NavigationMenu.vue';
 const PathSelector = defineAsyncComponent(() => import('@/components/PathSelector.vue'));
 const SettingsView = defineAsyncComponent(() => import('@/views/SettingsView.vue'));
@@ -10,7 +10,7 @@ const LoraCombinationView = defineAsyncComponent(() => import('@/views/LoraCombi
 import LoraDetail from './components/LoraDetail.vue';
 import ImageDetail from './components/ImageDetail.vue';
 import LoraSearchResult from './components/detailComp/LoraSearchResult.vue';
-import { globalState } from './utils/globalVar';
+import { globalState, initializeAllLoras } from './utils/globalVar';
 
 const showAllMode = ref(false);
 const showSelector = ref(false);
@@ -19,6 +19,11 @@ const currentPath = ref('/');
 const isListExpanded = ref(true);
 const isFilterExpanded = ref(true);
 const loraFiles = ref([]);
+const libraryRevision = ref(0);
+function handleMoved() {
+  libraryRevision.value++;
+  initializeAllLoras();
+}
 const activeFilters = ref({
     versions: [],
     dims: [],
@@ -27,7 +32,7 @@ const activeFilters = ref({
 const currentModule = ref('lora');  // 'lora' 或 'settings'
 
 async function checkConfig() {
-  const response = await fetch('http://localhost:5000/config');
+  const response = await fetch('/config');
   const config = await response.json();
   if (!config.lora_path) {
     showSelector.value = true;
@@ -38,7 +43,7 @@ async function checkConfig() {
 }
 
 async function handleConfirm(path) {
-  await fetch('http://localhost:5000/config', {
+  const response = await fetch('/config', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -46,6 +51,8 @@ async function handleConfirm(path) {
     body: JSON.stringify({ lora_path: path })
   });
 
+  if (!response.ok) return alert((await response.json()).error);
+  await initializeAllLoras();
   selectorVisible.value = false;
   setTimeout(() => {
     showSelector.value = false;
@@ -106,7 +113,9 @@ onMounted(checkConfig);
     <template v-if="currentModule === 'lora'">
       <FolderList 
         v-if="!showSelector" 
-        :initial-path="currentPath"  
+        :current-path="currentPath"
+        :show-all-mode="showAllMode"
+        @moved="handleMoved"
         @path-change="handleFolderChange" 
         @expand-change="handleExpandChange" 
         @view-mode-change="showAllMode = $event"
@@ -116,7 +125,8 @@ onMounted(checkConfig);
         'list-collapsed': !isListExpanded,
         'filter-collapsed': !isFilterExpanded
       }">
-        <LoraViewer 
+        <LoraViewer
+          :key="libraryRevision"
           v-if="!showSelector"
           :current-path="currentPath"
           :is-expanded="isListExpanded"
@@ -159,7 +169,7 @@ onMounted(checkConfig);
         <LoraDetail 
             :lora="detail.lora"
             :show="true"
-            :current-path="currentPath"
+            :current-path="detail.lora.relative_path ?? currentPath"
             :style="{ zIndex: detail.zIndex }"
             @close="() => handleLoraDetailClose(index)"
             @refresh="() => {}"

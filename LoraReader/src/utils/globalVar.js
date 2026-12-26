@@ -14,7 +14,7 @@ export function updateLoraData(loraFiles) {
     loraNameMap.value.clear()
     
     loraFiles.forEach(lora => {
-        globalLoraMap.value.set(lora.name, lora)
+        globalLoraMap.value.set(lora.rel_path, lora)
         const baseName = lora.name.replace('.safetensors', '')
         const mainName = baseName.replace(/-\d+$/, '')
         loraNameMap.value.set(baseName, lora)
@@ -25,7 +25,7 @@ export function updateLoraData(loraFiles) {
 // 初始化全局 LoRA 数据
 export async function initializeAllLoras() {
     try {
-        const response = await fetch('http://localhost:5000/scan-all-loras')
+        const response = await fetch('/scan-all-loras')
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`)
         }
@@ -35,7 +35,7 @@ export async function initializeAllLoras() {
         allLoraNameMap.value.clear()
 
         data.lora_files.forEach(lora => {
-            allLoraMap.value.set(lora.name, lora)
+            allLoraMap.value.set(lora.rel_path, lora)
             const baseName = lora.name.replace('.safetensors', '')
             const mainName = baseName.replace(/-\d+$/, '')
             allLoraNameMap.value.set(baseName, lora)
@@ -89,7 +89,7 @@ export function getAllLoras() {
 // 添加记录点击的函数
 async function recordLoraClick(loraName, searchTerm = null) {
     try {
-        const response = await fetch('http://localhost:5000/lora-click', {
+        const response = await fetch('/lora-click', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
@@ -140,7 +140,7 @@ export const globalState = {
             }
             
             // 更新全局映射中的点击数
-            const globalLora = allLoraMap.value.get(lora.name);
+            const globalLora = allLoraMap.value.get(lora.rel_path);
             if (globalLora) {
                 globalLora.global_clicks = newClicks.global_clicks;
             }

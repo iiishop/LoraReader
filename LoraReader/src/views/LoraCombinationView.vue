@@ -14,7 +14,7 @@ onMounted(async () => {
 
 async function loadCombinations() {
     try {
-        const response = await fetch('http://localhost:5000/lora-combinations');
+        const response = await fetch('/lora-combinations');
         if (!response.ok) throw new Error('Failed to load combinations');
         combinations.value = await response.json();
         console.log('Loaded combinations:', combinations.value);
@@ -62,7 +62,7 @@ async function handleCombinationDeleted() {
                  class="combo-card"
                  @click="handleCombinationClick(combo)">
                 <img v-if="combo.preview_path" 
-                     :src="`http://localhost:5000${combo.preview_path}`" 
+                     :src="`${combo.preview_path}`"
                      :alt="combo.name">
                 <div class="info">
                     <h3>{{ combo.name }}</h3>

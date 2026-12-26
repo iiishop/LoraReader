@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, computed } from 'vue';
+import { ref, watch, computed, onBeforeUnmount } from 'vue';
 import { gsap } from 'gsap';
 import { TransitionGroup } from 'vue';
 import { globalLoraMap, updateLoraData, globalState } from '../utils/globalVar';
@@ -174,26 +174,31 @@ const onLeave = (el, done) => {
     });
 };
 
+let latestRequest = 0;
+onBeforeUnmount(() => { latestRequest++; });
+
 async function loadLoraFiles(path) {
+    const requestId = ++latestRequest;
     loading.value = true;
     error.value = '';  // 清除之前的错误
     try {
         // 根据模式选择不同的 API 端点
         const endpoint = props.showAllMode ? 
-            'http://localhost:5000/scan-all-loras' : 
-            `http://localhost:5000/lora-files?path=${encodeURIComponent(path.replace(/\/+/g, '/'))}`;
+            '/scan-all-loras' :
+            `/lora-files?path=${encodeURIComponent(path.replace(/\/+/g, '/'))}`;
 
         const response = await fetch(endpoint);
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`);
         }
         const data = await response.json();
+        if (requestId !== latestRequest) return;
         
         if (data.error) {
             error.value = data.error;
         } else {
             // 暂存当前选中的文件名
-            const selectedLoraName = selectedLora.value?.name;
+            const selectedLoraName = selectedLora.value?.rel_path;
             
             updateLoraData(data.lora_files);
             emit('lora-files-change', data.lora_files);
@@ -207,25 +212,19 @@ async function loadLoraFiles(path) {
             }
         }
     } catch (err) {
+        if (requestId !== latestRequest) return;
         error.value = `加载失败: ${err.message}`;
         console.error('Error loading lora files:', err);
     } finally {
-        loading.value = false;
+        if (requestId === latestRequest) loading.value = false;
     }
 }
 
-// 监听 showAllMode 的变化
-watch(() => props.showAllMode, () => {
+function refreshLoraFiles() {
     loadLoraFiles(props.currentPath);
-});
+}
 
-const refreshLoraFiles = () => {
-    loadLoraFiles(props.currentPath);
-};
-
-watch(() => props.currentPath, (newPath) => {
-    loadLoraFiles(newPath);
-}, { immediate: true });
+watch([() => props.showAllMode, () => props.currentPath], refreshLoraFiles, { immediate: true });
 
 // 添加切换排序的方法
 function toggleSort(field) {
@@ -252,13 +251,13 @@ function handleDragStart(event, lora) {
     event.dataTransfer.setData('application/json', JSON.stringify({
         type: 'lora',
         data: lora,
-        sourcePath: props.currentPath
+        sourcePath: lora.relative_path ?? props.currentPath
     }));
 
     // 创建拖动时的预览图
     if (lora.has_preview) {
         const img = new Image();
-        img.src = `http://localhost:5000${lora.preview_path}`;
+        img.src = `${lora.preview_path}`;
         img.onload = () => {
             // 创建一个离屏的canvas来绘制带效果的预览图
             const canvas = document.createElement('canvas');
@@ -361,7 +360,7 @@ function handleDragEnd(event) {
             @leave="onLeave"
         >
             <div v-for="lora in filteredLoraFiles" 
-                 :key="lora.name" 
+                 :key="lora.rel_path"
                  :class="['lora-item', `item-${viewMode}`, { 
                      'dragging': lora === draggingItem,
                      'can-drag': !draggingItem
@@ -372,7 +371,7 @@ function handleDragEnd(event) {
                  @dragend="handleDragEnd">
                 <div :class="['preview', `preview-${viewMode}`]">
                     <img v-if="lora.has_preview" 
-                         :src="`http://localhost:5000${lora.preview_path}`" 
+                         :src="`${lora.preview_path}`"
                          :alt="lora.name"
                          loading="lazy"
                     />
