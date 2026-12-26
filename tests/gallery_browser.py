@@ -282,6 +282,223 @@ def check_workflow(browser, url, root):
     page.close()
 
 
+def check_concurrent_edit(a, b, root, conflict):
+    button(a, "编辑").click()
+    expect(a.get_by_label("推荐权重")).to_have_value("0.61")
+    a.get_by_label("备注", exact=True).fill("updated")
+    button(b, "编辑").click()
+    b.get_by_label("推荐权重").fill("0.92")
+    button(b, "保存").click()
+    expect(b.locator(".drawer")).to_contain_text("0.92")
+    if conflict:
+        a.get_by_title("删除预览").click()
+        b.locator(".drawer").get_by_title("下一张").click()
+        button(b, "设为主图").click()
+        expect(b.locator(".strip .on")).to_contain_text("主图")
+        with a.expect_response(lambda r: r.request.method == "DELETE") as deleted:
+            button(a, "确认删除").click()
+        assert deleted.value.status == 409
+    else:
+        a.locator("input[type=file]").set_input_files(root / "Night Street.png")
+        expect(a.locator(".strip button")).to_have_count(3)
+    with a.expect_request("**/update-config") as req:
+        button(a, "保存").click()
+    patch = req.value.post_data_json["config"]
+    assert patch == {"notes": "updated"}, patch
+    expect(a.locator(".drawer")).to_contain_text("0.92")
+    saved = json.loads((root / "A/Mist Temple.json").read_text())
+    assert saved["preferred weight"] == 0.92 and saved["notes"] == "updated"
+
+
+def check_stale_swap(a, b, root):
+    for page in [a, b]:
+        page.locator(".drawer").get_by_title("下一张").click()
+    b.get_by_title("删除预览").click()
+    button(b, "确认删除").click()
+    expect(b.locator(".strip button")).to_have_count(1)
+    with a.expect_response("**/swap-preview") as swap:
+        button(a, "设为主图").click()
+    assert swap.value.status == 409, swap.value.status
+    expect(a.locator(".strip button")).to_have_count(1)
+    expect(a.locator(".drawer")).to_contain_text("重新确认")
+    expect(button(a, "设为主图")).to_have_count(0)
+    assert (root / "A/Mist Temple.png").exists()
+
+
+def check_interrupted_batch(a, root, persisted):
+    sent = []
+
+    a.on(
+        "request",
+        lambda r: sent.append(r) if r.url.endswith("/upload-preview") else None,
+    )
+    # Simulate either side of the write boundary without mocking the gallery.
+    if persisted:
+        a.evaluate("""() => {
+          const send = window.fetch
+          let drop = true
+          window.fetch = async (...args) => {
+            const result = await send(...args)
+            if (drop && result.ok && result.url.endsWith('/upload-preview')) {
+              drop = false
+              throw new TypeError('response lost')
+            }
+            return result
+          }
+        }""")
+    else:
+        a.route("**/upload-preview", lambda route: route.abort(), times=1)
+    files = [root / "Night Street.png", root / "A/Iris.png"]
+    a.locator("input[type=file]").set_input_files(files)
+    button(a, "刷新核对").click()
+    expect(a.locator(".strip button")).to_have_count(3 if persisted else 2)
+    resume = button(a, "继续上传剩余文件")
+    expect(resume).to_be_enabled(timeout=2000)
+    expect(a.locator(".drawer")).to_contain_text("已核对")
+    resume.click()
+    expect(a.locator(".strip button")).to_have_count(4 if persisted else 3)
+    expect(resume).to_have_count(0)
+    assert len(sent) == 2
+    if not persisted:
+        assert (root / "A/Mist Temple_2.png").read_bytes() == files[1].read_bytes()
+        button(a, "重试失败文件").click()
+        expect(a.locator(".strip button")).to_have_count(4)
+        assert len(sent) == 3
+        files.reverse()
+    expect(button(a, "重试失败文件")).to_have_count(0)
+    for i, file in enumerate(files, 2):
+        assert (root / f"A/Mist Temple_{i}.png").read_bytes() == file.read_bytes()
+
+
+def recovery(browser, url, app, folder, case):
+    root = folder / case
+    fixture(root, "recovery", 3)
+    (root / "A/Mist Temple.json").write_text('{"preferred weight":0.61}')
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    with browser.new_context() as context:
+
+        def window():
+            page = context.new_page()
+            page.set_default_timeout(6000)
+            page.goto(url)
+            mist(page)
+            expect(page.locator(".strip button")).to_have_count(2)
+            return page
+
+        a = window()
+        if case.startswith("batch"):
+            check_interrupted_batch(a, root, case == "batch lost response")
+        elif case == "stale swap":
+            check_stale_swap(a, window(), root)
+        else:
+            check_concurrent_edit(a, window(), root, case == "edit after conflict")
+        print("PASS", case)
+
+
+def keyboard_layout(browser, url, app, root):
+    fixture(root, "focus", 2)
+    long = "L" * 112
+    for ext in [".png", ".safetensors"]:
+        (root / ("Night Street" + ext)).rename(root / (long + ext))
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.set_default_timeout(5000)
+    page.goto(url)
+    expect(page.locator(".card")).to_have_count(2)
+    page.locator(".sort button").focus()
+    page.keyboard.press("Tab")
+    errors = []
+
+    def hit(selector):
+        node = page.locator(selector)
+        expect(node).to_be_visible()
+        actual = node.evaluate("""el=>{
+          const r=el.getBoundingClientRect()
+          const target=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+          return el.contains(target)?'ok':target?.tagName||'offscreen'
+        }""")
+        if actual != "ok":
+            errors.append((selector, actual))
+
+    for i in range(2):
+        if i:
+            page.keyboard.press("ArrowRight")
+        hit(".card:focus .badge")
+        hit(".card:focus .last")
+    page.evaluate("""()=>{
+        window.moved=0
+        const sample=()=>{
+          if (document.querySelector('img[aria-hidden=true]') ||
+              [...document.querySelectorAll('.drawer')].some(el=>getComputedStyle(el).transform!=='none'))
+              window.moved++
+          requestAnimationFrame(sample)
+        }
+        sample()
+    }""")
+    page.keyboard.press("Enter")
+    expect(page.locator(".hero img")).to_be_visible()
+    settle(page)
+    page.keyboard.press("Tab")
+    expect(page.locator(".hero")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator(".viewer")).to_be_visible()
+    settle(page)
+    page.keyboard.press("Escape")
+    expect(page.locator(".hero")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".drawer")).to_have_count(0)
+    hit(".card:focus .badge")
+    moved = page.evaluate("window.moved")
+    if moved:
+        errors.append(("keyboard motion", moved))
+    page.locator(".card").first.click()
+    expect(page.locator(".hero img")).to_be_visible()
+    settle(page)
+    assert page.evaluate("window.moved") > 0, "Pointer entry lost its transition"
+    page.keyboard.press("Escape")
+    expect(page.locator(".drawer")).to_have_count(0)
+    for w, h in [(1440, 900), (1280, 760), (1080, 680)]:
+        page.set_viewport_size({"width": w, "height": h})
+        page.evaluate("document.documentElement.style.fontSize='32px'")
+        if page.locator(".search kbd").is_visible() and page.locator(
+            ".search"
+        ).evaluate(
+            """el=>el.querySelector('input').getBoundingClientRect().right>el.querySelector('kbd').getBoundingClientRect().left"""
+        ):
+            errors.append(("search overlap", w))
+        page.locator(".card", has_text=long).focus()
+        page.keyboard.press("Enter")
+        expect(page.locator(".hero img")).to_be_visible()
+        settle(page)
+        for key in ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]:
+            page.keyboard.press(key)
+            hit(".drawer button:focus")
+        marker = page.locator(".strip small").first
+        assert marker.evaluate(
+            "el=>el.scrollWidth<=el.clientWidth && el.offsetHeight<=el.parentElement.clientHeight"
+        )
+        page.keyboard.press("Enter")
+        button(page, "生成参数").click()
+        title = page.locator(".field strong").first
+        expect(title).to_have_text("Prompt")
+        if title.evaluate(
+            "el=>el.offsetHeight>parseFloat(getComputedStyle(el).lineHeight)*1.5"
+        ):
+            errors.append(("wrapped Prompt", w))
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        expect(page.locator(".drawer")).to_have_count(0)
+    page.close()
+    assert not errors, errors
+    print("PASS keyboard motion, focus hit testing, large typography")
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -298,6 +515,15 @@ def run():
                 url = f"http://127.0.0.1:{server.server_port}"
                 races(browser, url, root, other)
                 check_workflow(browser, url, root)
+                for case in [
+                    "edit after upload",
+                    "edit after conflict",
+                    "stale swap",
+                    "batch lost response",
+                    "batch offline",
+                ]:
+                    recovery(browser, url, app, Path(tmp), case)
+                keyboard_layout(browser, url, app, Path(tmp) / "layout")
                 browser.close()
             finally:
                 server.shutdown()

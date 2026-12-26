@@ -398,7 +398,11 @@ def create_app(state=None):
         if request.method in ("GET", "HEAD"):
             return preview_snapshot(model, pics)
         i = data.get("preview_index")
-        if type(i) != int or not 0 <= i < len(pics):
+        if type(i) != int or i < 0:
+            raise BadRequest()
+        if i >= len(pics):
+            if data.get("confirmation"):
+                raise Conflict("Preview changed")
             raise BadRequest()
         if (
             "confirmation" in data

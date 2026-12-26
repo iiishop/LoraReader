@@ -29,7 +29,7 @@ import {
   notify,
 } from '../stores/library'
 import { useLatest } from '../composables/latest'
-import { useFlight } from '../composables/motion'
+import { useFlight, canAnimate } from '../composables/motion'
 import Layer from '../components/Layer.vue'
 import Editor from '../components/Editor.vue'
 import Inspector from './Inspector.vue'
@@ -62,7 +62,13 @@ const deletion = ref<Picture>(),
   moving = ref(false),
   destination = ref(model.relative_path),
   confirm = ref(false)
-const queue = ref<{ file: File; status: string; failed: boolean }[]>([])
+type Upload = {
+  file: File
+  phase: 'waiting' | 'sending' | 'unknown' | 'failed' | 'done' | 'skipped'
+  status: string
+}
+const queue = ref<Upload[]>([])
+
 const flight = useFlight()
 const uncertain = ref(false)
 function returnFromViewer(image?: HTMLImageElement) {
@@ -71,6 +77,15 @@ function returnFromViewer(image?: HTMLImageElement) {
     flight.fly(image, hero.value, hero.value.closest('dialog')!, 0.2)
 }
 async function reconcile() {
+  if (locked.value || !uncertain.value) return
+  writing.value = true
+  try {
+    await verifySnapshot()
+  } finally {
+    writing.value = false
+  }
+}
+async function verifySnapshot() {
   await scan(false, undefined, id)
   if (problem.value) {
     issue.value = problem.value
@@ -82,6 +97,32 @@ async function reconcile() {
   }
   await refresh()
   if (!error.value) {
+    const lost = queue.value.find((item) => item.phase === 'unknown')
+    if (lost) {
+      // Presence is enough to avoid a duplicate. The response was lost, so
+      // we cannot attribute a matching image to this particular request.
+      try {
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          await lost.file.arrayBuffer(),
+        )
+        const hash = Array.from(new Uint8Array(digest), (v) =>
+          v.toString(16).padStart(2, '0'),
+        ).join('')
+        const found = items.value.findIndex((p) => p.image_id === hash)
+        if (found >= 0) {
+          index.value = found
+          lost.phase = 'done'
+          lost.status = '已核对 · 图集中已有相同内容'
+        } else {
+          lost.phase = 'failed'
+          lost.status = '已核对 · 未找到此图，可手动重试'
+        }
+      } catch {
+        lost.phase = 'skipped'
+        lost.status = '无法核对，已跳过。请检查图集再决定是否重新添加'
+      }
+    }
     issue.value = ''
     uncertain.value = false
   }
@@ -190,34 +231,39 @@ function swap() {
     await reloadPictures(p.image_id)
   })
 }
-function upload(files?: FileList | null) {
+function upload(
+  files?: FileList | null,
+  phase: 'waiting' | 'failed' = 'waiting',
+) {
   dragging.value = false
   if (locked.value || uncertain.value) return
   if (files)
     queue.value = Array.from(files, (f) => ({
       file: f,
       status: '等待',
-      failed: false,
+      phase: 'waiting',
     }))
   if (file.value) file.value.value = ''
   write(async () => {
     let last: string | undefined
     for (const item of queue.value) {
-      if (item.status !== '等待' && !item.failed) continue
+      if (item.phase !== phase) continue
       const form = new FormData()
       form.append('path', target.path)
       form.append('lora_name', target.lora_name)
       form.append('file', item.file)
       item.status = '上传中'
-      item.failed = false
+      item.phase = 'sending'
       try {
         last = (await request<{ filename: string }>('upload-preview', id, form))
           .filename
+        item.phase = 'done'
         item.status = '完成'
       } catch (e) {
         item.status = message(e)
-        item.failed = e instanceof Failure && e.status < 500
-        if (!item.failed) {
+        item.phase =
+          e instanceof Failure && e.status < 500 ? 'failed' : 'unknown'
+        if (item.phase === 'unknown') {
           uncertain.value = true
           issue.value = item.status
           break
@@ -296,9 +342,11 @@ watch(picture, () => {
 })
 onMounted(async () => {
   window.addEventListener('beforeunload', unload)
+  const animateOpen = canAnimate()
   await refresh()
   await nextTick()
   if (
+    animateOpen &&
     hero.value &&
     props.origin &&
     props.origin.src.split('&library_id')[0] ===
@@ -316,16 +364,16 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
 </script>
 <template>
   <Layer kind="drawer" :label="model.base_name" @close="close" @keydown="key">
-    <div class="head row">
-      <div>
-        <h2>{{ model.base_name }}</h2>
-        <code>{{ model.rel_path }}</code>
-      </div>
-      <button class="last" autofocus title="关闭详情" @click="close">
-        <X />
-      </button>
+    <button class="close-detail" autofocus title="关闭详情" @click="close">
+      <X />
+    </button>
+    <div class="head">
+      <h2>{{ model.base_name }}</h2>
+      <code>{{ model.rel_path }}</code>
     </div>
-    <button v-if="uncertain && !moving" @click="reconcile">刷新核对</button>
+    <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
+      刷新核对
+    </button>
     <div v-if="issue && !moving" class="danger" role="alert">{{ issue }}</div>
     <div v-if="error" class="danger">
       {{ error }}
@@ -413,9 +461,15 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
       {{ item.file.name }} · {{ item.status }}
     </p>
     <button
-      v-if="queue.some((i) => i.failed)"
-      :disabled="locked || uncertain"
+      v-if="!uncertain && !locked && queue.some((i) => i.phase === 'waiting')"
       @click="upload()"
+    >
+      继续上传剩余文件
+    </button>
+    <button
+      v-if="queue.some((i) => i.phase === 'failed')"
+      :disabled="locked || uncertain"
+      @click="upload(null, 'failed')"
     >
       重试失败文件
     </button>

@@ -45,6 +45,11 @@ const entry = computed(() =>
     : start.value,
 )
 const cards = computed(() => results.value.slice(start.value, end.value))
+const fullName = ref('')
+function showName(e: FocusEvent, a: Asset) {
+  const name = (e.currentTarget as HTMLElement).querySelector('strong')!
+  fullName.value = name.scrollWidth > name.clientWidth ? a.rel_path : ''
+}
 function pic(a: Asset) {
   return Math.min(
     position.get(a.rel_path) || 0,
@@ -198,6 +203,8 @@ function key(e: KeyboardEvent, i: number) {
           :tabindex="entry === start + j ? 0 : -1"
           :title="a.rel_path"
           @click="open(a, start + j, $event)"
+          @focus="showName($event, a)"
+          @blur="fullName = ''"
         >
           <span class="cover">
             <img
@@ -216,6 +223,13 @@ function key(e: KeyboardEvent, i: number) {
               暂无预览
               <small>添加预览</small>
             </template>
+          </span>
+          <span
+            v-if="fullName === a.rel_path"
+            class="full-name"
+            aria-hidden="true"
+          >
+            {{ a.rel_path }}
           </span>
           <strong class="cut">
             {{ a.base_name }}

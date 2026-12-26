@@ -771,3 +771,18 @@ def test_stale_primary_selection(library):
     )
     assert response.status_code == 409
     assert (root / "fox.png").read_bytes() == original
+
+
+def test_swap_missing_index_with_and_without_snapshot(library):
+    root, _, client = library
+    for name in ["fox.png", "fox_1.png"]:
+        (root / name).write_bytes(image().getvalue())
+    token = client.get("/api/previews?name=fox").json["items"][1]["confirmation"]
+    (root / "fox_1.png").unlink()
+    data = {"lora_name": "fox", "preview_index": 1}
+    assert client.post("/api/swap-preview", json=data).status_code == 400
+    data["confirmation"] = token
+    assert client.post("/api/swap-preview", json=data).status_code == 409
+    for invalid in (-1, None, "1", True):
+        data["preview_index"] = invalid
+        assert client.post("/api/swap-preview", json=data).status_code == 400

@@ -2,8 +2,32 @@ import { gsap } from 'gsap'
 import { onScopeDispose } from 'vue'
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const active = new Set<gsap.core.Tween>()
+// Native dialog cancel and Vue leave hooks run after the initiating event.
+function finishMotion() {
+  for (const tween of [...active]) tween.progress(1)
+}
+export function canAnimate() {
+  return (
+    !reduced.matches && !document.documentElement.hasAttribute('data-keyboard')
+  )
+}
+window.addEventListener(
+  'keydown',
+  () => {
+    document.documentElement.setAttribute('data-keyboard', '')
+    finishMotion()
+  },
+  true,
+)
+window.addEventListener(
+  'pointerdown',
+  () => {
+    document.documentElement.removeAttribute('data-keyboard')
+  },
+  true,
+)
 reduced.addEventListener('change', () => {
-  if (reduced.matches) for (const t of active) t.progress(1)
+  if (reduced.matches) finishMotion()
 })
 export function motion(
   el: Element,
@@ -11,7 +35,7 @@ export function motion(
   duration: number,
   done?: () => void,
 ) {
-  if (reduced.matches) {
+  if (!canAnimate()) {
     done?.()
     return
   }
@@ -46,7 +70,7 @@ export function useFlight() {
     cover = false,
   ) {
     stop()
-    if (reduced.matches || !from?.naturalWidth || !to) return
+    if (!canAnimate() || !from?.naturalWidth || !to) return
     const a = from.getBoundingClientRect(),
       b = to.getBoundingClientRect(),
       base = host.getBoundingClientRect()
@@ -117,7 +141,7 @@ export function usePlate() {
     plate.style.top = button.offsetTop + 'px'
     plate.style.height = button.offsetHeight + 'px'
     const b = plate.getBoundingClientRect()
-    if (a.width && !reduced.matches) {
+    if (a.width && canAnimate()) {
       const finish = () => active.delete(t)
       const t = gsap.fromTo(
         plate,
@@ -150,7 +174,7 @@ export function leave(element: Element, done: () => void) {
     el.style.zIndex = '4'
     el.style.pointerEvents = 'none'
   }
-  if (reduced.matches) {
+  if (!canAnimate()) {
     done()
     return
   }

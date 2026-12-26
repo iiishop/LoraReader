@@ -300,23 +300,34 @@ header {
 }
 .search {
   margin-left: auto;
-  width: clamp(280px, 35%, 480px);
-  position: relative;
+  width: clamp(min(19rem, 100%), 35%, max(480px, 19rem));
+  max-width: 100%;
+  container-type: inline-size;
+  background: var(--control);
+  border: 1px solid #7d8996;
+  border-radius: 7px;
+  color: var(--muted);
+  padding: 0 10px;
+}
+.search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .search input {
-  width: 100%;
-  padding: 6px 56px 6px 36px;
-}
-.search svg,
-.search kbd {
-  position: absolute;
-  left: 10px;
-  pointer-events: none;
-  color: var(--muted);
+  flex: 1;
+  border: 0;
+  padding: 6px 0;
+  color: #f4f6f8;
+  outline: none;
 }
 .search kbd {
-  left: auto;
-  right: 12px;
+  white-space: nowrap;
+  flex: none;
+}
+@container (max-width:18rem) {
+  .search kbd {
+    display: none;
+  }
 }
 .conditions {
   min-height: 48px;
@@ -473,12 +484,15 @@ dialog::backdrop,
   border-radius: 0;
   scroll-padding: 88px 0 16px;
 }
-.head {
+.close-detail {
+  float: right;
   position: sticky;
-  top: -20px;
-  background: var(--panel);
+  top: 0;
   z-index: 2;
-  padding: 12px 0;
+  margin-left: 8px;
+}
+.head {
+  padding-bottom: 16px;
 }
 .head h2 {
   margin: 0;
@@ -504,14 +518,16 @@ dialog::backdrop,
   padding: 6px 4px;
 }
 .strip button {
-  width: 52px;
-  height: 52px;
+  width: max(52px, 2.25rem);
+  height: max(52px, 2.25rem);
   flex: none;
   overflow: hidden;
   padding: 0;
   position: relative;
 }
 .strip small {
+  line-height: 1.25;
+  white-space: nowrap;
   position: absolute;
   bottom: 0;
   background: #000b;
@@ -584,6 +600,7 @@ summary {
   border-bottom: 1px solid var(--line);
 }
 .field .row {
+  flex-wrap: wrap;
   justify-content: space-between;
 }
 .notices {
@@ -628,13 +645,29 @@ summary {
     opacity: 1;
     transform: none;
   }
-  .card:focus-visible strong {
-    white-space: normal;
-    position: absolute;
-    background: var(--bg);
-    z-index: 1;
-    width: 100%;
-  }
+}
+.full-name {
+  display: none;
+}
+.card:focus-visible .full-name {
+  display: block;
+  position: absolute;
+  bottom: calc(3rem + 12px);
+  left: 0;
+  right: 0;
+  background: var(--panel);
+  padding: 6px;
+  pointer-events: none;
+}
+[data-keyboard] button,
+[data-keyboard] .quick,
+[data-keyboard] .copy svg,
+[data-keyboard] .menu label {
+  transition: none !important;
+  animation: none !important;
+}
+[data-keyboard] button:active {
+  transform: none !important;
 }
 @media (max-width: 1399px) {
   :root {
@@ -703,7 +736,7 @@ summary {
 }
 @media (max-height: 480px) {
   header,
-  .head {
+  .close-detail {
     position: static;
   }
   .scroll,

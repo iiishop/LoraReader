@@ -20,12 +20,15 @@ function fields() {
     civitai_link: String(c.civitai_link ?? ''),
   }
 }
-const draft = ref(fields()),
+// A gallery rescan may update props while this edit is still in progress.
+const baseline = ref(fields())
+const draft = ref({ ...baseline.value }),
   editing = ref(false),
   form = ref<HTMLFormElement>()
 const dirty = computed(
   () =>
-    editing.value && JSON.stringify(draft.value) !== JSON.stringify(fields()),
+    editing.value &&
+    JSON.stringify(draft.value) !== JSON.stringify(baseline.value),
 )
 const tokens = computed(() => words(props.asset.config.activation_text))
 function cancel() {
@@ -33,14 +36,15 @@ function cancel() {
   draft.value = fields()
 }
 function edit() {
-  draft.value = fields()
+  baseline.value = fields()
+  draft.value = { ...baseline.value }
   editing.value = true
   nextTick(() => form.value?.querySelector('textarea')?.focus())
 }
 function save() {
   if (!form.value?.reportValidity()) return
   const patch: Record<string, string | number> = {}
-  const old = fields()
+  const old = baseline.value
   for (const k of Object.keys(old) as (keyof typeof old)[]) {
     const v = draft.value[k]
     if (v !== old[k])
