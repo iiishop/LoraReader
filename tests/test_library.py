@@ -175,6 +175,7 @@ def test_filters(library, monkeypatch):
         "duplicates": [["dst/fox.safetensors", "fox.safetensors"]],
         "missing_preview": ["dst/fox.safetensors", "fox.safetensors"],
         "missing_trigger": ["dst/fox.safetensors"],
+        "missing_note": ["dst/fox.safetensors", "fox.safetensors"],
     }
     assert (
         len(scan(c, folder="dst", q="dst fox", base_model="Flux", has_trigger="0")) == 1
@@ -786,3 +787,160 @@ def test_swap_missing_index_with_and_without_snapshot(library):
     for invalid in (-1, None, "1", True):
         data["preview_index"] = invalid
         assert client.post("/api/swap-preview", json=data).status_code == 400
+
+
+def test_recipe_roundtrip(library):
+    root, _, c = library
+    model(root / "dst/fox.safetensors")
+    path = root / "LoraCombine/old/config.json"
+    path.parent.mkdir(parents=True)
+    original = {
+        "id": "old",
+        "name": "旧组合",
+        "extension": {"version": 7},
+        "positive_prompt": "  old,  原文\r\n",
+        "negative_prompt": "  blur ",
+        "note": "备注",
+        "activation_text": "historic",
+        "loras": [
+            {"name": "fox.safetensors", "relative_path": "", "config": {"extra": 2}},
+            {
+                "name": "fox.safetensors",
+                "relative_path": "dst",
+                "weight": "-2.00",
+                "custom": [1],
+            },
+            {"rel_path": "gone.safetensors", "weight": None, "custom": 3},
+        ],
+    }
+    path.write_text(json.dumps(original))
+    url = "/api/lora-combinations/old"
+    headers = {"X-Library-Id": c.get("/config").json["library_id"]}
+    view = c.get(url, headers=headers).json
+    a, b, d = view["loras"]
+    assert "weight" not in a and b["weight"] == "-2.00" and d["missing"]
+    assert a["rel_path"] == "fox.safetensors" and b["rel_path"] == "dst/fox.safetensors"
+    assert c.put(url, json=view, headers=headers).status_code == 200
+    assert json.loads(path.read_text()) == original
+    view = c.get(url, headers=headers).json
+    view["loras"] = [{"rel_path": b["rel_path"], "weight": 0.55}, a, d]
+    assert c.put(url, json=view, headers=headers).status_code == 200
+    x, y, z = original["loras"]
+    original["loras"] = [dict(y, weight=0.55), x, z]
+    assert json.loads(path.read_text()) == original
+
+
+def test_recipe_conflicts(library):
+    root, state, c = library
+    other = create_app(state).test_client()
+    headers = {"X-Library-Id": c.get("/config").json["library_id"]}
+    base = "/api/lora-combinations"
+    data = {"name": "pair", "loras": [{"rel_path": "fox.safetensors", "weight": 0.8}]}
+    recipe = c.post(base, json=data, headers=headers).json
+    key = recipe["id"]
+    url = base + "/" + key
+    preview = "/api/combination-preview/" + key
+    stale = dict(headers, **{"If-Match": recipe["revision"]})
+    assert other.put(url, json={"name": "new"}, headers=stale).status_code == 200
+    assert c.put(url, json=recipe, headers=headers).status_code == 409
+    assert c.delete(url, headers=stale).status_code == 409
+    assert (
+        c.post(preview, headers=stale, data={"file": (image(), "one.png")}).status_code
+        == 409
+    )
+    current = c.get(url, headers=headers).json
+    assert current["name"] == "new"
+    first = c.post(
+        preview + "?revision=" + current["revision"],
+        headers=headers,
+        data={"file": (image(), "one.png")},
+    ).json
+    second = other.post(
+        preview + "?revision=" + first["revision"],
+        headers=headers,
+        data={"file": (image(), "two.png")},
+    ).json
+    target = "/api" + first["preview_path"]
+    assert (
+        c.get(target + "?revision=" + first["revision"], headers=headers).status_code
+        == 409
+    )
+    assert (
+        c.get(target + "?revision=" + second["revision"], headers=headers).status_code
+        == 200
+    )
+    assert c.delete(target, headers=headers).status_code == 409
+    assert (
+        c.delete(target + "?revision=" + first["revision"], headers=headers).status_code
+        == 409
+    )
+    assert (
+        c.delete(
+            target + "?revision=" + second["revision"], headers=headers
+        ).status_code
+        == 200
+    )
+    other.post("/config", json={"lora_path": str(root)})
+    assert c.post(base, json=data, headers=headers).status_code == 409
+    assert c.get("/api/health", headers=headers).status_code == 409
+
+
+def test_diagnostic_blank_fields(library):
+    root, _, c = library
+    (root / "fox.json").write_text(
+        json.dumps({"notes": "  ", "activation_text": [" ", ""]})
+    )
+    result = c.get("/api/health").json
+    assert result["missing_note"] == result["missing_trigger"] == ["fox.safetensors"]
+    (root / "fox.json").write_text(
+        json.dumps({"notes": "ok", "activation_text": [" ", "fox"]})
+    )
+    result = c.get("/api/health").json
+    assert result["missing_note"] == result["missing_trigger"] == []
+
+
+def test_recipe_unqualified_name_needs_relink(library):
+    root, _, c = library
+    model(root / "dst/fox.safetensors")
+    path = root / "LoraCombine/pair/config.json"
+    path.parent.mkdir(parents=True)
+    raw = {"loras": [{"name": "fox.safetensors", "legacy": 12}]}
+    path.write_text(json.dumps(raw))
+    url = "/api/lora-combinations/pair"
+    headers = {"X-Library-Id": c.get("/config").json["library_id"]}
+    view = c.get(url, headers=headers).json
+    assert view["loras"][0]["missing"]
+    view["loras"] = [
+        {"source_index": 0, "rel_path": "dst/fox.safetensors", "weight": 0.7}
+    ]
+    saved = c.put(url, json=view, headers=headers).json
+    assert saved["loras"][0]["legacy"] == 12
+    assert saved["loras"][0]["relative_path"] == "dst"
+    assert "missing" not in saved["loras"][0]
+
+
+def test_recipe_parallel_edit(library):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, state, c = library
+    headers = {"X-Library-Id": c.get("/config").json["library_id"]}
+    url = "/api/lora-combinations"
+    saved = c.post(
+        url,
+        headers=headers,
+        json={
+            "name": "first",
+            "loras": [{"rel_path": "fox.safetensors", "weight": 0.8}],
+        },
+    ).json
+
+    def edit(name):
+        client = create_app(state).test_client()
+        return client.put(
+            url + "/" + saved["id"],
+            headers=headers,
+            json={"name": name, "revision": saved["revision"]},
+        ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(edit, ["one", "two"])) == [200, 409]

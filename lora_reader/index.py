@@ -228,6 +228,11 @@ def query(db, root, args, folder, results):
     )
 
 
+def has_text(value):
+    values = value if isinstance(value, list) else [value]
+    return any(isinstance(v, str) and v.strip() for v in values)
+
+
 def health(items):
     groups = defaultdict(list)
     for item in items:
@@ -237,7 +242,12 @@ def health(items):
         "base_models": Counter(x["metadata"]["base_model"] for x in items),
         "missing_preview": [x["rel_path"] for x in items if not x["has_preview"]],
         "missing_trigger": [
-            x["rel_path"] for x in items if not x["config"].get("activation_text")
+            x["rel_path"]
+            for x in items
+            if not has_text(x["config"].get("activation_text"))
+        ],
+        "missing_note": [
+            x["rel_path"] for x in items if not has_text(x["config"].get("notes"))
         ],
         "duplicates": [group for group in groups.values() if len(group) > 1],
     }
