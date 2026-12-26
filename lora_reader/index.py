@@ -53,7 +53,10 @@ def sidecar(path, meta):
     return config
 
 
-def scan(root, state, args, folder=None):
+def scan(root, state, args, folder=None, *, ephemeral=False):
+    if ephemeral:
+        with closing(sqlite3.connect(":memory:")) as db:
+            return synchronize(db, root, state, args, folder)
     db_path = state / (hashlib.sha256(str(root).encode()).hexdigest() + ".sqlite")
     for attempt in range(2):
         try:

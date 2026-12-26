@@ -117,7 +117,11 @@ def create_app(state=None):
             or g.root.resolve() != g.root
         ):
             raise NotFound("Library unavailable")
-        recover(g.root, state)
+        if request.method == "HEAD":
+            if (state / "pending.json").exists():
+                raise Conflict("Library recovery pending")
+        else:
+            recover(g.root, state)
 
     @app.teardown_request
     def unlock(error):
@@ -153,7 +157,7 @@ def create_app(state=None):
 
     @app.route("/config", methods=["GET", "POST"])
     def configuration():
-        if request.method == "GET":
+        if request.method in ("GET", "HEAD"):
             return load(config, {"lora_path": ""})
         base = payload().get("lora_path")
         if (
@@ -172,6 +176,8 @@ def create_app(state=None):
 
     @app.get("/select-folder")
     def select():
+        if request.method == "HEAD":
+            return {"path": ""}
         if app.config.get("PICK_FOLDER"):
             return {"path": app.config["PICK_FOLDER"]()}
         result = subprocess.run(
@@ -217,13 +223,17 @@ def create_app(state=None):
             folder = request.args.get("path", "")
             directory(g.root, folder)
         return {
-            "lora_files": index.scan(g.root, state, request.args, folder),
+            "lora_files": index.scan(
+                g.root, state, request.args, folder, ephemeral=request.method == "HEAD"
+            ),
             "current_path": folder or "/",
         }
 
     @app.get("/health")
     def health():
-        return index.health(index.scan(g.root, state, {}))
+        return index.health(
+            index.scan(g.root, state, {}, ephemeral=request.method == "HEAD")
+        )
 
     @app.post("/lora-click")
     def click():
@@ -278,7 +288,7 @@ def create_app(state=None):
     def gallery():
         data = (
             request.args
-            if request.method == "GET"
+            if request.method in ("GET", "HEAD")
             else request.form
             if request.path == "/upload-preview"
             else payload()
@@ -293,7 +303,7 @@ def create_app(state=None):
                 "path": rel,
             }
         pics = images(safe_names(folder)).get(model.stem, [])
-        if request.method == "GET":
+        if request.method in ("GET", "HEAD"):
             return {"previews": [preview_url(rel.strip("/"), n) for n in pics]}
         i = data.get("preview_index")
         if type(i) != int or not 0 <= i < len(pics):
@@ -318,6 +328,11 @@ def create_app(state=None):
         pics = images(safe_names(src)).get(model.stem, [])
         names = [model.name] + ([side.name] if side.is_file() else []) + pics
         pairs = [(inside(src, n), inside(dst, n)) for n in names]
+        # A numbered picture belongs to an exact stem before its parent.
+        # Recompute ownership with the complete projected directory, in both directions.
+        projected = safe_names(dst).union(names)
+        if set(images(projected).get(model.stem, [])) != set(pics):
+            raise Conflict("Moving would change preview ownership")
         updates = recipes.relocated(g.root, model, dst / model.name, pics)
         move_batch(g.root, state, pairs, updates)
         return {"status": "success", "moved_files": names}
@@ -330,8 +345,11 @@ def create_app(state=None):
             if request.method == "DELETE":
                 recipes.delete(folder)
                 return {"status": "success"}
-        assets = {a["rel_path"]: a for a in index.scan(g.root, state, {})}
-        if request.method != "GET":
+        assets = {
+            a["rel_path"]: a
+            for a in index.scan(g.root, state, {}, ephemeral=request.method == "HEAD")
+        }
+        if request.method in ("POST", "PUT"):
             return recipes.write(g.root, payload(), assets, key)
         if key:
             return recipes.read(
@@ -346,16 +364,18 @@ def create_app(state=None):
         folder = recipes.folder(g.root, key)
         if filename:
             path = picture(folder, filename)
-            if request.method == "GET":
-                return send_file(path)
-            path.unlink()
-            return {"status": "success"}
-        if request.method == "GET":
-            return {"previews": recipes.previews(folder)}
-        name = upload(folder, "preview")
-        return {
-            "status": "success",
-            "preview_path": f"/combination-preview/{key}/{name}",
-        }
+            if request.method == "DELETE":
+                if len(recipes.previews(folder)) <= 1:
+                    raise BadRequest("Cannot delete the last preview")
+                path.unlink()
+                return {"status": "success"}
+            return send_file(path)
+        if request.method == "POST":
+            name = upload(folder, "preview")
+            return {
+                "status": "success",
+                "preview_path": f"/combination-preview/{key}/{name}",
+            }
+        return {"previews": recipes.previews(folder)}
 
     return app

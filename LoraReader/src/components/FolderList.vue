@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, onBeforeUnmount } from 'vue';
 
 const folders = ref([]);
 const error = ref('');
@@ -28,11 +28,17 @@ function toggleViewMode() {
     emit('view-mode-change', showAllLoras.value);
 }
 
+let latestRequest = 0;
+onBeforeUnmount(() => { latestRequest++; });
+
 async function loadFolders(path = '') {
+    const requestId = ++latestRequest;
+    error.value = '';
     try {
         const response = await fetch(`/folders?path=${encodeURIComponent(path)}`);
         const data = await response.json();
         
+        if (requestId !== latestRequest) return;
         if (data.error) {
             error.value = data.error;
         } else {
@@ -42,6 +48,7 @@ async function loadFolders(path = '') {
             emit('path-change', data.current_path);  // 添加事件发送
         }
     } catch (err) {
+        if (requestId !== latestRequest) return;
         error.value = '加载失败';
         console.error('Error loading folders:', err);
     }

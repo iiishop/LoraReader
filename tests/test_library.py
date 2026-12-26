@@ -308,7 +308,14 @@ def test_crud(library):
     assert c.get("/combination-previews/" + key).json["previews"] == [preview]
     assert c.get(preview).status_code == 200
     assert c.delete("/combination-preview/" + key + "/config.json").status_code == 403
+    assert c.delete(preview).status_code == 400
+    assert c.get(preview).status_code == 200
+    second = c.post(
+        "/combination-preview/" + key, data={"file": (image(), "second.png")}
+    ).json["preview_path"]
     assert c.delete(preview).status_code == 200
+    assert c.get(preview).status_code == 404
+    assert c.delete(second).status_code == 400
     assert c.delete(url).status_code == 200 and c.get(url).status_code == 404
 
 
@@ -533,3 +540,62 @@ def test_legacy_counts_and_order(library):
         ]
         == 8
     )
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "/lora-combinations",
+        "/lora-combinations/{key}",
+        "/combination-previews/{key}",
+        "/combination-preview/{key}/preview.png",
+        "/previews?name=fox",
+        "/config",
+    ],
+)
+def test_head_is_read_only(library, endpoint):
+    _, state, c = library
+    key = c.post("/lora-combinations", json={"loras": []}).json["id"]
+    c.post("/combination-preview/" + key, data={"file": (image(), "pic.png")})
+    url = endpoint.format(key=key)
+    before = c.get(url)
+    assert before.status_code == 200
+
+    def snapshot():
+        return {
+            p: (p.stat().st_mtime_ns, p.read_bytes())
+            for p in state.parent.rglob("*")
+            if p.is_file() and p.suffix != ".lock"
+        }
+
+    original = snapshot()
+    response = c.head(url)
+    assert response.status_code == 200 and response.data == b""
+    assert snapshot() == original
+    assert c.get(url).data == before.data
+
+
+@pytest.mark.parametrize("moving", ["fox", "fox_1"])
+def test_move_rejects_preview_reassignment(library, moving):
+    root, state, c = library
+    # fox owns the numbered picture at root. Moving either model
+    # into the other's directory would assign the picture to fox_1.
+    model(root / "dst/fox_1.safetensors")
+    (root / "fox_1.png").write_bytes(image().getvalue())
+    c.post("/lora-combinations", json={"loras": scan(c)})
+
+    def snapshot():
+        return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    response = c.post(
+        "/move-lora",
+        json={
+            "sourcePath": "/" if moving == "fox" else "dst",
+            "targetPath": "dst" if moving == "fox" else "/",
+            "loraName": moving,
+        },
+    )
+    assert response.status_code == 409
+    assert snapshot() == before
+    assert not (state / "pending.json").exists()

@@ -26,3 +26,9 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.13'
+      - name: Check out-of-order gallery responses against the built client
+        working-directory: .
+        run: CHROME_BIN="$(command -v google-chrome)" PYTHONPATH=. uv run --locked --with playwright==1.66.1 python tests/gallery_browser.py

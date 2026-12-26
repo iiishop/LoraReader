@@ -1,5 +1,5 @@
 <script setup>
-import { ref, watch, computed } from 'vue';
+import { ref, watch, computed, onBeforeUnmount } from 'vue';
 import { gsap } from 'gsap';
 import { TransitionGroup } from 'vue';
 import { globalLoraMap, updateLoraData, globalState } from '../utils/globalVar';
@@ -174,7 +174,11 @@ const onLeave = (el, done) => {
     });
 };
 
+let latestRequest = 0;
+onBeforeUnmount(() => { latestRequest++; });
+
 async function loadLoraFiles(path) {
+    const requestId = ++latestRequest;
     loading.value = true;
     error.value = '';  // 清除之前的错误
     try {
@@ -188,6 +192,7 @@ async function loadLoraFiles(path) {
             throw new Error(`HTTP error! status: ${response.status}`);
         }
         const data = await response.json();
+        if (requestId !== latestRequest) return;
         
         if (data.error) {
             error.value = data.error;
@@ -207,10 +212,11 @@ async function loadLoraFiles(path) {
             }
         }
     } catch (err) {
+        if (requestId !== latestRequest) return;
         error.value = `加载失败: ${err.message}`;
         console.error('Error loading lora files:', err);
     } finally {
-        loading.value = false;
+        if (requestId === latestRequest) loading.value = false;
     }
 }
 
