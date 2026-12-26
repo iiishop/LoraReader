@@ -91,7 +91,7 @@ async function handleSubmit() {
     };
 
     try {
-        const response = await fetch('http://localhost:5000/lora-combinations', {
+        const response = await fetch('/lora-combinations', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(combination)
@@ -165,7 +165,7 @@ function handleClose() {
                                  @click="handleLoraSelect(lora)">
                                 <div class="preview-section">
                                     <img v-if="lora.has_preview" 
-                                         :src="`http://localhost:5000${lora.preview_path}`" 
+                                         :src="`${lora.preview_path}`"
                                          :alt="lora.name"
                                          class="preview-image" />
                                     <div v-else class="no-preview">无预览图</div>

@@ -6,7 +6,7 @@ const error = ref('');
 const isExpanded = ref(true);
 const currentPath = ref('/');
 const canGoBack = ref(false);
-const emit = defineEmits(['path-change', 'expand-change', 'view-mode-change']); // 添加新的事件
+const emit = defineEmits(['moved', 'path-change', 'expand-change', 'view-mode-change']); // 添加新的事件
 const dragOverFolder = ref(null);
 const showAllLoras = ref(false);
 
@@ -30,7 +30,7 @@ function toggleViewMode() {
 
 async function loadFolders(path = '') {
     try {
-        const response = await fetch(`http://localhost:5000/folders?path=${encodeURIComponent(path)}`);
+        const response = await fetch(`/folders?path=${encodeURIComponent(path)}`);
         const data = await response.json();
         
         if (data.error) {
@@ -70,6 +70,7 @@ onMounted(() => {
 
 // 添加拖拽处理函数
 async function handleDrop(event, targetFolder) {
+    const targetElement = event.currentTarget;
     event.preventDefault();
     dragOverFolder.value = null; // 清除拖拽状态
     
@@ -88,7 +89,7 @@ async function handleDrop(event, targetFolder) {
             loraName: data.data.base_name
         });
 
-        const response = await fetch('http://localhost:5000/move-lora', {
+        const response = await fetch('/move-lora', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -104,24 +105,17 @@ async function handleDrop(event, targetFolder) {
             throw new Error(result.error || '移动失败');
         }
 
-        // 发出事件通知父组件刷新当前路径的内容
-        emit('path-change', currentPath.value);
-        
+        emit('moved');
         // 如果成功，显示成功消息
         alert('文件移动成功！');
 
         // 成功后添加一个动画效果
-        const targetElement = event.currentTarget;
         targetElement.classList.add('drop-success');
         setTimeout(() => {
             targetElement.classList.remove('drop-success');
         }, 1000);
-        
-        // 通知父组件刷新
-        emit('path-change', currentPath.value);
     } catch (error) {
         // 错误时添加动画效果
-        const targetElement = event.currentTarget;
         targetElement.classList.add('drop-error');
         setTimeout(() => {
             targetElement.classList.remove('drop-error');

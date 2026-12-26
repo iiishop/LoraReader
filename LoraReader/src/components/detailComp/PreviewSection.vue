@@ -27,7 +27,7 @@ function handleImageClick() {
     <div class="preview-section">
         <div v-if="previews.length > 0 || lora.has_preview" class="preview-container">
             <div class="image-wrapper" @click="handleImageClick">
-                <img :src="`http://localhost:5000${previews[currentPreviewIndex] || lora.preview_path}`"
+                <img :src="`${previews[currentPreviewIndex] || lora.preview_path}`"
                     :alt="lora.name" class="preview-image" />
             </div>
             <div class="controls-wrapper">

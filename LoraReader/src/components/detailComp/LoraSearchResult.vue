@@ -123,7 +123,7 @@ const currentSort = ref('relevance');
                              @click="handleLoraSelect(lora)">
                             <div class="preview">
                                 <img v-if="lora.has_preview" 
-                                     :src="`http://localhost:5000${lora.preview_path}`" 
+                                     :src="`${lora.preview_path}`"
                                      :alt="lora.name" />
                                 <div v-else class="no-preview">无预览图</div>
                             </div>

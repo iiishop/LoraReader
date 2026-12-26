@@ -14,7 +14,7 @@ async function initializeApplication() {
         await initializeAllLoras()
         
         // 初始化当前页面数据
-        const response = await fetch('http://localhost:5000/lora-files?path=/')
+        const response = await fetch('/lora-files?path=/')
         if (response.ok) {
             const data = await response.json()
             if (!data.error) {

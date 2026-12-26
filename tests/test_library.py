@@ -1,0 +1,528 @@
+import json
+
+import pytest
+
+from lora_reader import create_app
+from lora_reader.safetensors_meta import identify, read_header
+
+
+def model(path, meta=None, key="lora_unet_double_blocks_1"):
+    header = json.dumps(
+        {
+            "__metadata__": meta or {},
+            key: {
+                "dtype": "F32",
+                "shape": [1],
+                "data_offsets": [0, 4],
+            },
+        }
+    ).encode()
+    header += b" " * (-len(header) % 8)
+    path.write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+
+
+@pytest.fixture
+def library(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    (root / "dst").mkdir()
+    model(root / "fox.safetensors")
+    (root / "fox.json").write_text(
+        json.dumps(
+            {
+                "activation text": "old",
+                "civitai_link": "example",
+                "preferred weight": 0.7,
+                "extra": 42,
+            }
+        )
+    )
+    state = tmp_path / "state"
+    c = create_app(state).test_client()
+    assert c.post("/config", json={"lora_path": str(root)}).status_code == 200
+    return root, state, c
+
+
+def scan(c, **args):
+    response = c.get("/scan-all-loras", query_string=args)
+    assert response.status_code == 200
+    return response.json["lora_files"]
+
+
+def test_legacy_rebuild(library, monkeypatch):
+    root, state, c = library
+    from lora_reader import index
+
+    item = scan(c)[0]
+    assert item["config"]["activation_text"] == "old"
+    recipe = root / "LoraCombine/legacy"
+    recipe.mkdir(parents=True)
+    (recipe / "config.json").write_text(
+        json.dumps(
+            {
+                "id": "legacy",
+                "name": "set",
+                "loras": [
+                    {
+                        "name": item["name"],
+                        "relative_path": "",
+                        "base_name": "fox.",
+                        "weight": 0.4,
+                    }
+                ],
+            }
+        )
+    )
+    side = root / "fox.json"
+    side.write_text(side.read_text().replace("old", "new"))
+    with monkeypatch.context() as m:
+        m.setattr(index, "read_header", lambda p: pytest.fail("cache miss"))
+        assert scan(c, q="new")[0]["config"]["activation_text"] == "new"
+        assert scan(c, q="old") == []
+    assert (
+        c.post(
+            "/update-config",
+            json=dict(path="/", lora_name="fox.", config={"notes": "ok"}),
+        ).status_code
+        == 200
+    )
+    assert json.loads(side.read_text())["extra"] == 42
+    assert (
+        c.post("/lora-click", json={"lora_name": item["name"]}).json["global_clicks"]
+        == 1
+    )
+    assert (
+        c.post(
+            "/move-lora", json=dict(sourcePath="/", targetPath="dst", loraName="fox.")
+        ).status_code
+        == 200
+    )
+    assert (
+        json.loads((recipe / "config.json").read_text())["loras"][0]["relative_path"]
+        == "dst"
+    )
+    db = next(state.glob("*.sqlite"))
+    db.write_bytes(b"invalid index")
+    client = create_app(state).test_client()
+    moved = scan(client, q="example")[0]
+    assert moved["global_clicks"] == 1 and moved["relative_path"] == "dst"
+    combo = client.get("/lora-combinations").json[0]
+    assert combo["loras"][0]["weight"] == 0.4 and combo["activation_text"] == "new"
+    assert combo["loras"][0]["rel_path"] == "dst/fox.safetensors"
+
+
+@pytest.mark.parametrize(
+    "key,version,expected",
+    [
+        ("lora_unet_double_blocks_3", "", "Flux"),
+        ("conditioner_embedders_1", "", "SDXL"),
+        ("lora_unet_down_blocks_2", "ponyDiffusionV6XL", "Pony"),
+        ("", "Illustrious-XL", "Illustrious"),
+        ("", "NoobAI-XL", "NoobAI"),
+        ("", "KREA2", "KREA2"),
+        ("", "v1-5-pruned", "SD1.5"),
+        ("joint_blocks.0", "", "SD3"),
+        ("", "MOSS", "MOSS"),
+        ("", "Qwen-Image", "Qwen"),
+        ("", "Anima", "Anima"),
+        ("diffusion_model.blocks.0.cross_attn.k_img", "", "Wan"),
+        ("distilled_guidance_layer", "", "Chroma"),
+        ("unet", "", "Unknown"),
+    ],
+)
+def test_models(tmp_path, key, version, expected):
+    path = tmp_path / "sample.safetensors"
+    model(
+        path,
+        {"ss_sd_model_name": version, "ss_tag_frequency": "{}", "ss_steps": "123"},
+        key or "tensor",
+    )
+    meta, keys, _ = read_header(path)
+    assert meta["ss_steps"] == "123" and meta["ss_tag_frequency"] == "{}"
+    result = identify(meta, keys)
+    assert result["base_model"] == expected
+    assert (
+        bool(result["confidence"])
+        == bool(result["model_info"])
+        == (expected != "Unknown")
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        (2**63).to_bytes(8, "little"),
+        (20).to_bytes(8, "little") + b"{}",
+        (2).to_bytes(8, "little") + b"[]",
+    ],
+)
+def test_bad(tmp_path, body):
+    p = tmp_path / "bad"
+    p.write_bytes(body)
+    with pytest.raises(ValueError):
+        read_header(p)
+
+
+def test_filters(library, monkeypatch):
+    from lora_reader import index
+
+    root, state, c = library
+    model(root / "dst/fox.safetensors")
+    assert c.get("/health").json == dict(
+        base_models={"Flux": 2},
+        duplicates=[["dst/fox.safetensors", "fox.safetensors"]],
+        missing_preview=["dst/fox.safetensors", "fox.safetensors"],
+        missing_trigger=["dst/fox.safetensors"],
+    )
+    assert (
+        len(scan(c, folder="dst", q="dst fox", base_model="Flux", has_trigger="0")) == 1
+    )
+    assert len(scan(c, q="am", has_preview=0)) == 1
+    calls = []
+    monkeypatch.setattr(
+        index, "read_header", lambda p: calls.append(p) or read_header(p)
+    )
+    assert len(scan(c, force=1)) == len(calls) == 2
+    (root / "fox.json").unlink()
+    (root / "dst/fox.safetensors").unlink()
+    assert scan(c, q="example") == []
+    assert len(scan(c)) == 1
+
+
+def image(fmt="PNG", **fields):
+    from io import BytesIO
+
+    from PIL import Image, PngImagePlugin
+
+    out = BytesIO()
+    pic = Image.new("RGB", (4, 4))
+    if fmt == "PNG":
+        text = PngImagePlugin.PngInfo()
+        for k, v in fields.items():
+            text.add_text(k, v)
+        pic.save(out, fmt, pnginfo=text)
+    else:
+        exif = Image.Exif()
+        exif[34665] = {37510: b"UNICODE\0" + fields["parameters"].encode("utf-16-be")}
+        pic.save(out, fmt, exif=exif)
+    out.seek(0)
+    return out
+
+
+@pytest.mark.parametrize("ext", ["png", "webp"])
+def test_info(library, ext):
+    root, _, c = library
+    raw = "fox\nNegative prompt: fog\nSteps: 20, Sampler: Euler, CFG scale: 5.5, Seed: 42, Model: sample"
+    data = image(ext.upper(), parameters=raw)
+    r = c.post(
+        "/upload-preview", data=dict(file=(data, "test." + ext), lora_name="fox")
+    )
+    assert r.status_code == 200
+    info = c.get("/png-info?file=fox." + ext).json
+    assert info == dict(
+        positive="fox",
+        negative="fog",
+        steps=20,
+        sampler="Euler",
+        cfg=5.5,
+        seed=42,
+        model="sample",
+        raw=raw,
+        blocks={"parameters": raw},
+    )
+
+
+def test_comfy_swap(library):
+    root, _, c = library
+    graph = {
+        "1": {
+            "class_type": "KSampler",
+            "inputs": {
+                "positive": ["2", 0],
+                "negative": ["3", 0],
+                "model": ["4", 0],
+                "seed": 42,
+                "sampler_name": "Euler",
+                "steps": 25,
+                "cfg": 4,
+            },
+        },
+        "2": {"inputs": {"text": "fox"}},
+        "3": {"inputs": {"text": "fog"}},
+        "4": {"inputs": {"ckpt_name": "test"}},
+    }
+    (root / "fox.png").write_bytes(image().getvalue())
+    (root / "fox_2.png").write_bytes(image(prompt=json.dumps(graph)).getvalue())
+    (root / "fox_10.png").write_bytes(
+        image(
+            workflow=json.dumps(
+                {
+                    "nodes": [
+                        {
+                            "id": 1,
+                            "type": "KSampler",
+                            "widgets_values": [123, "fixed", 22, 4, "test"],
+                        }
+                    ]
+                }
+            )
+        ).getvalue()
+    )
+    assert c.get("/png-info?file=fox_10.png").json["seed"] == 123
+    assert len(c.get("/previews?name=fox.").json["previews"]) == 3
+    assert (
+        c.post("/swap-preview", json=dict(lora_name="fox", preview_index=1)).status_code
+        == 200
+    )
+    info = c.get("/png-info?file=fox.png").json
+    assert [
+        info[k]
+        for k in ["positive", "negative", "steps", "cfg", "seed", "model", "sampler"]
+    ] == ["fox", "fog", 25, 4, 42, "test", "Euler"]
+
+
+def test_crud(library):
+    root, _, c = library
+    model(root / "cat.safetensors", {"modelspec.trigger_phrase": "cat, old"})
+    data = c.post(
+        "/lora-combinations",
+        json={
+            "name": "pair",
+            "loras": [
+                {"rel_path": "fox.safetensors", "weight": 0},
+                {"rel_path": "cat.safetensors", "weight": -0.7},
+            ],
+        },
+    ).json
+    assert data["activation_text"] == "old, cat"
+    key = data["id"]
+    url = "/lora-combinations/" + key
+    assert c.put(url, json={"name": "new"}).json["name"] == "new"
+    assert [x["weight"] for x in c.get(url).json["loras"]] == [0, -0.7]
+    r = c.post("/combination-preview/" + key, data={"file": (image(), "pic.png")})
+    preview = r.json["preview_path"]
+    assert c.get("/combination-previews/" + key).json["previews"] == [preview]
+    assert c.get(preview).status_code == 200
+    assert c.delete("/combination-preview/" + key + "/config.json").status_code == 403
+    assert c.delete(preview).status_code == 200
+    assert c.delete(url).status_code == 200 and c.get(url).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "bad", ["../outside", "..\\outside", "/outside", "C:/outside", "escape"]
+)
+def test_boundary(library, bad):
+    root, state, c = library
+    outside = state.parent / "outside"
+    outside.mkdir()
+    (outside / "fox.png").write_bytes(image().getvalue())
+    (root / "escape").symlink_to(outside, target_is_directory=True)
+    for url in ["/folders", "/lora-files", "/preview", "/png-info", "/previews"]:
+        assert (
+            c.get(
+                url, query_string=dict(path=bad, file="fox.png", name="fox")
+            ).status_code
+            == 403
+        )
+    for url in ["/update-config", "/swap-preview", "/move-lora"]:
+        assert (
+            c.post(
+                url,
+                json=dict(
+                    path=bad,
+                    lora_name="fox",
+                    sourcePath="/",
+                    targetPath=bad,
+                    loraName="fox",
+                ),
+            ).status_code
+            == 403
+        )
+    assert (
+        c.post(
+            "/upload-preview",
+            data=dict(path=bad, lora_name="fox", file=(image(), "x.png")),
+        ).status_code
+        == 403
+    )
+    assert c.get("/preview?file=fox.json").status_code == 403
+    assert (
+        c.post(
+            "/config",
+            json={"lora_path": str(outside)},
+            headers={"Origin": "https://example.org"},
+        ).status_code
+        == 403
+    )
+    assert len(scan(c)) == 1
+
+
+def test_links(library):
+    root, state, c = library
+    key = c.post("/lora-combinations", json={"loras": []}).json["id"]
+    link = root / "LoraCombine" / key / "preview.png"
+    link.symlink_to(root / "fox.json")
+    assert c.delete("/combination-preview/" + key + "/preview.png").status_code == 403
+    assert c.delete("/lora-combinations/" + key).status_code == 409
+    (root / "fox.json").unlink()
+    (root / "fox.json").symlink_to(state / "config.json")
+    assert (
+        c.post("/update-config", json=dict(lora_name="fox", config={})).status_code
+        == 403
+    )
+    assert scan(c)[0]["has_config"] is False
+
+
+def test_recovery(library, monkeypatch):
+    from pathlib import Path
+
+    root, state, c = library
+    data = dict(sourcePath="/", targetPath="dst", loraName="fox")
+    conflict = root / "dst/fox.json"
+    conflict.write_text("{}")
+    assert c.post("/move-lora", json=data).status_code == 409
+    conflict.unlink()
+    original = Path.rename
+
+    def interrupt(p, target):
+        if p.name == "fox.json":
+            raise OSError("interrupted")
+        return original(p, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "rename", interrupt)
+        assert c.post("/move-lora", json=data).status_code == 500
+    assert (state / "pending.json").exists()
+    assert (
+        scan(create_app(state).test_client())[0]["config"]["activation_text"] == "old"
+    )
+    assert conflict.exists() and not (state / "pending.json").exists()
+
+
+def test_parallel_clicks(library):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, state, c = library
+
+    def increment(i):
+        return (
+            c.application.test_client()
+            .post(
+                "/lora-click",
+                json={"lora_name": "fox.safetensors", "search_term": "blue sky"},
+            )
+            .json["search_clicks"]
+        )
+
+    with ThreadPoolExecutor(4) as pool:
+        assert sorted(pool.map(increment, range(10))) == list(range(1, 11))
+    assert scan(c, search_term="blue-sky")[0]["search_clicks"] == 10
+
+
+def test_mixed_preview_ownership(library):
+    root, _, c = library
+    model(root / "fox_1.safetensors")
+    for name in ["fox.png", "fox_1.png", "foxes.png"]:
+        (root / name).write_bytes(image().getvalue())
+    (root / "fox_2.webp").write_bytes(image("WEBP", parameters="test").getvalue())
+    assert (
+        c.post(
+            "/swap-preview", json={"lora_name": "fox", "preview_index": 1}
+        ).status_code
+        == 200
+    )
+    assert (root / "fox.webp").exists() and (root / "fox_2.png").exists()
+    assert (
+        c.post(
+            "/move-lora", json=dict(sourcePath="/", targetPath="dst", loraName="fox")
+        ).status_code
+        == 200
+    )
+    assert (root / "fox_1.png").exists() and (root / "foxes.png").exists()
+    assert (root / "dst/fox.webp").read_bytes()[:4] == b"RIFF"
+
+
+def test_duplicate_names(library):
+    root, _, c = library
+    other = root / "second"
+    other.mkdir()
+    model(other / "fox.safetensors")
+    key = c.post("/lora-combinations", json=dict(name="pair", loras=scan(c))).json["id"]
+    assert (
+        c.post(
+            "/move-lora", json=dict(sourcePath="/", targetPath="dst", loraName="fox")
+        ).status_code
+        == 200
+    )
+    assert {
+        i["relative_path"] for i in c.get("/lora-combinations/" + key).json["loras"]
+    } == {"second", "dst"}
+
+
+def test_trigger_fingerprint():
+    assert (
+        identify(
+            {
+                "ss_base_model_version": "sdxl_base_v1-0",
+                "ss_training_comment": "trained using Pony",
+            },
+            [],
+        )["base_model"]
+        == "Pony"
+    )
+    assert (
+        identify(
+            {}, ["lora_unet_down_blocks_2_attentions_0", "lora_unet_down_blocks_3"]
+        )["base_model"]
+        == "SD1.5"
+    )
+    assert (
+        identify({}, ["lora_te_text_model_encoder_layers_0_self_attn_q_proj"])[
+            "base_model"
+        ]
+        == "SD1.5"
+    )
+
+
+def test_header_io_limit(tmp_path, monkeypatch):
+    from io import BytesIO
+    from pathlib import Path
+
+    from lora_reader.safetensors_meta import MAX_HEADER
+
+    path = tmp_path / "sample.safetensors"
+    model(path)
+    body = path.read_bytes()
+    reads = []
+
+    class Reader(BytesIO):
+        def read(self, n=-1):
+            reads.append(n)
+            return super().read(n)
+
+    with path.open("wb") as f:
+        f.truncate(MAX_HEADER + 100)
+    monkeypatch.setattr(Path, "open", lambda *args: Reader(body))
+    read_header(path)
+    assert reads == [8, len(body) - 12]
+    reads.clear()
+    body = (MAX_HEADER + 1).to_bytes(8, "little")
+    with pytest.raises(ValueError):
+        read_header(path)
+    assert reads == [8]
+
+
+def test_legacy_counts_and_order(library):
+    root, state, c = library
+    (state / "clicks.json").write_text('{"fox.safetensors":7}')
+    model(root / "ant.safetensors", {"ss_training_comment": "longer"})
+    assert scan(c, sort="clicks")[0]["name"] == "fox.safetensors"
+    assert scan(c, sort="name")[0]["name"] == "ant.safetensors"
+    assert scan(c, sort="size")[0]["name"] == "ant.safetensors"
+    assert (
+        c.post("/lora-click", json={"lora_name": "fox.safetensors"}).json[
+            "global_clicks"
+        ]
+        == 8
+    )

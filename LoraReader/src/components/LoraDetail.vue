@@ -69,13 +69,12 @@ async function loadPreviews() {
             path: props.currentPath // 使用当前路径
         }).toString();
         
-        const response = await fetch(`http://localhost:5000/previews?${params}`);
+        const response = await fetch(`/previews?${params}`);
         const data = await response.json();
         if (data.previews.length > 0) {
-            // 确保主预览图在第一位
-            const mainPreview = props.lora.preview_path;
-            const otherPreviews = data.previews.filter(p => p !== mainPreview);
-            previews.value = [mainPreview, ...otherPreviews];
+            previews.value = data.previews;
+            props.lora.preview_path = data.previews[0];
+            props.lora.has_preview = true;
         }
     } catch (error) {
         console.error('获取预览图列表失败:', error);
@@ -84,7 +83,7 @@ async function loadPreviews() {
 
 async function setAsMainPreview() {
     try {
-        const response = await fetch('http://localhost:5000/swap-preview', {
+        const response = await fetch('/swap-preview', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
@@ -175,7 +174,7 @@ async function handleDrop(e) {
             isUploading.value = false;
         };
         
-        xhr.open('POST', 'http://localhost:5000/upload-preview');
+        xhr.open('POST', '/upload-preview');
         xhr.send(formData);
     } catch (error) {
         console.error('上传失败:', error);
@@ -191,7 +190,7 @@ function handleDragOver(e) {
 // 添加获取基础模型列表的函数
 async function loadBaseModels() {
     try {
-        const response = await fetch('http://localhost:5000/base-models');
+        const response = await fetch('/base-models');
         if (response.ok) {
             baseModels.value = await response.json();
         }
@@ -230,7 +229,7 @@ async function saveConfig() {
             config: configToSave
         });
 
-        const response = await fetch('http://localhost:5000/update-config', {
+        const response = await fetch('/update-config', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
@@ -310,8 +309,8 @@ watch(() => props.show, (newVal) => {
                 <div class="content-wrapper">
                     <div class="preview-section">
                         <div v-if="previews.length > 0 || lora.has_preview" class="preview-container">
-                            <div class="image-wrapper" @click="handleImageClick(`http://localhost:5000${previews[currentPreviewIndex] || lora.preview_path}`)">
-                                <img :src="`http://localhost:5000${previews[currentPreviewIndex] || lora.preview_path}`" 
+                            <div class="image-wrapper" @click="handleImageClick(`${previews[currentPreviewIndex] || lora.preview_path}`)">
+                                <img :src="`${previews[currentPreviewIndex] || lora.preview_path}`"
                                      :alt="lora.name" 
                                      class="preview-image"
                                 />

@@ -180,8 +180,8 @@ async function loadLoraFiles(path) {
     try {
         // 根据模式选择不同的 API 端点
         const endpoint = props.showAllMode ? 
-            'http://localhost:5000/scan-all-loras' : 
-            `http://localhost:5000/lora-files?path=${encodeURIComponent(path.replace(/\/+/g, '/'))}`;
+            '/scan-all-loras' :
+            `/lora-files?path=${encodeURIComponent(path.replace(/\/+/g, '/'))}`;
 
         const response = await fetch(endpoint);
         if (!response.ok) {
@@ -193,7 +193,7 @@ async function loadLoraFiles(path) {
             error.value = data.error;
         } else {
             // 暂存当前选中的文件名
-            const selectedLoraName = selectedLora.value?.name;
+            const selectedLoraName = selectedLora.value?.rel_path;
             
             updateLoraData(data.lora_files);
             emit('lora-files-change', data.lora_files);
@@ -252,13 +252,13 @@ function handleDragStart(event, lora) {
     event.dataTransfer.setData('application/json', JSON.stringify({
         type: 'lora',
         data: lora,
-        sourcePath: props.currentPath
+        sourcePath: lora.relative_path ?? props.currentPath
     }));
 
     // 创建拖动时的预览图
     if (lora.has_preview) {
         const img = new Image();
-        img.src = `http://localhost:5000${lora.preview_path}`;
+        img.src = `${lora.preview_path}`;
         img.onload = () => {
             // 创建一个离屏的canvas来绘制带效果的预览图
             const canvas = document.createElement('canvas');
@@ -361,7 +361,7 @@ function handleDragEnd(event) {
             @leave="onLeave"
         >
             <div v-for="lora in filteredLoraFiles" 
-                 :key="lora.name" 
+                 :key="lora.rel_path"
                  :class="['lora-item', `item-${viewMode}`, { 
                      'dragging': lora === draggingItem,
                      'can-drag': !draggingItem
@@ -372,7 +372,7 @@ function handleDragEnd(event) {
                  @dragend="handleDragEnd">
                 <div :class="['preview', `preview-${viewMode}`]">
                     <img v-if="lora.has_preview" 
-                         :src="`http://localhost:5000${lora.preview_path}`" 
+                         :src="`${lora.preview_path}`"
                          :alt="lora.name"
                          loading="lazy"
                     />
