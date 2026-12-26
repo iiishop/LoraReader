@@ -43,6 +43,23 @@ def alternating_copy(page, first, second, positive, other):
         assert page.evaluate("navigator.clipboard.readText()") == text
 
 
+def check_horizontal_pan(page, frames, images):
+    # Crossing the center of a replaced element can select the entire bitmap.
+    page.set_viewport_size({"width": 1280, "height": 760})
+    for frame in frames.all():
+        box = frame.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        for offset in (44, -44):
+            page.mouse.move(x - offset, y)
+            page.mouse.down()
+            page.mouse.move(x + offset, y, steps=8)
+            page.mouse.up()
+            assert not images.evaluate_all("""imgs => imgs.some(img =>
+                getSelection().containsNode(img, true))"""), (x, offset)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    print("PASS A/B horizontal pan in both directions without native selection")
+
+
 def check_compare(page):
     frames = page.locator(".pair")
     images = frames.locator("img")
@@ -72,6 +89,7 @@ def check_compare(page):
     plus = page.locator(".compare button", has_text="+").first
     plus.click()
     expect(page.locator(".compare")).to_contain_text("125%")
+    check_horizontal_pan(page, frames, images)
     drag()
     # For both linked images, pan only the overflow beyond the fitted frame.
     for image in images.all():

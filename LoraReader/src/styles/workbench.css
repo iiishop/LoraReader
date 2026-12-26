@@ -301,6 +301,11 @@
   gap: 8px;
   min-height: 0;
 }
+.pair,
+.pair img {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .pair {
   flex: 1;
   min-height: 0;
