@@ -53,15 +53,15 @@ def sidecar(path, meta):
     return config
 
 
-def scan(root, state, args, folder=None, *, ephemeral=False):
+def scan(root, state, args, folder=None, *, ephemeral=False, directories=None):
     if ephemeral:
         with closing(sqlite3.connect(":memory:")) as db:
-            return synchronize(db, root, state, args, folder)
+            return synchronize(db, root, state, args, folder, directories)
     db_path = state / (hashlib.sha256(str(root).encode()).hexdigest() + ".sqlite")
     for attempt in range(2):
         try:
             with closing(sqlite3.connect(db_path)) as db, db:
-                return synchronize(db, root, state, args, folder)
+                return synchronize(db, root, state, args, folder, directories)
         except sqlite3.DatabaseError as exc:
             if attempt or getattr(exc, "sqlite_errorcode", None) not in (
                 sqlite3.SQLITE_CORRUPT,
@@ -71,7 +71,7 @@ def scan(root, state, args, folder=None, *, ephemeral=False):
             db_path.unlink(missing_ok=True)
 
 
-def synchronize(db, root, state, args, folder):
+def synchronize(db, root, state, args, folder, directories):
     db.execute(
         "CREATE TABLE IF NOT EXISTS assets(path TEXT PRIMARY KEY,mtime INTEGER,size INTEGER,meta TEXT,digest TEXT,body TEXT)"
     )
@@ -100,6 +100,8 @@ def synchronize(db, root, state, args, folder):
         }
         previews = images(files)
         relative = here.relative_to(root).as_posix() if here != root else ""
+        if directories is not None:
+            directories.add(relative)
         for name in files:
             if not name.endswith(".safetensors"):
                 continue
@@ -122,6 +124,9 @@ def synchronize(db, root, state, args, folder):
             side = path.with_suffix(".json")
             has_config = side.name in files and side.resolve().is_relative_to(root)
             config = sidecar(side if has_config else None, meta)
+            auto = {
+                key: meta[key] for key in ("base_model", "model_info", "confidence")
+            }
             if isinstance(config.get("base_model"), str) and config["base_model"]:
                 meta.update(
                     base_model=config["base_model"],
@@ -133,7 +138,7 @@ def synchronize(db, root, state, args, folder):
                 if inferred["confidence"]:
                     meta.update(inferred)
             if config.get("works_in_illustrious"):
-                meta["model_info"].append("SDXL-Illustrious")
+                meta["model_info"] = [*meta["model_info"], "SDXL-Illustrious"]
             meta.update(created_time=stat.st_ctime, modified_time=stat.st_mtime)
             body = " ".join(
                 str(v)
@@ -164,6 +169,8 @@ def synchronize(db, root, state, args, folder):
                 "config": config,
                 "has_config": has_config,
                 "has_preview": bool(pics),
+                "automatic": auto,
+                "covers": [preview_url(relative, n) for n in pics],
                 "preview_path": preview_url(relative, pics[0]) if pics else None,
                 "global_clicks": counts["global"].get(name, 0),
                 "search_clicks": hits.get(name, 0),

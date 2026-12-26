@@ -1,0 +1,82 @@
+import { computed, ref, shallowRef, reactive } from 'vue'
+import {
+  request,
+  Failure,
+  message,
+  type Settings,
+  type Scan,
+  type Asset,
+} from '../api'
+import { defaults, indexAssets, select } from './catalog'
+export const settings = ref<Settings>({ lora_path: '' }),
+  library = computed(() => settings.value.library_id || '')
+export const assets = shallowRef<Asset[]>([]),
+  folders = shallowRef<string[]>([]),
+  revision = ref(0)
+export const busy = ref(''),
+  problem = ref(''),
+  page = ref('全部 LoRA'),
+  query = ref(''),
+  filters = reactive(defaults())
+const index = computed(() => indexAssets(assets.value))
+export const results = computed(() => select(index.value, filters))
+export const duplicate = computed(() => {
+  const seen = new Set<string>(),
+    duplicates = new Set<string>()
+  for (const a of assets.value) {
+    if (seen.has(a.name)) duplicates.add(a.name)
+    seen.add(a.name)
+  }
+  return duplicates
+})
+export function reset() {
+  query.value = ''
+  Object.assign(filters, defaults())
+  page.value = '全部 LoRA'
+}
+export const notices = ref<{ id: number; text: string }[]>([])
+let serial = 0
+export function notify(text: string) {
+  notices.value = [...notices.value.slice(-2), { id: ++serial, text }]
+}
+let generation = 0
+export async function scan(force = false, path?: string, expected?: string) {
+  const turn = ++generation
+  busy.value = path ? '正在切换目录' : '正在扫描'
+  problem.value = ''
+  try {
+    if (path) await request('config', '', { lora_path: path })
+    const config = await request<Settings>('config')
+    if (turn !== generation) return
+    if (expected && config.library_id !== expected)
+      throw new Failure(409, 'Library changed')
+    if (config.library_id !== library.value) {
+      assets.value = []
+      folders.value = []
+      notices.value = []
+      reset()
+      revision.value++
+    }
+    settings.value = config
+    if (!library.value) return
+    busy.value = '正在扫描'
+    const response = await request<Scan>(
+      'scan-all-loras' + (force ? '?force=1' : ''),
+      library.value,
+    )
+    if (turn !== generation || response.library_id !== library.value) return
+    assets.value = response.lora_files
+    folders.value = response.directories
+    revision.value++
+    if (path || force) {
+      page.value = '全部 LoRA'
+      notify('扫描完成 · ' + assets.value.length + ' 枚')
+    }
+  } catch (e) {
+    if (turn === generation)
+      problem.value =
+        message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
+  } finally {
+    if (turn === generation) busy.value = ''
+  }
+}

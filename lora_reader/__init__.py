@@ -11,6 +11,7 @@ from filelock import FileLock, Timeout
 from flask import Flask, g, request, send_file
 from PIL import Image, UnidentifiedImageError
 from werkzeug.exceptions import BadRequest, Conflict, Forbidden, HTTPException, NotFound
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from . import index, png_info, recipes
 from .files import (
@@ -127,6 +128,7 @@ def create_app(state=None):
     ):
         save(state / "clicks.json", load(legacy))
     app = Flask(__name__, static_folder=str(PROJECT / "LoraReader" / "dist" / "assets"))
+    app.wsgi_app = DispatcherMiddleware(app.wsgi_app, {"/api": app.wsgi_app})
     app.config.update(
         MAX_CONTENT_LENGTH=64 * 1024 * 1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"]
     )
@@ -156,6 +158,9 @@ def create_app(state=None):
         current = settings()
         base = current.get("lora_path")
         g.library_id = current.get("library_id")
+        expected = request.headers.get("X-Library-Id", request.args.get("library_id"))
+        if expected is not None and expected != g.library_id:
+            raise Conflict("Library changed")
         if not base:
             raise Conflict("Select a library first")
         g.root = Path(base)
@@ -206,7 +211,7 @@ def create_app(state=None):
     @app.route("/config", methods=["GET", "POST"])
     def configuration():
         if request.method in ("GET", "HEAD"):
-            return settings()
+            return {**settings(), "desktop": bool(app.config.get("PICK_FOLDER"))}
         base = payload().get("lora_path")
         if (
             not isinstance(base, str)
@@ -271,11 +276,18 @@ def create_app(state=None):
         if request.path == "/lora-files":
             folder = request.args.get("path", "")
             directory(g.root, folder)
+        directories = set()
         return {
             "library_id": g.library_id,
             "lora_files": index.scan(
-                g.root, state, request.args, folder, ephemeral=request.method == "HEAD"
+                g.root,
+                state,
+                request.args,
+                folder,
+                ephemeral=request.method == "HEAD",
+                directories=directories,
             ),
+            "directories": sorted(directories),
             "current_path": folder or "/",
         }
 
@@ -329,11 +341,12 @@ def create_app(state=None):
         expected = request.args.get("image_id")
         if expected is not None and expected != image_id(path):
             raise Conflict("Preview changed")
-        return (
-            png_info.info(path)
-            if request.path == "/png-info"
-            else send_file(path, max_age=0, etag=expected or True)
-        )
+        if request.path == "/png-info":
+            result = png_info.info(path)
+            if request.script_root and result["seed"] is not None:
+                result["seed"] = str(result["seed"])
+            return result
+        return send_file(path, max_age=0, etag=expected or True)
 
     @app.delete("/preview")
     def delete_preview():
@@ -387,6 +400,12 @@ def create_app(state=None):
         i = data.get("preview_index")
         if type(i) != int or not 0 <= i < len(pics):
             raise BadRequest()
+        if (
+            "confirmation" in data
+            and data["confirmation"]
+            != preview_snapshot(model, pics)["items"][i]["confirmation"]
+        ):
+            raise Conflict("Preview changed")
         if i:
             a, b = picture(folder, pics[0]), picture(folder, pics[i])
             temp = inside(folder, uuid4().hex + ".tmp")

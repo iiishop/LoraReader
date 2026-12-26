@@ -1,0 +1,497 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
+import {
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
+  FolderInput,
+  ImagePlus,
+} from 'lucide-vue-next'
+import {
+  request,
+  message,
+  photo,
+  Failure,
+  type Asset,
+  type Config,
+  type Snapshot,
+  type Picture,
+} from '../api'
+import {
+  library,
+  assets,
+  scan,
+  folders,
+  filters,
+  reset,
+  problem,
+  notify,
+} from '../stores/library'
+import { useLatest } from '../composables/latest'
+import { useFlight } from '../composables/motion'
+import Layer from '../components/Layer.vue'
+import Editor from '../components/Editor.vue'
+import Inspector from './Inspector.vue'
+const props = defineProps<{
+  asset: Asset
+  initial: number
+  origin: HTMLImageElement | null
+}>()
+const emit = defineEmits<{ close: [index: number] }>()
+const id = library.value,
+  model = props.asset
+const current = computed(
+  () => assets.value.find((a) => a.rel_path === model.rel_path) ?? model,
+)
+const target = { path: model.relative_path, lora_name: model.base_name }
+const { data, load, error, loading } = useLatest<Snapshot>()
+const items = computed(() => data.value?.items || []),
+  index = ref(props.initial),
+  picture = computed(() => items.value[index.value])
+const writing = ref(false),
+  locked = computed(() => writing.value || loading.value),
+  issue = ref(''),
+  viewer = ref(false),
+  dragging = ref(false)
+const editor = ref<InstanceType<typeof Editor>>(),
+  hero = ref<HTMLImageElement>(),
+  strip = ref<HTMLElement>(),
+  file = ref<HTMLInputElement>()
+const deletion = ref<Picture>(),
+  moving = ref(false),
+  destination = ref(model.relative_path),
+  confirm = ref(false)
+const queue = ref<{ file: File; status: string; failed: boolean }[]>([])
+const flight = useFlight()
+const uncertain = ref(false)
+function returnFromViewer(image?: HTMLImageElement) {
+  viewer.value = false
+  if (image && hero.value && image.src === hero.value.src)
+    flight.fly(image, hero.value, hero.value.closest('dialog')!, 0.2)
+}
+async function reconcile() {
+  await scan(false, undefined, id)
+  if (problem.value) {
+    issue.value = problem.value
+    return
+  }
+  if (!assets.value.some((a) => a.rel_path === model.rel_path)) {
+    issue.value = '原位置已无此模型，请关闭详情核对目标目录'
+    return
+  }
+  await refresh()
+  if (!error.value) {
+    issue.value = ''
+    uncertain.value = false
+  }
+}
+let pending: (() => void) | undefined
+function guard(action: () => void) {
+  if (writing.value) return
+  if (editor.value?.dirty) {
+    pending = action
+    confirm.value = true
+  } else action()
+}
+function close() {
+  guard(() => emit('close', index.value))
+}
+function keepEditing() {
+  confirm.value = false
+  pending = undefined
+}
+function proceed(save = false) {
+  confirm.value = false
+  const action = pending
+  pending = undefined
+  if (save) {
+    nextTick(() => {
+      pending = action
+      editor.value?.save()
+      pending = undefined
+    })
+  } else {
+    editor.value?.cancel()
+    action?.()
+  }
+}
+async function refresh(identity?: string, filename?: string) {
+  const snap = await load(async () => {
+    const s = await request<Snapshot>(
+      'previews?' +
+        new URLSearchParams({ path: target.path, name: target.lora_name }),
+      id,
+    )
+    if (s.library_id !== id || s.rel_path !== model.rel_path)
+      throw new Failure(409, 'Library changed')
+    return s
+  })
+  if (!snap) return
+  const i = snap.items.findIndex((p) =>
+    identity ? p.image_id === identity : p.filename === filename,
+  )
+  index.value =
+    i >= 0 ? i : Math.max(0, Math.min(snap.items.length - 1, index.value))
+}
+async function write(action: () => Promise<void>) {
+  if (locked.value || uncertain.value) return
+  writing.value = true
+  issue.value = ''
+  try {
+    await action()
+  } catch (e) {
+    issue.value = message(e)
+    if (!(e instanceof Failure) || e.status >= 500) uncertain.value = true
+    if (e instanceof Failure && [409, 404].includes(e.status)) {
+      if (
+        e.message.startsWith('Preview changed') ||
+        e.message.startsWith('Preview no longer')
+      ) {
+        issue.value = '预览已变化，已取消操作。请核对后重新确认'
+      }
+      await refresh()
+      if (!error.value) await scan(false, undefined, id)
+    }
+  } finally {
+    writing.value = false
+  }
+}
+async function reloadPictures(identity?: string, filename?: string) {
+  await refresh(identity, filename)
+  await scan(false, undefined, id)
+  if (problem.value) issue.value = problem.value
+}
+function remove() {
+  const p = deletion.value!
+  deletion.value = undefined
+  write(async () => {
+    await request(
+      'preview',
+      id,
+      {
+        rel_path: model.rel_path,
+        filename: p.filename,
+        confirmation: p.confirmation,
+      },
+      'DELETE',
+    )
+    await reloadPictures()
+  })
+}
+function swap() {
+  const p = picture.value
+  write(async () => {
+    await request('swap-preview', id, {
+      ...target,
+      preview_index: index.value,
+      confirmation: p.confirmation,
+    })
+    await reloadPictures(p.image_id)
+  })
+}
+function upload(files?: FileList | null) {
+  dragging.value = false
+  if (locked.value || uncertain.value) return
+  if (files)
+    queue.value = Array.from(files, (f) => ({
+      file: f,
+      status: '等待',
+      failed: false,
+    }))
+  if (file.value) file.value.value = ''
+  write(async () => {
+    let last: string | undefined
+    for (const item of queue.value) {
+      if (item.status !== '等待' && !item.failed) continue
+      const form = new FormData()
+      form.append('path', target.path)
+      form.append('lora_name', target.lora_name)
+      form.append('file', item.file)
+      item.status = '上传中'
+      item.failed = false
+      try {
+        last = (await request<{ filename: string }>('upload-preview', id, form))
+          .filename
+        item.status = '完成'
+      } catch (e) {
+        item.status = message(e)
+        item.failed = e instanceof Failure && e.status < 500
+        if (!item.failed) {
+          uncertain.value = true
+          issue.value = item.status
+          break
+        }
+      }
+    }
+    if (last) await reloadPictures(undefined, last)
+  })
+}
+function save(config: Config) {
+  const action = pending
+  pending = undefined
+  write(async () => {
+    await request('update-config', id, { ...target, config })
+    await scan(false, undefined, id)
+    if (problem.value) {
+      issue.value = problem.value
+      return
+    }
+    editor.value?.cancel()
+    if (action) action()
+  })
+}
+function move() {
+  write(async () => {
+    await request('move-lora', id, {
+      sourcePath: target.path,
+      targetPath: destination.value,
+      loraName: target.lora_name,
+    })
+    moving.value = false
+    await scan(false, undefined, id)
+    if (problem.value) {
+      uncertain.value = true
+      issue.value = '已移动，请重新扫描核对位置'
+      return
+    }
+    reset()
+    filters.folder = destination.value
+    notify('已移至 ' + (destination.value || '/'))
+    emit('close', 0)
+  })
+}
+function step(d: number) {
+  if (!locked.value && items.value.length)
+    index.value = (index.value + d + items.value.length) % items.value.length
+}
+function key(e: KeyboardEvent) {
+  if (
+    viewer.value ||
+    moving.value ||
+    deletion.value ||
+    confirm.value ||
+    e.isComposing ||
+    (e.target as Element).closest('input,textarea,select')
+  )
+    return
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    step(e.key === 'ArrowLeft' ? -1 : 1)
+  }
+}
+function unload(e: BeforeUnloadEvent) {
+  if (editor.value?.dirty || writing.value) {
+    e.preventDefault()
+    e.returnValue = true
+  }
+}
+watch(picture, () => {
+  flight.stop()
+  nextTick(() =>
+    strip.value
+      ?.querySelector('.on')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+  )
+})
+onMounted(async () => {
+  window.addEventListener('beforeunload', unload)
+  await refresh()
+  await nextTick()
+  if (
+    hero.value &&
+    props.origin &&
+    props.origin.src.split('&library_id')[0] ===
+      hero.value.src.split('&image_id')[0]
+  )
+    flight.fly(
+      props.origin,
+      hero.value,
+      hero.value.closest('dialog')!,
+      0.24,
+      true,
+    )
+})
+onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
+</script>
+<template>
+  <Layer kind="drawer" :label="model.base_name" @close="close" @keydown="key">
+    <div class="head row">
+      <div>
+        <h2>{{ model.base_name }}</h2>
+        <code>{{ model.rel_path }}</code>
+      </div>
+      <button class="last" autofocus title="关闭详情" @click="close">
+        <X />
+      </button>
+    </div>
+    <button v-if="uncertain && !moving" @click="reconcile">刷新核对</button>
+    <div v-if="issue && !moving" class="danger" role="alert">{{ issue }}</div>
+    <div v-if="error" class="danger">
+      {{ error }}
+      <button @click="refresh()">重试</button>
+    </div>
+    <div
+      :class="{ drop: dragging }"
+      @dragover.prevent="dragging = true"
+      @dragleave="dragging = false"
+      @drop.prevent="upload($event.dataTransfer?.files)"
+    >
+      <button
+        class="hero"
+        :disabled="locked || uncertain"
+        :title="picture ? '查看大图' : '添加预览'"
+        @click="picture ? (viewer = true) : file?.click()"
+      >
+        <img
+          v-if="picture"
+          :key="picture.url"
+          ref="hero"
+          :src="photo(picture.url, id)"
+          :alt="picture.filename"
+        />
+        <template v-else>
+          {{ loading ? '正在读取预览' : '暂无预览 · 点击添加' }}
+        </template>
+      </button>
+      <div class="row" v-if="picture">
+        <button
+          title="上一张"
+          :disabled="locked || uncertain"
+          @click="step(-1)"
+        >
+          <ChevronLeft />
+        </button>
+        <div ref="strip" class="strip">
+          <button
+            v-for="(p, i) in items"
+            :key="p.confirmation"
+            :disabled="locked || uncertain"
+            :class="{ on: index === i }"
+            :title="p.filename"
+            @click="index = i"
+          >
+            <img :src="photo(p.url, id)" :alt="p.filename" loading="lazy" />
+            <small v-if="!i">主图</small>
+          </button>
+        </div>
+        <button title="下一张" :disabled="locked || uncertain" @click="step(1)">
+          <ChevronRight />
+        </button>
+      </div>
+      <div class="row wrap">
+        <button :disabled="locked || uncertain" @click="file?.click()">
+          <ImagePlus />
+          添加预览
+        </button>
+        <input
+          type="file"
+          ref="file"
+          multiple
+          hidden
+          accept="image/png,image/webp"
+          @change="upload(file?.files)"
+        />
+        <template v-if="picture">
+          {{ index + 1 }} / {{ items.length }}
+          <button v-if="index" :disabled="locked || uncertain" @click="swap">
+            设为主图
+          </button>
+          <small v-else>主图</small>
+          <button
+            title="删除预览"
+            :disabled="locked || uncertain"
+            @click="deletion = { ...picture }"
+          >
+            <Trash2 />
+          </button>
+        </template>
+      </div>
+      <small>拖入 PNG / WebP · {{ model.base_name }}</small>
+    </div>
+    <p v-for="(item, i) in queue" :key="i">
+      {{ item.file.name }} · {{ item.status }}
+    </p>
+    <button
+      v-if="queue.some((i) => i.failed)"
+      :disabled="locked || uncertain"
+      @click="upload()"
+    >
+      重试失败文件
+    </button>
+    <hr />
+    <Editor
+      ref="editor"
+      :asset="current"
+      :locked="locked || uncertain"
+      @save="save"
+    />
+    <button
+      :disabled="locked || uncertain"
+      @click="
+        guard(() => {
+          issue = ''
+          moving = true
+        })
+      "
+    >
+      <FolderInput />
+      移动到
+    </button>
+    <details>
+      <summary>训练详情</summary>
+      <p>大小 · {{ model.file_size }} B</p>
+      <p>修改 · {{ new Date(model.mtime_ns / 1e6).toLocaleString() }}</p>
+      <p v-for="(value, k) in current.metadata" :key="k">
+        {{ k }} · {{ value ?? '未提供' }}
+      </p>
+    </details>
+    <Layer v-if="deletion" label="确认删除" @close="deletion = undefined">
+      <h2>删除这张本地预览图？</h2>
+      <img class="sample" :src="photo(deletion.url, id)" alt="待删除" />
+      <p>{{ index === 0 ? '主图' : '预览' }} · {{ deletion.filename }}</p>
+      <p>不会删除 LoRA 模型。删除后无法撤销。</p>
+      <button autofocus @click="deletion = undefined">取消</button>
+      <button class="danger" @click="remove">确认删除</button>
+    </Layer>
+    <Layer v-if="confirm" label="未保存" @close="keepEditing">
+      <h2>有未保存的修改</h2>
+      <button autofocus @click="keepEditing">继续编辑</button>
+      <button @click="proceed(true)">保存并继续</button>
+      <button @click="proceed()">放弃修改</button>
+    </Layer>
+    <Layer v-if="moving" label="移动到" @close="!locked && (moving = false)">
+      <h2>移动到</h2>
+      <p>
+        {{ model.rel_path }} · {{ items.length }} 张预览{{
+          current.has_config ? ' · JSON 侧车' : ''
+        }}
+      </p>
+      <select
+        v-model="destination"
+        aria-label="目标目录"
+        :disabled="locked || uncertain"
+      >
+        <option v-for="p in folders" :value="p" :key="p">{{ p || '/' }}</option>
+      </select>
+      <p role="alert" class="danger">{{ issue }}</p>
+      <button :disabled="locked" @click="moving = false">取消</button>
+      <button
+        class="primary"
+        :disabled="uncertain || locked || destination === target.path"
+        @click="move"
+      >
+        移动到此处
+      </button>
+    </Layer>
+    <Inspector
+      v-if="viewer && picture"
+      :picture="picture"
+      :origin="hero || null"
+      :index="index"
+      :total="items.length"
+      @step="step"
+      @close="returnFromViewer"
+    />
+  </Layer>
+</template>

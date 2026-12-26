@@ -736,3 +736,38 @@ def test_delete_preview_concurrent(library):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(submit, range(2))) == [200, 409]
     assert deletion(preview_snapshot(c))["filename"] == "fox_1.png"
+
+
+def test_gallery_scope(library):
+    root, _, client = library
+    old = client.get("/config").json["library_id"]
+    other = root / "dst"
+    model(other / "fox.safetensors")
+    client.post("/config", json={"lora_path": str(other)})
+    data = {"lora_name": "fox", "config": {"notes": "wrong library"}}
+    response = client.post("/update-config", headers={"X-Library-Id": old}, json=data)
+    assert response.status_code == 409
+    assert not (other / "fox.json").exists()
+    assert (
+        client.get("/api/scan-all-loras").json["lora_files"][0]["name"]
+        == "fox.safetensors"
+    )
+
+
+def test_stale_primary_selection(library):
+    root, _, c = library
+    (root / "fox.png").write_bytes(image().getvalue())
+    (root / "fox_1.png").write_bytes(image(parameters="second").getvalue())
+    item = c.get("/api/previews?name=fox").json["items"][1]
+    original = (root / "fox.png").read_bytes()
+    (root / "fox_1.png").write_bytes(image(parameters="replacement").getvalue())
+    response = c.post(
+        "/api/swap-preview",
+        json={
+            "lora_name": "fox",
+            "preview_index": 1,
+            "confirmation": item["confirmation"],
+        },
+    )
+    assert response.status_code == 409
+    assert (root / "fox.png").read_bytes() == original
