@@ -1,5 +1,5 @@
 <script setup>
-import { defineAsyncComponent, ref, onMounted, watch } from 'vue';
+import { defineAsyncComponent, ref, onMounted } from 'vue';
 import NavigationMenu from '@/components/NavigationMenu.vue';
 const PathSelector = defineAsyncComponent(() => import('@/components/PathSelector.vue'));
 const SettingsView = defineAsyncComponent(() => import('@/views/SettingsView.vue'));
@@ -113,7 +113,8 @@ onMounted(checkConfig);
     <template v-if="currentModule === 'lora'">
       <FolderList 
         v-if="!showSelector" 
-        :initial-path="currentPath"  
+        :current-path="currentPath"
+        :show-all-mode="showAllMode"
         @moved="handleMoved"
         @path-change="handleFolderChange" 
         @expand-change="handleExpandChange" 

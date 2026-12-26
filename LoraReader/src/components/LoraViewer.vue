@@ -220,18 +220,11 @@ async function loadLoraFiles(path) {
     }
 }
 
-// 监听 showAllMode 的变化
-watch(() => props.showAllMode, () => {
+function refreshLoraFiles() {
     loadLoraFiles(props.currentPath);
-});
+}
 
-const refreshLoraFiles = () => {
-    loadLoraFiles(props.currentPath);
-};
-
-watch(() => props.currentPath, (newPath) => {
-    loadLoraFiles(newPath);
-}, { immediate: true });
+watch([() => props.showAllMode, () => props.currentPath], refreshLoraFiles, { immediate: true });
 
 // 添加切换排序的方法
 function toggleSort(field) {

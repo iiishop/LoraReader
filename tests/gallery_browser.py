@@ -23,7 +23,7 @@ def check_navigation(page, url, status, hold_root):
 
     page.route("**/lora-files?path=A", hold)
     with page.expect_request("**/lora-files?path=A"):
-        page.locator(".folder-item").click()
+        folder(page, "A").click()
     root_list = re.compile(r"/lora-files[?]path=%2F$")
     if hold_root:
         page.route(root_list, hold)
@@ -49,11 +49,91 @@ def check_navigation(page, url, status, hold_root):
     expect(card).to_have_text("home")
 
 
+def folder(page, name):
+    return page.locator(".folder-item").filter(has_text=name)
+
+
+def check_folder_mode(page, url, root, scenario):
+    cards = page.locator(".lora-item .name")
+    mode = page.locator(".view-all-btn")
+    path = page.locator(".current-path")
+    held = []
+    initial = scenario == "first load"
+    target = re.compile(
+        r"/folders[?]path=(?:%2F)?$" if initial else r"/folders[?]path=A$"
+    )
+    if scenario != "settings":
+        page.route(target, lambda route: held.append(route), times=1)
+    if initial:
+        with page.expect_request(target):
+            page.goto(url)
+    else:
+        page.goto(url)
+    expect(cards).to_have_text("home")
+    if not initial and scenario != "settings":
+        with page.expect_request(target):
+            folder(page, "A").click()
+    if scenario == "unmount":
+        page.get_by_text("设置", exact=True).click()
+        expect(mode).to_have_count(0)
+        page.get_by_text("Lora 预览", exact=True).click()
+        expect(folder(page, "B")).to_be_visible()
+    elif scenario == "newer B":
+        folder(page, "B").click()
+        expect(cards).to_have_text("bee")
+    else:
+        mode.click()
+        expect(cards).to_have_count(3)
+        if scenario == "settings":
+            page.get_by_text("设置", exact=True).click()
+            expect(mode).to_have_count(0)
+            page.get_by_text("Lora 预览", exact=True).click()
+            expect(mode).to_have_text("返回文件夹视图")
+            expect(cards).to_have_count(3)
+        mode.click()
+        expect(cards).to_have_text("home")
+        expect(path).to_have_text("当前路径: /")
+        if initial:
+            expect(folder(page, "B")).to_be_visible()
+    if scenario != "settings":
+        assert len(held) == 1
+        route = held.pop()
+        missing = scenario == "late 404"
+        if missing:
+            (root / "A").rename(root / "C")
+        try:
+            response = route.fetch()
+            assert response.status == (404 if missing else 200)
+            with page.expect_request_finished(lambda req: req.url == route.request.url):
+                route.fulfill(response=response)
+            page.wait_for_load_state("networkidle")
+        finally:
+            if missing:
+                (root / "C").rename(root / "A")
+    expect(page.locator(".folder-list .error")).to_have_count(0)
+    if scenario != "newer B":
+        expect(path).to_have_text("当前路径: /")
+        expect(cards).to_have_text("home")
+        if scenario == "settings":
+            folder(page, "A").click()
+            expect(path).to_have_text("当前路径: A")
+            expect(cards).to_have_text("fox")
+            mode.click()
+            expect(cards).to_have_count(3)
+            mode.click()
+            expect(cards).to_have_text("fox")
+            page.locator(".back-item").click()
+        folder(page, "B").click()
+    expect(path).to_have_text("当前路径: B")
+    expect(cards).to_have_text("bee")
+
+
 def run():
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         root = Path(tmp) / "library"
         (root / "A").mkdir(parents=True)
-        for name in ["home", "A/fox"]:
+        (root / "B").mkdir()
+        for name in ["home", "A/fox", "B/bee"]:
             (root / (name + ".safetensors")).write_bytes(
                 (8).to_bytes(8, "little") + b"{}      "
             )
@@ -77,7 +157,31 @@ def run():
                     )
                     page.close()
                     print("PASS delayed response", status, "root pending", hold_root)
+                failures = []
+                for scenario in (
+                    "late 200",
+                    "late 404",
+                    "first load",
+                    "settings",
+                    "newer B",
+                    "unmount",
+                ):
+                    page = browser.new_page()
+                    try:
+                        check_folder_mode(
+                            page,
+                            f"http://127.0.0.1:{server.server_port}",
+                            root,
+                            scenario,
+                        )
+                        print("PASS", scenario)
+                    except AssertionError as error:
+                        print("FAIL", scenario, *str(error).splitlines()[:2])
+                        failures.append(scenario)
+                    finally:
+                        page.close()
                 browser.close()
+                assert not failures, failures
             finally:
                 server.shutdown()
                 thread.join()

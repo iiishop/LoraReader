@@ -1,21 +1,15 @@
 <script setup>
-import { ref, onMounted, onBeforeUnmount } from 'vue';
+import { ref, watch, onBeforeUnmount } from 'vue';
 
 const folders = ref([]);
 const error = ref('');
 const isExpanded = ref(true);
-const currentPath = ref('/');
-const canGoBack = ref(false);
 const emit = defineEmits(['moved', 'path-change', 'expand-change', 'view-mode-change']); // 添加新的事件
 const dragOverFolder = ref(null);
-const showAllLoras = ref(false);
 
-// 添加props
 const props = defineProps({
-    initialPath: {  // 添加 initialPath prop
-        type: String,
-        default: '/'
-    }
+    currentPath: { type: String, required: true },
+    showAllMode: { type: Boolean, required: true }
 });
 
 function toggleSidebar() {
@@ -23,15 +17,10 @@ function toggleSidebar() {
     emit('expand-change', isExpanded.value);
 }
 
-function toggleViewMode() {
-    showAllLoras.value = !showAllLoras.value;
-    emit('view-mode-change', showAllLoras.value);
-}
-
 let latestRequest = 0;
 onBeforeUnmount(() => { latestRequest++; });
 
-async function loadFolders(path = '') {
+async function loadFolders(path) {
     const requestId = ++latestRequest;
     error.value = '';
     try {
@@ -39,13 +28,11 @@ async function loadFolders(path = '') {
         const data = await response.json();
         
         if (requestId !== latestRequest) return;
-        if (data.error) {
-            error.value = data.error;
+        if (!response.ok || data.error) {
+            error.value = data.error || '加载失败';
         } else {
             folders.value = data.folders;
-            currentPath.value = data.current_path;
-            canGoBack.value = data.can_go_back;
-            emit('path-change', data.current_path);  // 添加事件发送
+            emit('path-change', data.current_path);
         }
     } catch (err) {
         if (requestId !== latestRequest) return;
@@ -54,26 +41,21 @@ async function loadFolders(path = '') {
     }
 }
 
-function enterFolder(folderName) {
-    const newPath = currentPath.value === '/' 
-        ? folderName 
-        : `${currentPath.value}/${folderName}`;
-    loadFolders(newPath);
+function targetPathFor(folder) {
+    if (folder === '..') return props.currentPath.split('/').slice(0, -1).join('/');
+    return props.currentPath === '/' ? folder : `${props.currentPath}/${folder}`;
 }
 
-function goBack() {
-    const parentPath = currentPath.value.split('/').slice(0, -1).join('/');
-    loadFolders(parentPath);
-}
-
-// 修改 onMounted
-onMounted(() => {
-    if (props.initialPath !== '/') {
-        loadFolders(props.initialPath);
-    } else {
-        loadFolders();
+// Returning from the full library always starts at the last confirmed path.
+watch(() => props.showAllMode, (all) => {
+    if (all) {
+        latestRequest++;
+        folders.value = [];
+        error.value = '';
+        return;
     }
-});
+    loadFolders(props.currentPath === '/' ? '' : props.currentPath);
+}, { immediate: true });
 
 // 添加拖拽处理函数
 async function handleDrop(event, targetFolder) {
@@ -86,9 +68,7 @@ async function handleDrop(event, targetFolder) {
         if (data.type !== 'lora') return;
 
         const sourcePath = data.sourcePath || '';
-        const targetPath = targetFolder === '..' ? 
-            currentPath.value.split('/').slice(0, -1).join('/') : 
-            currentPath.value === '/' ? targetFolder : `${currentPath.value}/${targetFolder}`;
+        const targetPath = targetPathFor(targetFolder);
 
         console.log('Moving LoRA:', {
             sourcePath,
@@ -160,24 +140,24 @@ function handleDragLeave(e) {
             <div class="view-mode-toggle">
                 <button 
                     class="view-all-btn" 
-                    :class="{ active: showAllLoras }"
-                    @click="toggleViewMode"
+                    :class="{ active: showAllMode }"
+                    @click="emit('view-mode-change', !showAllMode)"
                 >
-                    {{ showAllLoras ? '返回文件夹视图' : '查看所有 Lora' }}
+                    {{ showAllMode ? '返回文件夹视图' : '查看所有 Lora' }}
                 </button>
             </div>
             
             <!-- 现有的文件夹列表，在全局视图下隐藏 -->
-            <template v-if="!showAllLoras">
+            <template v-if="!showAllMode">
                 <h2>文件夹列表</h2>
                 <div v-if="error" class="error">
                     {{ error }}
                 </div>
                 <div v-else class="folders">
-                    <div v-if="canGoBack" 
+                    <div v-if="currentPath !== '/'"
                          class="folder-item back-item"
                          :class="{ 'drag-over': dragOverFolder === '..' }"
-                         @click="goBack"
+                         @click="loadFolders(targetPathFor('..'))"
                          @dragover.prevent="handleDragOver"
                          @dragenter="handleDragEnter('..')"
                          @dragleave="handleDragLeave"
@@ -193,7 +173,7 @@ function handleDragLeave(e) {
                          :key="folder" 
                          class="folder-item"
                          :class="{ 'drag-over': dragOverFolder === folder }"
-                         @click="enterFolder(folder)"
+                         @click="loadFolders(targetPathFor(folder))"
                          @dragover.prevent="handleDragOver"
                          @dragenter="handleDragEnter(folder)"
                          @dragleave="handleDragLeave"
