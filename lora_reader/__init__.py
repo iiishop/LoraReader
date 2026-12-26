@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
@@ -159,6 +160,13 @@ def create_app(state=None):
         base = current.get("lora_path")
         g.library_id = current.get("library_id")
         expected = request.headers.get("X-Library-Id", request.args.get("library_id"))
+        if (
+            request.endpoint in ("combos", "combo_image")
+            and request.method not in ("GET", "HEAD", "OPTIONS")
+            and request.script_root == "/api"
+            and not expected
+        ):
+            raise Conflict("Library changed")
         if expected is not None and expected != g.library_id:
             raise Conflict("Library changed")
         if not base:
@@ -327,6 +335,27 @@ def create_app(state=None):
         record = load(side, {})
         if not isinstance(data.get("config"), dict):
             raise BadRequest()
+        # Compare just the changed fields inside the same lock as the write.
+        # The original unprefixed route also accepts legacy blind patches.
+        if request.script_root == "/api" or "expected" in data:
+            expected = data.get("expected")
+            if (
+                not isinstance(expected, dict)
+                or expected.keys() != data["config"].keys()
+            ):
+                raise BadRequest("Expected original values for edited fields")
+            for field, original in expected.items():
+                key = ALIASES.get(field, field)
+                current = record.get(key, record.get(field))
+                if (
+                    field == "activation_text"
+                    and key not in record
+                    and field not in record
+                ):
+                    meta, _ = index.parse(model)
+                    current = index.sidecar(None, meta)[field]
+                if current != original and current != data["config"][field]:
+                    raise Conflict("Config field changed")
         for k, v in data["config"].items():
             record[ALIASES.get(k, k)] = v
         save(side, record)
@@ -439,11 +468,32 @@ def create_app(state=None):
         move_batch(g.root, state, pairs, updates)
         return {"status": "success", "moved_files": names}
 
+    def checked_recipe(key):
+        expected = request.args.get("revision")
+        if request.method in ("GET", "HEAD"):
+            if expected is None:
+                return recipes.folder(g.root, key)
+        else:
+            expected = request.headers.get("If-Match", expected)
+        if expected is None and request.method == "PUT":
+            expected = payload().get("revision")
+        if expected is None and request.script_root != "/api":
+            return recipes.folder(g.root, key)
+        try:
+            folder = recipes.folder(g.root, key)
+        except NotFound:
+            raise Conflict("Recipe changed") from None
+        if not isinstance(expected, str) or expected.strip('"') != recipes.revision(
+            folder
+        ):
+            raise Conflict("Recipe changed")
+        return folder
+
     @app.route("/lora-combinations", methods=["GET", "POST"])
     @app.route("/lora-combinations/<key>", methods=["GET", "PUT", "DELETE"])
     def combos(key=None):
         if key:
-            folder = recipes.folder(g.root, key)
+            folder = checked_recipe(key)
             if request.method == "DELETE":
                 recipes.delete(folder)
                 return {"status": "success"}
@@ -463,21 +513,25 @@ def create_app(state=None):
     @app.post("/combination-preview/<key>")
     @app.route("/combination-preview/<key>/<filename>", methods=["GET", "DELETE"])
     def combo_image(key, filename=None):
-        folder = recipes.folder(g.root, key)
+        folder = checked_recipe(key)
         if filename:
             path = picture(folder, filename)
             if request.method == "DELETE":
                 if len(recipes.previews(folder)) <= 1:
                     raise BadRequest("Cannot delete the last preview")
                 path.unlink()
-                return {"status": "success"}
+                return {"status": "success", "revision": recipes.revision(folder)}
             return send_file(path)
         if request.method == "POST":
             name = upload(folder, "preview")
             return {
                 "status": "success",
-                "preview_path": f"/combination-preview/{key}/{name}",
+                "preview_path": f"/combination-preview/{quote(key)}/{name}",
+                "revision": recipes.revision(folder),
             }
-        return {"previews": recipes.previews(folder)}
+        return {
+            "previews": recipes.previews(folder),
+            "revision": recipes.revision(folder),
+        }
 
     return app

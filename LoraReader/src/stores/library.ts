@@ -69,7 +69,7 @@ export async function scan(force = false, path?: string, expected?: string) {
     folders.value = response.directories
     revision.value++
     if (path || force) {
-      page.value = '全部 LoRA'
+      if (path || page.value !== '库体检') page.value = '全部 LoRA'
       notify('扫描完成 · ' + assets.value.length + ' 枚')
     }
   } catch (e) {

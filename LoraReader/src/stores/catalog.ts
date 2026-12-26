@@ -16,7 +16,11 @@ export const families = [
   'Unknown',
 ]
 export function words(value: Config['activation_text']) {
-  if (Array.isArray(value)) return value.map(String).filter(Boolean)
+  if (Array.isArray(value))
+    return value
+      .filter((v) => typeof v === 'string')
+      .map((v) => v.trim())
+      .filter(Boolean)
   const list: string[] = []
   let depth = 0,
     escaped = false,

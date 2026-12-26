@@ -1,3 +1,7 @@
+<script lang="ts">
+// Only the most recent clipboard action may show success or suppress a double click.
+let activeReset: (() => void) | undefined
+</script>
 <script setup lang="ts">
 import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { Copy, Check, Loader } from 'lucide-vue-next'
@@ -10,9 +14,11 @@ const props = defineProps<{
 }>()
 const state = ref(''),
   fallback = ref<HTMLTextAreaElement>()
-let timer: number,
+let lastWrite = 0,
+  timer: number,
   turn = 0
 function reset() {
+  if (activeReset === reset) activeReset = undefined
   turn++
   clearTimeout(timer)
   state.value = ''
@@ -21,12 +27,19 @@ watch(() => props.value, reset, { flush: 'sync' })
 onBeforeUnmount(reset)
 async function copy() {
   if (state.value === 'pending') return
-  clearTimeout(timer)
+  if (state.value === 'ok' && performance.now() - lastWrite < 300) {
+    clearTimeout(timer)
+    timer = window.setTimeout(reset, 1500)
+    return
+  }
+  activeReset?.()
+  activeReset = reset
   const id = ++turn
-  if (state.value !== 'ok') state.value = 'pending'
+  state.value = 'pending'
   try {
     await navigator.clipboard.writeText(props.value)
     if (id !== turn) return
+    lastWrite = performance.now()
     state.value = 'ok'
     timer = window.setTimeout(reset, 1500)
   } catch {

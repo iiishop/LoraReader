@@ -35,6 +35,7 @@ import Editor from '../components/Editor.vue'
 import Inspector from './Inspector.vue'
 const props = defineProps<{
   asset: Asset
+  repair?: string
   initial: number
   origin: HTMLImageElement | null
 }>()
@@ -57,6 +58,7 @@ const writing = ref(false),
 const editor = ref<InstanceType<typeof Editor>>(),
   hero = ref<HTMLImageElement>(),
   strip = ref<HTMLElement>(),
+  addPreview = ref<HTMLButtonElement>(),
   file = ref<HTMLInputElement>()
 const deletion = ref<Picture>(),
   moving = ref(false),
@@ -182,7 +184,8 @@ async function write(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
-    issue.value = message(e)
+    const conflict = e instanceof Failure && e.message === 'Config field changed'
+    issue.value = conflict ? '' : message(e)
     if (!(e instanceof Failure) || e.status >= 500) uncertain.value = true
     if (e instanceof Failure && [409, 404].includes(e.status)) {
       if (
@@ -193,6 +196,7 @@ async function write(action: () => Promise<void>) {
       }
       await refresh()
       if (!error.value) await scan(false, undefined, id)
+      if (conflict) editor.value?.showConflict()
     }
   } finally {
     writing.value = false
@@ -273,11 +277,11 @@ function upload(
     if (last) await reloadPictures(undefined, last)
   })
 }
-function save(config: Config) {
+function save(config: Config, expected: Record<string, unknown>) {
   const action = pending
   pending = undefined
   write(async () => {
-    await request('update-config', id, { ...target, config })
+    await request('update-config', id, { ...target, config, expected })
     await scan(false, undefined, id)
     if (problem.value) {
       issue.value = problem.value
@@ -301,8 +305,10 @@ function move() {
       issue.value = '已移动，请重新扫描核对位置'
       return
     }
-    reset()
-    filters.folder = destination.value
+    if (!props.repair) {
+      reset()
+      filters.folder = destination.value
+    }
     notify('已移至 ' + (destination.value || '/'))
     emit('close', 0)
   })
@@ -345,6 +351,9 @@ onMounted(async () => {
   const animateOpen = canAnimate()
   await refresh()
   await nextTick()
+  if (props.repair === 'preview') addPreview.value?.focus()
+  if (props.repair === 'trigger' || props.repair === 'note')
+    editor.value?.edit(props.repair)
   if (
     animateOpen &&
     hero.value &&
@@ -374,7 +383,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
       刷新核对
     </button>
-    <div v-if="issue && !moving" class="danger" role="alert">{{ issue }}</div>
+    <div v-if="issue && !moving" class="danger" role="alert">
+      {{ issue }}
+    </div>
     <div v-if="error" class="danger">
       {{ error }}
       <button @click="refresh()">重试</button>
@@ -428,7 +439,11 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
         </button>
       </div>
       <div class="row wrap">
-        <button :disabled="locked || uncertain" @click="file?.click()">
+        <button
+          ref="addPreview"
+          :disabled="locked || uncertain"
+          @click="file?.click()"
+        >
           <ImagePlus />
           添加预览
         </button>

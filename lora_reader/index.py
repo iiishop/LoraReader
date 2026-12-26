@@ -207,7 +207,7 @@ def query(db, root, args, folder, results):
                 k not in args or bool(v) == (args[k] in ("true", "1"))
                 for k, v in [
                     ("has_preview", x["has_preview"]),
-                    ("has_trigger", x["config"].get("activation_text")),
+                    ("has_trigger", has_trigger(x["config"].get("activation_text"))),
                 ]
             )
         )
@@ -228,6 +228,19 @@ def query(db, root, args, folder, results):
     )
 
 
+def has_text(value):
+    values = value if isinstance(value, list) else [value]
+    return any(isinstance(v, str) and v.strip() for v in values)
+
+
+def has_trigger(value):
+    # Arrays already contain individual tokens. For legacy text, even the
+    # escape or grouping characters themselves count as non-separators.
+    if isinstance(value, list):
+        return has_text(value)
+    return isinstance(value, str) and bool(re.search(r"[^\s,，]", value))
+
+
 def health(items):
     groups = defaultdict(list)
     for item in items:
@@ -237,7 +250,12 @@ def health(items):
         "base_models": Counter(x["metadata"]["base_model"] for x in items),
         "missing_preview": [x["rel_path"] for x in items if not x["has_preview"]],
         "missing_trigger": [
-            x["rel_path"] for x in items if not x["config"].get("activation_text")
+            x["rel_path"]
+            for x in items
+            if not has_trigger(x["config"].get("activation_text"))
+        ],
+        "missing_note": [
+            x["rel_path"] for x in items if not has_text(x["config"].get("notes"))
         ],
         "duplicates": [group for group in groups.values() if len(group) > 1],
     }

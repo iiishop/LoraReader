@@ -1,6 +1,6 @@
-<script setup lang="ts">
+<script lang="ts">
 import { families } from '../stores/catalog'
-defineProps<{ name: string }>()
+
 const colors = [
   'FFC493482F21',
   'FFAF984B2F2B',
@@ -17,10 +17,13 @@ const colors = [
   'E5DDAC393923',
   'CBD1DA2E353E',
 ]
-function style(name: string) {
+export function style(name: string) {
   const c = colors[families.indexOf(name)] || colors.at(-1)!
   return { color: '#' + c.slice(0, 6), background: '#' + c.slice(6) }
 }
+</script>
+<script setup lang="ts">
+defineProps<{ name: string }>()
 </script>
 <template>
   <span class="badge" :style="style(name)">{{ name }}</span>

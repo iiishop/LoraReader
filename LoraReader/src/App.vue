@@ -2,6 +2,8 @@
 import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
 import { FolderOpen, RefreshCw, Menu } from 'lucide-vue-next'
 import { leave } from './composables/motion'
+import Diagnostics from './views/Diagnostics.vue'
+import Recipes from './views/Recipes.vue'
 import Gallery from './views/Gallery.vue'
 import Detail from './views/Detail.vue'
 import Sidebar from './components/Sidebar.vue'
@@ -16,14 +18,15 @@ import {
   page,
   filters,
   scan,
-  reset,
 } from './stores/library'
 import { request, type Asset } from './api'
 const selection = shallowRef<{
   asset: Asset
+  repair?: string
   initial: number
   origin: HTMLImageElement | null
 }>()
+const diagnostics = ref<InstanceType<typeof Diagnostics>>()
 const gallery = ref<InstanceType<typeof Gallery>>(),
   path = ref(''),
   picking = ref(false)
@@ -48,6 +51,7 @@ function navigate(name: string, folder = '') {
       filters.asc = false
     }
   }
+  if (name !== '全部 LoRA' && name !== '常用热度') filters.folder = ''
   page.value = name
   if (!wide.matches) expanded.value = false
 }
@@ -86,10 +90,16 @@ async function close(index: number) {
   const asset = selection.value!.asset
   selection.value = undefined
   await nextTick()
+  if (diagnostics.value) return diagnostics.value.restore()
   gallery.value?.restore(asset, index)
 }
 function keys(e: KeyboardEvent) {
-  if (e.isComposing || selection.value) return
+  if (
+    e.isComposing ||
+    selection.value ||
+    document.querySelector('dialog[open]')
+  )
+    return
   if (e.key === 'Escape' && !wide.matches) expanded.value = false
   if (!library.value) return
   if (!e.ctrlKey && !e.metaKey) return
@@ -173,13 +183,16 @@ scan()
           </button>
         </section>
       </div>
-      <div v-else-if="page === '组合配方' || page === '库体检'" class="center">
-        <section>
-          <h1>{{ page }}</h1>
-          <p>此版本暂未开放</p>
-          <button @click="reset">返回画廊</button>
-        </section>
-      </div>
+      <Recipes v-else-if="page === '组合配方'" :key="library" />
+      <Diagnostics
+        v-else-if="page === '库体检'"
+        ref="diagnostics"
+        :key="library"
+        @repair="
+          (asset, repair) =>
+            (selection = { asset, repair, initial: 0, origin: null })
+        "
+      />
       <Gallery
         v-if="library"
         v-show="page === '全部 LoRA' || page === '常用热度'"
