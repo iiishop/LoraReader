@@ -184,7 +184,8 @@ async function write(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
-    issue.value = message(e)
+    const conflict = e instanceof Failure && e.message === 'Config field changed'
+    issue.value = conflict ? '' : message(e)
     if (!(e instanceof Failure) || e.status >= 500) uncertain.value = true
     if (e instanceof Failure && [409, 404].includes(e.status)) {
       if (
@@ -195,6 +196,7 @@ async function write(action: () => Promise<void>) {
       }
       await refresh()
       if (!error.value) await scan(false, undefined, id)
+      if (conflict) editor.value?.showConflict()
     }
   } finally {
     writing.value = false
@@ -275,11 +277,11 @@ function upload(
     if (last) await reloadPictures(undefined, last)
   })
 }
-function save(config: Config) {
+function save(config: Config, expected: Record<string, unknown>) {
   const action = pending
   pending = undefined
   write(async () => {
-    await request('update-config', id, { ...target, config })
+    await request('update-config', id, { ...target, config, expected })
     await scan(false, undefined, id)
     if (problem.value) {
       issue.value = problem.value
@@ -381,7 +383,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
       刷新核对
     </button>
-    <div v-if="issue && !moving" class="danger" role="alert">{{ issue }}</div>
+    <div v-if="issue && !moving" class="danger" role="alert">
+      {{ issue }}
+    </div>
     <div v-if="error" class="danger">
       {{ error }}
       <button @click="refresh()">重试</button>

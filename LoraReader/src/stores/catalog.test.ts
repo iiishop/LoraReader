@@ -48,6 +48,10 @@ it('preserves internal dots, zero and nested trigger syntax', () => {
     '夜',
   ])
 })
+it('drops empty trigger tokens without splitting structured entries', () => {
+  expect(words(' , ， , ')).toEqual([])
+  expect(words([' ', '', ' red, blue '])).toEqual(['red, blue'])
+})
 it('only opens HTTPS Civitai links', () => {
   expect(source('https://civitai.com/models/1')).toBeTruthy()
   for (const url of [

@@ -335,6 +335,27 @@ def create_app(state=None):
         record = load(side, {})
         if not isinstance(data.get("config"), dict):
             raise BadRequest()
+        # Compare just the changed fields inside the same lock as the write.
+        # The original unprefixed route also accepts legacy blind patches.
+        if request.script_root == "/api" or "expected" in data:
+            expected = data.get("expected")
+            if (
+                not isinstance(expected, dict)
+                or expected.keys() != data["config"].keys()
+            ):
+                raise BadRequest("Expected original values for edited fields")
+            for field, original in expected.items():
+                key = ALIASES.get(field, field)
+                current = record.get(key, record.get(field))
+                if (
+                    field == "activation_text"
+                    and key not in record
+                    and field not in record
+                ):
+                    meta, _ = index.parse(model)
+                    current = index.sidecar(None, meta)[field]
+                if current != original and current != data["config"][field]:
+                    raise Conflict("Config field changed")
         for k, v in data["config"].items():
             record[ALIASES.get(k, k)] = v
         save(side, record)

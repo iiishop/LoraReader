@@ -7,7 +7,9 @@ import { duplicate } from '../stores/library'
 import Copy from './Copy.vue'
 import Badge from './Badge.vue'
 const props = defineProps<{ asset: Asset; locked: boolean }>()
-const emit = defineEmits<{ save: [config: Config] }>()
+const emit = defineEmits<{
+  save: [config: Config, expected: Record<string, unknown>]
+}>()
 function fields() {
   const c = props.asset.config
   return {
@@ -21,6 +23,7 @@ function fields() {
   }
 }
 // A gallery rescan may update props while this edit is still in progress.
+let original = props.asset.config
 const baseline = ref(fields())
 const draft = ref({ ...baseline.value }),
   editing = ref(false),
@@ -31,18 +34,29 @@ const dirty = computed(
     JSON.stringify(draft.value) !== JSON.stringify(baseline.value),
 )
 const tokens = computed(() => words(props.asset.config.activation_text))
+const conflict = ref(false)
+const warning = ref<HTMLElement>()
+function showConflict() {
+  conflict.value = true
+  nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
+}
 function cancel() {
+  conflict.value = false
   editing.value = false
   draft.value = fields()
 }
 function edit(field?: string | Event) {
   if (props.asset.config.error) return
+  original = props.asset.config
   baseline.value = fields()
   draft.value = { ...baseline.value }
   editing.value = true
-  nextTick(() =>
-    form.value?.querySelectorAll('textarea')[field === 'note' ? 1 : 0]?.focus(),
-  )
+  nextTick(() => {
+    const input =
+      form.value?.querySelectorAll('textarea')[field === 'note' ? 1 : 0]
+    input?.focus({ preventScroll: true })
+    input?.closest('label')?.scrollIntoView({ block: 'center' })
+  })
 }
 function save() {
   if (!form.value?.reportValidity()) return
@@ -53,9 +67,13 @@ function save() {
     if (v !== old[k])
       patch[k] = k === 'preferred_weight' && v !== '' ? Number(v) : v
   }
-  emit('save', patch)
+  const expected = Object.fromEntries(
+    Object.keys(patch).map((k) => [k, original[k as keyof Config] ?? null]),
+  )
+  conflict.value = false
+  emit('save', patch, expected)
 }
-defineExpose({ dirty, save, cancel, edit })
+defineExpose({ dirty, save, cancel, edit, showConflict })
 </script>
 <template>
   <div class="row wrap">
@@ -112,6 +130,9 @@ defineExpose({ dirty, save, cancel, edit })
           <option v-for="v in families" :key="v">{{ v }}</option>
         </select>
       </label>
+      <p v-if="conflict" role="alert" class="danger" ref="warning">
+        其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
+      </p>
       <button class="primary">保存</button>
       <button type="button" @click="cancel">取消修改</button>
     </fieldset>

@@ -309,10 +309,14 @@
   align-items: center;
   justify-content: center;
   background: #060709;
+  touch-action: pan-y;
+}
+.pair.zoomed {
   touch-action: none;
   cursor: grab;
 }
 .pair img {
+  object-fit: contain;
   flex: none;
   max-width: 100%;
   max-height: 100%;

@@ -944,3 +944,52 @@ def test_recipe_parallel_edit(library):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(edit, ["one", "two"])) == [200, 409]
+
+
+def test_config_compares_only_edited_fields_under_library_lock(library):
+    root, _, client = library
+
+    def patch(values, expected):
+        return client.post(
+            "/api/update-config",
+            json={"lora_name": "fox", "config": values, "expected": expected},
+        ).status_code
+
+    assert patch({"notes": "first"}, {"notes": None}) == 200
+    assert patch({"preferred_weight": 0.9}, {"preferred_weight": 0.7}) == 200
+    assert (
+        patch(
+            {"activation_text": "kept", "notes": "second"},
+            {"activation_text": "old", "notes": None},
+        )
+        == 409
+    )
+    assert patch({"notes": "second"}, {}) == 400
+    record = json.loads((root / "fox.json").read_text())
+    assert (
+        record["notes"],
+        record["activation text"],
+        record["preferred weight"],
+        record["extra"],
+    ) == ("first", "old", 0.9, 42)
+    model(root / "fox.safetensors", {"ss_trigger_words": "header"})
+    (root / "fox.json").write_text("{}")
+    assert patch({"activation_text": "updated"}, {"activation_text": "header"}) == 200
+    assert patch({"activation_text": "stale"}, {"activation_text": "header"}) == 409
+
+
+@pytest.mark.parametrize(
+    ("value", "missing"),
+    [
+        (" , ， , \n ", True),
+        ([" ", ""], True),
+        (r"\,", False),
+        ("(,，)", False),
+        (["red, blue"], False),
+    ],
+)
+def test_trigger_presence_matches_editor(library, value, missing):
+    root, _, client = library
+    (root / "fox.json").write_text(json.dumps({"activation text": value}))
+    assert bool(client.get("/api/health").json["missing_trigger"]) == missing
+    assert bool(scan(client, has_trigger="0")) == missing

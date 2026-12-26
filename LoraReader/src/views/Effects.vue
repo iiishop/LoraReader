@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, watch } from 'vue'
 import { Images, Trash2 } from 'lucide-vue-next'
 import { request, message, Failure } from '../api'
 import { library } from '../stores/library'
@@ -16,8 +16,12 @@ const emit = defineEmits<{
 }>()
 const scope = library.value,
   key = encodeURIComponent(props.recipe.id)
-const { load, data, error, loading } = useLatest<{ previews: string[] }>()
-const pictures = computed(() => data.value?.previews || [])
+const { load, data, error, loading, clear } = useLatest<
+  { previews: string[] } | Failure
+>()
+const pictures = computed(() =>
+  data.value instanceof Failure ? [] : data.value?.previews || [],
+)
 const pending = ref(''),
   writing = ref(false),
   comparing = ref(false),
@@ -49,11 +53,12 @@ async function refresh() {
         scope,
       )
     } catch (e) {
-      if (e instanceof Failure && e.status === 409) emit('conflict')
+      if (e instanceof Failure && e.status === 409) return e
       throw e
     }
   })
   if (!result) return
+  if (result instanceof Failure) return emit('conflict')
 
   selection.value = [
     ...new Set([
@@ -62,7 +67,17 @@ async function refresh() {
     ]),
   ].slice(0, 2)
 }
-refresh()
+// A recipe PUT invalidates a pending read even before the PUT receipt
+// reaches us. Never promote that read's 409 into a write conflict.
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) {
+      if (loading.value) clear()
+    } else if (!data.value && !writing.value) refresh()
+  },
+  { immediate: true },
+)
 function select(path: string) {
   if (selection.value.includes(path))
     selection.value = selection.value.filter((p) => p !== path)

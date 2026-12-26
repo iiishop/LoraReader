@@ -36,6 +36,138 @@ def capture(page, label):
     page.set_viewport_size({"width": 1440, "height": 900})
 
 
+def alternating_copy(page, first, second, positive, other):
+    for target, text in [(first, positive), (second, other), (first, positive)]:
+        target.click()
+        expect(target).to_contain_text("已复制")
+        assert page.evaluate("navigator.clipboard.readText()") == text
+
+
+def check_compare(page):
+    frames = page.locator(".pair")
+    images = frames.locator("img")
+    expect(images).to_have_count(2)
+
+    def check_fit():
+        for image in images.all():
+            image.evaluate("im=>im.decode()")
+            expect(image).to_have_css("object-fit", "contain")
+            assert image.evaluate("""im=>{
+                const rect = im.getBoundingClientRect(), frame=im.parentElement.getBoundingClientRect()
+                return rect.left >= frame.left-1 && rect.right<=frame.right+1 &&
+                    rect.top>=frame.top-1 && rect.bottom<=frame.bottom+1
+            }""")
+
+    def drag():
+        box = frames.first.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + box["width"] * 0.4, y + box["height"] * 0.4, steps=4)
+        page.mouse.up()
+
+    check_fit()
+    drag()
+    check_fit()
+    plus = page.locator(".compare button", has_text="+").first
+    plus.click()
+    expect(page.locator(".compare")).to_contain_text("125%")
+    drag()
+    # For both linked images, pan only the overflow beyond the fitted frame.
+    for image in images.all():
+        assert image.evaluate("""im=>{
+            const m=new DOMMatrix(getComputedStyle(im).transform)
+            const fit=Math.min(im.width/im.naturalWidth,im.height/im.naturalHeight)
+            return m.a===1.25 && m.f>0 &&
+              Math.abs(m.e)<=Math.max(0,(im.naturalWidth*fit*m.a-im.width)/2)+1 &&
+              Math.abs(m.f)<=Math.max(0,(im.naturalHeight*fit*m.d-im.height)/2)+1
+        }""")
+    button(page, "复位").click()
+    check_fit()
+    plus.click()
+    page.locator(".compare select").first.select_option(index=2)
+    check_fit()
+    page.set_viewport_size({"width": 640, "height": 380})
+    check_fit()
+    frames.first.hover()
+    page.mouse.wheel(0, 500)
+    expect(frames.last).to_be_in_viewport(ratio=0.95)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    print("PASS fitted compare, bounded linked pan, reset, swap and narrow scroll")
+
+
+def delayed_gallery(page):
+    held = []
+    pattern = "**/api/combination-previews/**"
+    page.route(pattern, lambda route: held.append(route), times=1)
+    with page.expect_request(pattern):
+        page.locator(".recipe-card", has_text="Blue Hour").click()
+    page.get_by_label("配方名称").fill("Blue Hour · Summer")
+    with page.expect_response(lambda r: r.request.method == "PUT") as result:
+        button(page, "保存配方").click()
+    assert result.value.status == 200
+    expect(page.locator(".recipe-title")).to_contain_text("已保存")
+    stale = held[0]
+    with page.expect_response(lambda r: r.url == stale.request.url) as old:
+        stale.continue_()
+    assert old.value.status == 409
+    expect(page.locator(".effects-grid img")).to_have_count(2)
+    page.get_by_label("配方名称").fill("Blue Hour · Fall")
+    with page.expect_response(lambda r: r.request.method == "PUT") as again:
+        button(page, "保存配方").click()
+    assert again.value.status == 200
+    expect(page.locator(".recipe-title")).to_contain_text("已保存")
+    print("PASS PUT 200, stale gallery GET 409, refreshed gallery and PUT 200")
+
+
+def check_note_conflict(browser, url, page, root):
+    other = browser.new_page()
+    other.goto(url)
+    button(other, "库体检").click()
+    other.locator(".issues button", has_text="缺少信息").click()
+    for p in [page, other]:
+        button(p.locator(".finding", has_text="A/Mist Temple"), "补备注").click()
+        field = p.get_by_label("备注", exact=True)
+        expect(field).to_be_focused()
+        expect(field).to_have_value("")
+    for p, text, status in [(page, "checked", 200), (other, "second", 409)]:
+        p.get_by_label("备注", exact=True).fill(text)
+        with p.expect_response("**/update-config") as saved:
+            button(p, "保存").click()
+        assert saved.value.status == status
+    expect(other.locator(".drawer [role=alert]")).to_contain_text("草稿已保留")
+    expect(button(other, "保存")).to_be_enabled()
+    expect(other.get_by_label("备注", exact=True)).to_have_value("second")
+    assert json.loads((root / "A/Mist Temple.json").read_text())["notes"] == "checked"
+    button(other, "取消修改").click()
+    expect(other.locator(".drawer")).to_contain_text("checked")
+    expect(other.locator(".drawer [role=alert]")).to_have_count(0)
+    other.close()
+    expect(button(page, "编辑")).to_be_enabled()
+    expect(page.locator(".drawer")).to_contain_text("checked")
+    page.keyboard.press("Escape")
+    print(
+        "PASS same-field 409, original on disk, draft retained and cancel shows current"
+    )
+
+
+def check_large_text(page):
+    page.set_viewport_size({"width": 1280, "height": 760})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    origin = button(page, "补触发词")
+    origin.click()
+    field = page.get_by_label("触发词", exact=True)
+    expect(field).to_be_focused()
+    assert field.evaluate("""el=>{
+        const label=el.closest('label').getBoundingClientRect()
+        return label.top>=4 && label.bottom<=innerHeight-4
+    }""")
+    page.keyboard.press("Escape")
+    expect(origin).to_be_focused()
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+
 def workbench(browser, url, app, root):
     fixture(root, "demo", 15)
     first = root / "A/Mist Temple.png"
@@ -47,7 +179,7 @@ def workbench(browser, url, app, root):
     (root / "B/Mist Temple.safetensors").write_bytes(
         first.with_suffix(".safetensors").read_bytes()
     )
-    (root / "Dusk.json").write_text(json.dumps({"activation text": ""}))
+    (root / "Dusk.json").write_text(json.dumps({"activation text": " , ， , "}))
     legacy = root / "LoraCombine/old/config.json"
     legacy.parent.mkdir(parents=True)
     legacy.write_text(
@@ -71,7 +203,21 @@ def workbench(browser, url, app, root):
     page.set_default_timeout(4500)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
+    page.add_init_script("""{
+      const write = navigator.clipboard.writeText.bind(navigator.clipboard)
+      window.copyCount=0
+      navigator.clipboard.writeText = value => {window.copyCount++;return write(value)}
+    }""")
     page.goto(url)
+    page.locator('button.card[title="A/Mist Temple.safetensors"]').click()
+    alternating_copy(
+        page,
+        page.locator('.drawer [title^="复制标签 "]'),
+        page.locator('.drawer [title^="全部复制 "]'),
+        "<lora:Mist Temple:0.8>",
+        "mist, cinematic",
+    )
+    page.keyboard.press("Escape")
     button(page, "组合配方").click()
     button(page, "新建配方").click()
     drawer = page.locator(".recipe-drawer")
@@ -112,10 +258,20 @@ def workbench(browser, url, app, root):
         if label == "复制清单":
             button(page, "ComfyUI 清单").click()
         assert page.locator(".output pre").text_content() == expected
+        before = page.evaluate("copyCount")
         page.locator(".output .primary").dblclick()
         expect(page.locator(".output .primary")).to_contain_text("已复制")
         assert page.evaluate("navigator.clipboard.readText()") == expected
+        assert page.evaluate("copyCount") == before + 1
     button(page, "WebUI").click()
+
+    alternating_copy(
+        page,
+        page.locator(".output .primary"),
+        page.locator(".output .copy").last,
+        page.locator(".output pre").text_content(),
+        "blur",
+    )
 
     def lose_receipt(route):
         assert route.request.method == "POST"
@@ -132,8 +288,7 @@ def workbench(browser, url, app, root):
     page.get_by_label("配方名称").focus()
     capture(page, "recipe")
     button(page, "对比 A / B").click()
-    page.locator(".compare button", has_text="+").first.click()
-    expect(page.locator(".compare")).to_contain_text("125%")
+    check_compare(page)
     capture(page, "compare")
     page.keyboard.press("Escape")
     page.locator(".effects-grid button", has_text="删除").last.click()
@@ -152,7 +307,7 @@ def workbench(browser, url, app, root):
     capture(page, "cards")
     page.reload()
     button(page, "组合配方").click()
-    page.locator(".recipe-card", has_text="Blue Hour").click()
+    delayed_gallery(page)
     expect(weight).to_have_value("0.60")
     expect(page.locator(".effects-grid img")).to_have_count(2)
     other = browser.new_page()
@@ -191,6 +346,7 @@ def workbench(browser, url, app, root):
     expect(page.locator(".findings")).to_contain_text("B/Mist Temple")
     capture(page, "health")
     page.locator(".issues button", has_text="缺少信息").click()
+    check_large_text(page)
     button(page, "补触发词").click()
     expect(page.get_by_label("触发词", exact=True)).to_be_focused()
     page.get_by_label("触发词", exact=True).fill("dusk")
@@ -198,13 +354,7 @@ def workbench(browser, url, app, root):
     expect(button(page, "编辑")).to_be_enabled()
     page.keyboard.press("Escape")
     expect(button(page, "补触发词")).to_have_count(0)
-    button(page, "补备注").first.click()
-    expect(page.get_by_label("备注", exact=True)).to_be_focused()
-    page.get_by_label("备注", exact=True).fill("checked")
-    button(page, "保存").click()
-    expect(button(page, "编辑")).to_be_enabled()
-    expect(page.locator(".drawer")).to_contain_text("checked")
-    page.keyboard.press("Escape")
+    check_note_conflict(browser, url, page, root)
     page.locator(".issues button", has_text="无预览图").click()
     row = page.locator(".finding", has_text="Dusk")
     button(row, "补预览").click()
