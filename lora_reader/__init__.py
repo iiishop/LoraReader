@@ -1,5 +1,7 @@
 """Local same-origin API used by the bundled Vue client."""
 
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +11,7 @@ from filelock import FileLock, Timeout
 from flask import Flask, g, request, send_file
 from PIL import Image, UnidentifiedImageError
 from werkzeug.exceptions import BadRequest, Conflict, Forbidden, HTTPException, NotFound
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from . import index, png_info, recipes
 from .files import (
@@ -45,6 +48,43 @@ def picture(folder, name):
     if not path.is_file():
         raise NotFound()
     return path
+
+
+def image_id(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def preview_snapshot(model, pics):
+    """Bind confirmations to the ordered gallery under the library lock."""
+    rel = model.relative_to(g.root).as_posix()
+    folder = rel.rpartition("/")[0]
+    versions = []
+    items = []
+    for name in pics:
+        path = picture(model.parent, name)
+        stat = path.stat()
+        digest = image_id(path)
+        versions.append((name, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, digest))
+        items.append(
+            {
+                "filename": name,
+                "image_id": digest,
+                "url": preview_url(folder, name) + "&image_id=" + digest,
+            }
+        )
+    revision = json.dumps([str(g.root), g.library_id, rel, versions]).encode()
+    base = hashlib.sha256(revision)
+    for item in items:
+        token = base.copy()
+        token.update(item["filename"].encode())
+        item["confirmation"] = token.hexdigest()
+    return {
+        "library_id": g.library_id,
+        "rel_path": rel,
+        "items": items,
+        "previews": [preview_url(folder, n) for n in pics],
+    }
 
 
 def upload(folder, base):
@@ -88,10 +128,18 @@ def create_app(state=None):
     ):
         save(state / "clicks.json", load(legacy))
     app = Flask(__name__, static_folder=str(PROJECT / "LoraReader" / "dist" / "assets"))
+    app.wsgi_app = DispatcherMiddleware(app.wsgi_app, {"/api": app.wsgi_app})
     app.config.update(
         MAX_CONTENT_LENGTH=64 * 1024 * 1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"]
     )
     lock = FileLock(state / "library.lock", timeout=15)
+
+    def settings():
+        data = load(config, {"lora_path": ""})
+        # Old configs have no selection ID. Keep reads side-effect free.
+        if data.get("lora_path") and "library_id" not in data:
+            data["library_id"] = hashlib.sha256(data["lora_path"].encode()).hexdigest()
+        return data
 
     @app.before_request
     def prepare():
@@ -107,7 +155,12 @@ def create_app(state=None):
         g.locked = True
         if request.endpoint == "configuration":
             return
-        base = load(config, {}).get("lora_path")
+        current = settings()
+        base = current.get("lora_path")
+        g.library_id = current.get("library_id")
+        expected = request.headers.get("X-Library-Id", request.args.get("library_id"))
+        if expected is not None and expected != g.library_id:
+            raise Conflict("Library changed")
         if not base:
             raise Conflict("Select a library first")
         g.root = Path(base)
@@ -158,7 +211,7 @@ def create_app(state=None):
     @app.route("/config", methods=["GET", "POST"])
     def configuration():
         if request.method in ("GET", "HEAD"):
-            return load(config, {"lora_path": ""})
+            return {**settings(), "desktop": bool(app.config.get("PICK_FOLDER"))}
         base = payload().get("lora_path")
         if (
             not isinstance(base, str)
@@ -171,8 +224,9 @@ def create_app(state=None):
             if not previous.is_dir() or previous.resolve() != previous:
                 raise Conflict("Restore previous library first")
             recover(previous, state)
-        save(config, {"lora_path": str(Path(base).resolve())})
-        return {"status": "success"}
+        library_id = uuid4().hex
+        save(config, {"lora_path": str(Path(base).resolve()), "library_id": library_id})
+        return {"status": "success", "library_id": library_id}
 
     @app.get("/select-folder")
     def select():
@@ -222,10 +276,18 @@ def create_app(state=None):
         if request.path == "/lora-files":
             folder = request.args.get("path", "")
             directory(g.root, folder)
+        directories = set()
         return {
+            "library_id": g.library_id,
             "lora_files": index.scan(
-                g.root, state, request.args, folder, ephemeral=request.method == "HEAD"
+                g.root,
+                state,
+                request.args,
+                folder,
+                ephemeral=request.method == "HEAD",
+                directories=directories,
             ),
+            "directories": sorted(directories),
             "current_path": folder or "/",
         }
 
@@ -276,11 +338,41 @@ def create_app(state=None):
         path = picture(
             directory(g.root, request.args.get("path", "")), request.args.get("file")
         )
-        return (
-            png_info.info(path)
-            if request.path == "/png-info"
-            else send_file(path, max_age=0)
-        )
+        expected = request.args.get("image_id")
+        if expected is not None and expected != image_id(path):
+            raise Conflict("Preview changed")
+        if request.path == "/png-info":
+            result = png_info.info(path)
+            if request.script_root and result["seed"] is not None:
+                result["seed"] = str(result["seed"])
+            return result
+        return send_file(path, max_age=0, etag=expected or True)
+
+    @app.delete("/preview")
+    def delete_preview():
+        data = payload()
+        rel = data.get("rel_path")
+        token = data.get("confirmation")
+        if (
+            not isinstance(rel, str)
+            or not rel.endswith(".safetensors")
+            or not isinstance(token, str)
+            or not token
+        ):
+            raise BadRequest("Expected rel_path and confirmation")
+        name = leaf(data.get("filename"))
+        folder, _, filename = rel.rpartition("/")
+        model = inside(g.root, rel)
+        directory(g.root, folder)
+        files = safe_names(model.parent)
+        pics = images(files).get(model.stem, [])
+        if filename not in files or name not in pics:
+            raise Conflict("Preview no longer belongs to this model")
+        snapshot = preview_snapshot(model, pics)
+        if snapshot["items"][pics.index(name)]["confirmation"] != token:
+            raise Conflict("Preview changed. Refresh and confirm again.")
+        picture(model.parent, name).unlink()
+        return {"status": "success"}
 
     @app.get("/previews")
     @app.post("/swap-preview")
@@ -304,10 +396,20 @@ def create_app(state=None):
             }
         pics = images(safe_names(folder)).get(model.stem, [])
         if request.method in ("GET", "HEAD"):
-            return {"previews": [preview_url(rel.strip("/"), n) for n in pics]}
+            return preview_snapshot(model, pics)
         i = data.get("preview_index")
-        if type(i) != int or not 0 <= i < len(pics):
+        if type(i) != int or i < 0:
             raise BadRequest()
+        if i >= len(pics):
+            if data.get("confirmation"):
+                raise Conflict("Preview changed")
+            raise BadRequest()
+        if (
+            "confirmation" in data
+            and data["confirmation"]
+            != preview_snapshot(model, pics)["items"][i]["confirmation"]
+        ):
+            raise Conflict("Preview changed")
         if i:
             a, b = picture(folder, pics[0]), picture(folder, pics[i])
             temp = inside(folder, uuid4().hex + ".tmp")

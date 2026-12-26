@@ -1,244 +1,206 @@
-<script setup>
-import { defineAsyncComponent, ref, onMounted } from 'vue';
-import NavigationMenu from '@/components/NavigationMenu.vue';
-const PathSelector = defineAsyncComponent(() => import('@/components/PathSelector.vue'));
-const SettingsView = defineAsyncComponent(() => import('@/views/SettingsView.vue'));
-const FolderList = defineAsyncComponent(() => import('@/components/FolderList.vue'));
-const LoraViewer = defineAsyncComponent(() => import('@/components/LoraViewer.vue'));
-const FilterSidebar = defineAsyncComponent(() => import('@/components/FilterSidebar.vue'));
-const LoraCombinationView = defineAsyncComponent(() => import('@/views/LoraCombinationView.vue'));
-import LoraDetail from './components/LoraDetail.vue';
-import ImageDetail from './components/ImageDetail.vue';
-import LoraSearchResult from './components/detailComp/LoraSearchResult.vue';
-import { globalState, initializeAllLoras } from './utils/globalVar';
-
-const showAllMode = ref(false);
-const showSelector = ref(false);
-const selectorVisible = ref(false);
-const currentPath = ref('/');
-const isListExpanded = ref(true);
-const isFilterExpanded = ref(true);
-const loraFiles = ref([]);
-const libraryRevision = ref(0);
-function handleMoved() {
-  libraryRevision.value++;
-  initializeAllLoras();
+<script setup lang="ts">
+import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
+import { FolderOpen, RefreshCw, Menu } from 'lucide-vue-next'
+import { leave } from './composables/motion'
+import Gallery from './views/Gallery.vue'
+import Detail from './views/Detail.vue'
+import Sidebar from './components/Sidebar.vue'
+import Toast from './components/Toast.vue'
+import {
+  assets,
+  settings,
+  library,
+  busy,
+  problem,
+  notices,
+  page,
+  filters,
+  scan,
+  reset,
+} from './stores/library'
+import { request, type Asset } from './api'
+const selection = shallowRef<{
+  asset: Asset
+  initial: number
+  origin: HTMLImageElement | null
+}>()
+const gallery = ref<InstanceType<typeof Gallery>>(),
+  path = ref(''),
+  picking = ref(false)
+const wide = matchMedia('(min-width:1200px)'),
+  expanded = ref(wide.matches)
+function resize() {
+  expanded.value = wide.matches
 }
-const activeFilters = ref({
-    versions: [],
-    dims: [],
-    alphas: []
-});
-const currentModule = ref('lora');  // 'lora' 或 'settings'
-
-async function checkConfig() {
-  const response = await fetch('/config');
-  const config = await response.json();
-  if (!config.lora_path) {
-    showSelector.value = true;
-    setTimeout(() => {
-      selectorVisible.value = true;
-    }, 100);
+wide.addEventListener('change', resize)
+watch(library, () => {
+  selection.value = undefined
+  path.value = ''
+})
+function navigate(name: string, folder = '') {
+  if (name === '全部 LoRA' || name === '常用热度') {
+    filters.folder = folder
+    if (name === '常用热度') {
+      filters.sort = 'global_clicks'
+      filters.asc = false
+    } else if (page.value === '常用热度') {
+      filters.sort = 'mtime_ns'
+      filters.asc = false
+    }
+  }
+  page.value = name
+  if (!wide.matches) expanded.value = false
+}
+async function pick() {
+  picking.value = true
+  try {
+    const result = await request<{ path: string }>('select-folder')
+    if (result.path) {
+      path.value = result.path
+      await scan(false, path.value)
+    }
+  } catch {
+    problem.value = '未能选择文件夹，请检查目录权限'
+  } finally {
+    picking.value = false
   }
 }
-
-async function handleConfirm(path) {
-  const response = await fetch('/config', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ lora_path: path })
-  });
-
-  if (!response.ok) return alert((await response.json()).error);
-  await initializeAllLoras();
-  selectorVisible.value = false;
-  setTimeout(() => {
-    showSelector.value = false;
-  }, 500);
+function open(a: Asset, i: number, origin: HTMLImageElement | null) {
+  if (busy.value || selection.value) return
+  selection.value = { asset: a, initial: i, origin }
+  const scope = library.value
+  request<{ global_clicks: number }>('lora-click', scope, {
+    lora_name: a.name,
+    search_term: filters.q,
+  })
+    .then(({ global_clicks }) => {
+      if (scope !== library.value) return
+      // Keep the current ordering until the next query. The catalog stores raw rows.
+      for (const item of assets.value)
+        if (item.name === a.name)
+          item.global_clicks = Math.max(item.global_clicks, global_clicks)
+    })
+    .catch(() => {})
 }
-
-function handleFolderChange(path) {
-  currentPath.value = path;
+async function close(index: number) {
+  const asset = selection.value!.asset
+  selection.value = undefined
+  await nextTick()
+  gallery.value?.restore(asset, index)
 }
-
-function handleExpandChange(expanded) {
-  isListExpanded.value = expanded;
+function keys(e: KeyboardEvent) {
+  if (e.isComposing || selection.value) return
+  if (e.key === 'Escape' && !wide.matches) expanded.value = false
+  if (!library.value) return
+  if (!e.ctrlKey && !e.metaKey) return
+  if (e.key.toLowerCase() === 'b') {
+    e.preventDefault()
+    expanded.value = !expanded.value
+  }
+  if (e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    document.querySelector<HTMLInputElement>('input[type=search]')?.focus()
+  }
 }
-
-function handleFilterExpandChange(expanded) {
-  isFilterExpanded.value = expanded;
-}
-function handleLoraFilesChange(files) {
-    loraFiles.value = files;
-}
-
-function handleFilterChange(filters) {
-    console.log('Received filters in App:', filters);
-    activeFilters.value = filters;
-}
-
-function handleModuleChange(moduleId) {
-    currentModule.value = moduleId;
-}
-
-function handleLoraDetailClose(index) {
-    const detail = globalState.loraDetailStack.value[index];
-    if (detail?.lora?.activeFilters) {
-        // 恢复关闭前的筛选状态
-        activeFilters.value = detail.lora.activeFilters;
-    }
-    globalState.closeLoraDetail(index);
-}
-
-function handleImageDetailClose(index) {
-    globalState.closeImageDetail(index);
-}
-
-function handleSearchResultsClose() {
-    globalState.closeSearchResults();
-}
-
-onMounted(checkConfig);
-
+window.addEventListener('keydown', keys)
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', keys)
+  wide.removeEventListener('change', resize)
+})
+scan()
 </script>
-
 <template>
-  <Transition name="slide">
-    <PathSelector v-if="showSelector" :class="{ visible: selectorVisible }" @confirm="handleConfirm" />
-  </Transition>
-  <div class="app-container">
-    <!-- Lora 预览模块 -->
-    <template v-if="currentModule === 'lora'">
-      <FolderList 
-        v-if="!showSelector" 
-        :current-path="currentPath"
-        :show-all-mode="showAllMode"
-        @moved="handleMoved"
-        @path-change="handleFolderChange" 
-        @expand-change="handleExpandChange" 
-        @view-mode-change="showAllMode = $event"
-      />
-      <div class="main-content" :class="{
-        'collapsed': showSelector,
-        'list-collapsed': !isListExpanded,
-        'filter-collapsed': !isFilterExpanded
-      }">
-        <LoraViewer
-          :key="libraryRevision"
-          v-if="!showSelector"
-          :current-path="currentPath"
-          :is-expanded="isListExpanded"
-          :is-filter-expanded="isFilterExpanded"
-          :active-filters="activeFilters"
-          :show-all-mode="showAllMode"
-          @filter-expand-change="handleFilterExpandChange"
-          @lora-files-change="handleLoraFilesChange"
-        />
-      </div>
-      <FilterSidebar 
-        v-if="!showSelector" 
-        :is-expanded="isFilterExpanded"
-        :lora-files="loraFiles"
-        @expand-change="handleFilterExpandChange"
-        @filter-change="handleFilterChange"
-      />
-    </template>
-
-    <!-- 设置模块 -->
-    <template v-else-if="currentModule === 'settings'">
-      <SettingsView />
-    </template>
-
-    <!-- 添加 Lora 组合模块 -->
-    <template v-else-if="currentModule === 'combination'">
-      <div class="module-content combination-module-content">
-        <LoraCombinationView />
-      </div>
-    </template>
-
-    <!-- 导航菜单 -->
-    <NavigationMenu 
-      :current-module="currentModule"
-      @module-change="handleModuleChange"
+  <div class="shell" @dragover.prevent @drop.prevent>
+    <div v-if="library && expanded" class="shade" @click="expanded = false" />
+    <Sidebar
+      v-if="library"
+      :open="expanded"
+      @toggle="expanded = !expanded"
+      @navigate="navigate"
     />
-
-    <!-- 修改 LoraDetail 部分，使用 v-for 渲染多个面板 -->
-    <template v-for="(detail, index) in globalState.loraDetailStack?.value || []" :key="`lora-${index}`">
-        <LoraDetail 
-            :lora="detail.lora"
-            :show="true"
-            :current-path="detail.lora.relative_path ?? currentPath"
-            :style="{ zIndex: detail.zIndex }"
-            @close="() => handleLoraDetailClose(index)"
-            @refresh="() => {}"
-        />
-    </template>
-    
-    <template v-for="(detail, index) in globalState.imageDetailStack?.value || []" :key="`image-${index}`">
-        <ImageDetail 
-            :image-url="detail.imageUrl"
-            :show="true"
-            :style="{ zIndex: detail.zIndex }"
-            @close-image-detail="() => handleImageDetailClose(index)"
-        />
-    </template>
-
-    <!-- 添加搜索结果组件 -->
-    <LoraSearchResult
-        :search-results="globalState.searchResults.value"
-        :show="globalState.showSearchResults.value"
-        :search-term="globalState.searchTerm.value"
-        @close="handleSearchResultsClose"
-    />
+    <main>
+      <button
+        v-if="library"
+        class="mobile"
+        title="展开侧栏"
+        @click="expanded = true"
+      >
+        <Menu />
+        菜单
+      </button>
+      <div v-if="busy" class="banner" role="status">
+        {{ busy }}
+        <span v-if="assets.length">· 更新中</span>
+      </div>
+      <div v-if="problem" class="banner danger" role="alert">
+        {{ problem }}
+        <button @click="scan()">重试</button>
+        <button @click="page = '设置'">重新选择</button>
+      </div>
+      <div v-if="!library || page === '设置'" class="center">
+        <section class="setup">
+          <FolderOpen />
+          <h1>{{ library ? '设置' : '选择 LoRA 文件夹' }}</h1>
+          <p v-if="library">
+            当前目录 ·
+            <code>{{ settings.lora_path }}</code>
+          </p>
+          <p>扫描此文件夹及子目录中的 .safetensors 文件</p>
+          <form v-if="!settings.desktop" @submit.prevent="scan(false, path)">
+            <label>
+              本机路径
+              <input
+                v-model="path"
+                required
+                placeholder="输入文件夹的绝对路径"
+              />
+            </label>
+            <button class="primary" :disabled="!!busy || !path">
+              {{ library ? '切换目录' : '开始扫描' }}
+            </button>
+          </form>
+          <button
+            v-else
+            class="primary"
+            :disabled="!!busy || picking"
+            @click="pick"
+          >
+            {{ library ? '切换目录' : '选择 LoRA 文件夹' }}
+          </button>
+          <button v-if="library" :disabled="!!busy" @click="scan(true)">
+            <RefreshCw />
+            强制重扫
+          </button>
+        </section>
+      </div>
+      <div v-else-if="page === '组合配方' || page === '库体检'" class="center">
+        <section>
+          <h1>{{ page }}</h1>
+          <p>此版本暂未开放</p>
+          <button @click="reset">返回画廊</button>
+        </section>
+      </div>
+      <Gallery
+        v-if="library"
+        v-show="page === '全部 LoRA' || page === '常用热度'"
+        ref="gallery"
+        :key="library"
+        @open="open"
+      />
+    </main>
+    <Transition :css="false" @leave="leave">
+      <Detail v-if="selection" v-bind="selection" @close="close" />
+    </Transition>
+    <div class="notices" role="status">
+      <TransitionGroup :css="false" @leave="leave">
+        <Toast
+          v-for="n in notices"
+          :key="n.id"
+          @dismiss="notices = notices.filter((x) => x !== n)"
+        >
+          {{ n.text }}
+        </Toast>
+      </TransitionGroup>
+    </div>
   </div>
 </template>
-
-<style scoped>
-.slide-enter-active,
-.slide-leave-active {
-  transition: transform 0.5s ease, opacity 0.5s ease;
-}
-
-.slide-enter-from,
-.slide-leave-to {
-  transform: translateY(-100%);
-  opacity: 0;
-}
-
-.visible {
-  transform: translateY(0);
-  opacity: 1;
-}
-
-.app-container {
-  display: flex;
-  padding-bottom: 6rem; /* 为底部导航留出空间 */
-}
-
-.main-content {
-  margin-left: 300px;
-  margin-right: 300px;
-  transition: all 0.3s ease;
-}
-
-.main-content.collapsed {
-  margin-left: 40px;
-}
-
-.main-content.list-collapsed {
-  margin-left: 40px;
-}
-
-.main-content.filter-collapsed {
-  margin-right: 40px;
-}
-
-.combination-module-content {
-  padding: 2rem;
-  padding-bottom: 6rem;
-  margin: 0 auto;
-  max-width: 1200px;
-}
-</style>

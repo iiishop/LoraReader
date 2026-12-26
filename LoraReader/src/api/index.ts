@@ -1,0 +1,106 @@
+export type Config = {
+  activation_text?: string | string[]
+  preferred_weight?: number | string
+  notes?: string
+  civitai_link?: string
+  base_model?: string
+  error?: string
+  works_in_illustrious?: boolean
+}
+type Detection = {
+  base_model: string
+  model_info: string[]
+  confidence: number
+}
+export type Asset = {
+  name: string
+  base_name: string
+  rel_path: string
+  relative_path: string
+  file_size: number
+  mtime_ns: number
+  global_clicks: number
+  config: Config
+  has_config: boolean
+  metadata: Detection & Record<string, unknown>
+  automatic: Detection
+  covers: string[]
+}
+export type Picture = {
+  filename: string
+  url: string
+  image_id: string
+  confirmation: string
+}
+export type Snapshot = {
+  library_id: string
+  rel_path: string
+  items: Picture[]
+}
+export type Scan = {
+  library_id: string
+  lora_files: Asset[]
+  directories: string[]
+}
+export type Settings = {
+  library_id?: string
+  lora_path: string
+  desktop?: boolean
+}
+export type Info = {
+  positive: string
+  negative: string
+  seed: string
+  steps: number
+  sampler: string
+  model: string
+  cfg: number
+  raw: string
+  blocks: Record<string, string>
+}
+export class Failure extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+export async function request<T>(
+  path: string,
+  library = '',
+  body?: object,
+  method = body ? 'POST' : 'GET',
+): Promise<T> {
+  const headers = new Headers()
+  if (library) headers.set('X-Library-Id', library)
+  if (body && !(body instanceof FormData))
+    headers.set('Content-Type', 'application/json')
+  const res = await fetch('/api/' + path, {
+    method,
+    cache: 'no-store',
+    headers,
+    body: body instanceof FormData ? body : JSON.stringify(body),
+  })
+  if (!res.ok)
+    throw new Failure(
+      res.status,
+      (await res.json().catch(() => ({}))).error || '',
+    )
+  return res.json()
+}
+export function photo(url: string, id: string, version = 0) {
+  return (
+    '/api' + url + '&library_id=' + encodeURIComponent(id) + '&v=' + version
+  )
+}
+export function message(e: unknown) {
+  if (!(e instanceof Failure) || e.status >= 500)
+    return '尚未确认，请刷新核对。检查连接和目录权限'
+  if (e.message === 'Library changed') return '其他窗口已切换目录，请刷新核对'
+  if (e.message === 'Destination exists') return '目标已有同名文件，请换个目录'
+  if (e.status === 409) return '内容已变化或库正忙，请刷新核对'
+  if (e.status === 404) return '文件或目录已不存在，请重新扫描'
+  if (e.status === 413) return '文件过大，请选择小于 64 MiB 的图片'
+  return '操作失败，请检查文件格式和目录权限'
+}

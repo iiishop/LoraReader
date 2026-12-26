@@ -599,3 +599,190 @@ def test_move_rejects_preview_reassignment(library, moving):
     assert response.status_code == 409
     assert snapshot() == before
     assert not (state / "pending.json").exists()
+
+
+def preview_snapshot(c, path=""):
+    result = c.get("/previews", query_string={"path": path, "name": "fox"})
+    assert result.status_code == 200
+    return result.json
+
+
+def deletion(snapshot, i=0):
+    item = snapshot["items"][i]
+    return {
+        "rel_path": snapshot["rel_path"],
+        "filename": item["filename"],
+        "confirmation": item["confirmation"],
+    }
+
+
+def test_delete_preview_to_empty(library):
+    root, state, c = library
+    model(root / "fox_1.safetensors")
+    for name in ("fox.png", "fox_1.png", "fox_2.webp"):
+        (root / name).write_bytes(
+            image(
+                "WEBP" if name.endswith("webp") else "PNG", parameters=name
+            ).getvalue()
+        )
+    assert scan(c, has_preview=1)
+    snapshot = preview_snapshot(c)
+    assert snapshot["rel_path"] == "fox.safetensors"
+    assert [p["filename"] for p in snapshot["items"]] == ["fox.png", "fox_2.webp"]
+    first = deletion(snapshot)
+    assert (
+        c.delete("/preview", json={**first, "filename": "fox_1.png"}).status_code == 409
+    )
+    assert (
+        c.delete("/preview", json={**first, "filename": "../fox.png"}).status_code
+        == 403
+    )
+    assert c.delete("/preview", json={"filename": "fox.png"}).status_code == 400
+    assert c.delete("/preview", json=first).status_code == 200
+    assert c.delete("/preview", json=first).status_code == 409
+    assert not (root / "fox.png").exists()
+    last = deletion(preview_snapshot(c))
+    assert last["filename"] == "fox_2.webp"
+    assert c.delete("/preview", json=last).status_code == 200
+    assert preview_snapshot(c)["previews"] == []
+    assert (root / "fox_1.png").exists() and (root / "fox.json").exists()
+    missing = scan(create_app(state).test_client(), has_preview=0)
+    assert [row["rel_path"] for row in missing] == ["fox.safetensors"]
+    assert missing[0]["preview_path"] is None
+
+
+def test_delete_preview_stale_swap(library):
+    root, _, c = library
+    for i, name in enumerate(("fox.png", "fox_1.png", "fox_2.png")):
+        (root / name).write_bytes(image(parameters=str(i)).getvalue())
+    before = preview_snapshot(c)
+    assert (
+        c.post(
+            "/swap-preview", json={"lora_name": "fox", "preview_index": 1}
+        ).status_code
+        == 200
+    )
+    for i in range(3):
+        assert c.delete("/preview", json=deletion(before, i)).status_code == 409
+    after = preview_snapshot(c)
+    assert after["items"][0]["image_id"] == before["items"][1]["image_id"]
+    assert c.get(before["items"][0]["url"]).status_code == 409
+    assert c.get(after["items"][0]["url"]).data == image(parameters="1").getvalue()
+    assert len(after["items"]) == 3
+
+
+def test_delete_preview_library_and_model(library):
+    root, state, c = library
+    other = create_app(state).test_client()
+    model(root / "dst/fox.safetensors")
+    for folder in (root, root / "dst"):
+        (folder / "fox.png").write_bytes(image().getvalue())
+    old = deletion(preview_snapshot(c))
+    child = deletion(preview_snapshot(c, "dst"))
+    assert (
+        c.delete("/preview", json={**old, "rel_path": child["rel_path"]}).status_code
+        == 409
+    )
+    for folder in (root / "dst", root):
+        assert other.post("/config", json={"lora_path": str(folder)}).status_code == 200
+        assert c.delete("/preview", json=old).status_code == 409
+    assert (root / "fox.png").exists() and (root / "dst/fox.png").exists()
+    assert (
+        c.delete("/preview", json=deletion(preview_snapshot(c, "dst"))).status_code
+        == 200
+    )
+
+
+def test_delete_preview_same_name_rewrite(library):
+    import os
+
+    root, _, c = library
+    target = root / "fox.png"
+    target.write_bytes(image(parameters="a").getvalue())
+    old = deletion(preview_snapshot(c))
+    stat = target.stat()
+    target.write_bytes(image(parameters="b").getvalue())
+    os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert c.delete("/preview", json=old).status_code == 409
+    assert target.read_bytes() == image(parameters="b").getvalue()
+
+
+def test_preview_legacy_library_scan(library):
+    root, state, c = library
+    config = state / "config.json"
+    legacy = json.dumps({"lora_path": str(root)})
+    config.write_text(legacy)
+    library_id = c.get("/config").json["library_id"]
+    assert library_id and library_id != str(root)
+    for endpoint in ("/scan-all-loras?force=1", "/lora-files"):
+        result = c.get(endpoint).json
+        assert result["library_id"] == library_id == preview_snapshot(c)["library_id"]
+        assert len(result["lora_files"]) == 1
+    assert config.read_text() == legacy
+
+
+def test_delete_preview_concurrent(library):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, state, c = library
+    (root / "fox.png").write_bytes(image().getvalue())
+    (root / "fox_1.png").write_bytes(image().getvalue())
+    body = deletion(preview_snapshot(c))
+
+    def submit(_):
+        client = create_app(state).test_client()
+        return client.delete("/preview", json=body).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, range(2))) == [200, 409]
+    assert deletion(preview_snapshot(c))["filename"] == "fox_1.png"
+
+
+def test_gallery_scope(library):
+    root, _, client = library
+    old = client.get("/config").json["library_id"]
+    other = root / "dst"
+    model(other / "fox.safetensors")
+    client.post("/config", json={"lora_path": str(other)})
+    data = {"lora_name": "fox", "config": {"notes": "wrong library"}}
+    response = client.post("/update-config", headers={"X-Library-Id": old}, json=data)
+    assert response.status_code == 409
+    assert not (other / "fox.json").exists()
+    assert (
+        client.get("/api/scan-all-loras").json["lora_files"][0]["name"]
+        == "fox.safetensors"
+    )
+
+
+def test_stale_primary_selection(library):
+    root, _, c = library
+    (root / "fox.png").write_bytes(image().getvalue())
+    (root / "fox_1.png").write_bytes(image(parameters="second").getvalue())
+    item = c.get("/api/previews?name=fox").json["items"][1]
+    original = (root / "fox.png").read_bytes()
+    (root / "fox_1.png").write_bytes(image(parameters="replacement").getvalue())
+    response = c.post(
+        "/api/swap-preview",
+        json={
+            "lora_name": "fox",
+            "preview_index": 1,
+            "confirmation": item["confirmation"],
+        },
+    )
+    assert response.status_code == 409
+    assert (root / "fox.png").read_bytes() == original
+
+
+def test_swap_missing_index_with_and_without_snapshot(library):
+    root, _, client = library
+    for name in ["fox.png", "fox_1.png"]:
+        (root / name).write_bytes(image().getvalue())
+    token = client.get("/api/previews?name=fox").json["items"][1]["confirmation"]
+    (root / "fox_1.png").unlink()
+    data = {"lora_name": "fox", "preview_index": 1}
+    assert client.post("/api/swap-preview", json=data).status_code == 400
+    data["confirmation"] = token
+    assert client.post("/api/swap-preview", json=data).status_code == 409
+    for invalid in (-1, None, "1", True):
+        data["preview_index"] = invalid
+        assert client.post("/api/swap-preview", json=data).status_code == 400
