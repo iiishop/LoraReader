@@ -82,7 +82,7 @@ def test_legacy_rebuild(library, monkeypatch):
     assert (
         c.post(
             "/update-config",
-            json=dict(path="/", lora_name="fox.", config={"notes": "ok"}),
+            json={"path": "/", "lora_name": "fox.", "config": {"notes": "ok"}},
         ).status_code
         == 200
     )
@@ -93,7 +93,8 @@ def test_legacy_rebuild(library, monkeypatch):
     )
     assert (
         c.post(
-            "/move-lora", json=dict(sourcePath="/", targetPath="dst", loraName="fox.")
+            "/move-lora",
+            json={"sourcePath": "/", "targetPath": "dst", "loraName": "fox."},
         ).status_code
         == 200
     )
@@ -167,14 +168,14 @@ def test_bad(tmp_path, body):
 def test_filters(library, monkeypatch):
     from lora_reader import index
 
-    root, state, c = library
+    root, _state, c = library
     model(root / "dst/fox.safetensors")
-    assert c.get("/health").json == dict(
-        base_models={"Flux": 2},
-        duplicates=[["dst/fox.safetensors", "fox.safetensors"]],
-        missing_preview=["dst/fox.safetensors", "fox.safetensors"],
-        missing_trigger=["dst/fox.safetensors"],
-    )
+    assert c.get("/health").json == {
+        "base_models": {"Flux": 2},
+        "duplicates": [["dst/fox.safetensors", "fox.safetensors"]],
+        "missing_preview": ["dst/fox.safetensors", "fox.safetensors"],
+        "missing_trigger": ["dst/fox.safetensors"],
+    }
     assert (
         len(scan(c, folder="dst", q="dst fox", base_model="Flux", has_trigger="0")) == 1
     )
@@ -212,25 +213,25 @@ def image(fmt="PNG", **fields):
 
 @pytest.mark.parametrize("ext", ["png", "webp"])
 def test_info(library, ext):
-    root, _, c = library
+    _root, _, c = library
     raw = "fox\nNegative prompt: fog\nSteps: 20, Sampler: Euler, CFG scale: 5.5, Seed: 42, Model: sample"
     data = image(ext.upper(), parameters=raw)
     r = c.post(
-        "/upload-preview", data=dict(file=(data, "test." + ext), lora_name="fox")
+        "/upload-preview", data={"file": (data, "test." + ext), "lora_name": "fox"}
     )
     assert r.status_code == 200
     info = c.get("/png-info?file=fox." + ext).json
-    assert info == dict(
-        positive="fox",
-        negative="fog",
-        steps=20,
-        sampler="Euler",
-        cfg=5.5,
-        seed=42,
-        model="sample",
-        raw=raw,
-        blocks={"parameters": raw},
-    )
+    assert info == {
+        "positive": "fox",
+        "negative": "fog",
+        "steps": 20,
+        "sampler": "Euler",
+        "cfg": 5.5,
+        "seed": 42,
+        "model": "sample",
+        "raw": raw,
+        "blocks": {"parameters": raw},
+    }
 
 
 def test_comfy_swap(library):
@@ -272,7 +273,9 @@ def test_comfy_swap(library):
     assert c.get("/png-info?file=fox_10.png").json["seed"] == 123
     assert len(c.get("/previews?name=fox.").json["previews"]) == 3
     assert (
-        c.post("/swap-preview", json=dict(lora_name="fox", preview_index=1)).status_code
+        c.post(
+            "/swap-preview", json={"lora_name": "fox", "preview_index": 1}
+        ).status_code
         == 200
     )
     info = c.get("/png-info?file=fox.png").json
@@ -321,7 +324,7 @@ def test_boundary(library, bad):
     for url in ["/folders", "/lora-files", "/preview", "/png-info", "/previews"]:
         assert (
             c.get(
-                url, query_string=dict(path=bad, file="fox.png", name="fox")
+                url, query_string={"path": bad, "file": "fox.png", "name": "fox"}
             ).status_code
             == 403
         )
@@ -329,20 +332,20 @@ def test_boundary(library, bad):
         assert (
             c.post(
                 url,
-                json=dict(
-                    path=bad,
-                    lora_name="fox",
-                    sourcePath="/",
-                    targetPath=bad,
-                    loraName="fox",
-                ),
+                json={
+                    "path": bad,
+                    "lora_name": "fox",
+                    "sourcePath": "/",
+                    "targetPath": bad,
+                    "loraName": "fox",
+                },
             ).status_code
             == 403
         )
     assert (
         c.post(
             "/upload-preview",
-            data=dict(path=bad, lora_name="fox", file=(image(), "x.png")),
+            data={"path": bad, "lora_name": "fox", "file": (image(), "x.png")},
         ).status_code
         == 403
     )
@@ -368,7 +371,7 @@ def test_links(library):
     (root / "fox.json").unlink()
     (root / "fox.json").symlink_to(state / "config.json")
     assert (
-        c.post("/update-config", json=dict(lora_name="fox", config={})).status_code
+        c.post("/update-config", json={"lora_name": "fox", "config": {}}).status_code
         == 403
     )
     assert scan(c)[0]["has_config"] is False
@@ -378,7 +381,7 @@ def test_recovery(library, monkeypatch):
     from pathlib import Path
 
     root, state, c = library
-    data = dict(sourcePath="/", targetPath="dst", loraName="fox")
+    data = {"sourcePath": "/", "targetPath": "dst", "loraName": "fox"}
     conflict = root / "dst/fox.json"
     conflict.write_text("{}")
     assert c.post("/move-lora", json=data).status_code == 409
@@ -403,7 +406,7 @@ def test_recovery(library, monkeypatch):
 def test_parallel_clicks(library):
     from concurrent.futures import ThreadPoolExecutor
 
-    _, state, c = library
+    _, _state, c = library
 
     def increment(i):
         return (
@@ -435,7 +438,8 @@ def test_mixed_preview_ownership(library):
     assert (root / "fox.webp").exists() and (root / "fox_2.png").exists()
     assert (
         c.post(
-            "/move-lora", json=dict(sourcePath="/", targetPath="dst", loraName="fox")
+            "/move-lora",
+            json={"sourcePath": "/", "targetPath": "dst", "loraName": "fox"},
         ).status_code
         == 200
     )
@@ -448,10 +452,13 @@ def test_duplicate_names(library):
     other = root / "second"
     other.mkdir()
     model(other / "fox.safetensors")
-    key = c.post("/lora-combinations", json=dict(name="pair", loras=scan(c))).json["id"]
+    key = c.post("/lora-combinations", json={"name": "pair", "loras": scan(c)}).json[
+        "id"
+    ]
     assert (
         c.post(
-            "/move-lora", json=dict(sourcePath="/", targetPath="dst", loraName="fox")
+            "/move-lora",
+            json={"sourcePath": "/", "targetPath": "dst", "loraName": "fox"},
         ).status_code
         == 200
     )

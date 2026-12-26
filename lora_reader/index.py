@@ -150,22 +150,22 @@ def synchronize(db, root, state, args, folder):
                 ).lastrowid
                 db.execute("INSERT INTO search(rowid,body) VALUES (?,?)", (row, body))
             pics = previews.get(path.stem, [])
-            results[rel] = dict(
-                name=name,
-                base_name=path.stem,
-                rel_path=rel,
-                relative_path=relative,
-                file_size=stat.st_size,
-                mtime_ns=stat.st_mtime_ns,
-                metadata=meta,
-                config=config,
-                has_config=has_config,
-                has_preview=bool(pics),
-                preview_path=preview_url(relative, pics[0]) if pics else None,
-                global_clicks=counts["global"].get(name, 0),
-                search_clicks=hits.get(name, 0),
-                header_hash=digest,
-            )
+            results[rel] = {
+                "name": name,
+                "base_name": path.stem,
+                "rel_path": rel,
+                "relative_path": relative,
+                "file_size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "metadata": meta,
+                "config": config,
+                "has_config": has_config,
+                "has_preview": bool(pics),
+                "preview_path": preview_url(relative, pics[0]) if pics else None,
+                "global_clicks": counts["global"].get(name, 0),
+                "search_clicks": hits.get(name, 0),
+                "header_hash": digest,
+            }
     for row in cache.values():
         db.execute("DELETE FROM search WHERE rowid=?", (row[0],))
         db.execute("DELETE FROM assets WHERE rowid=?", (row[0],))
@@ -223,11 +223,11 @@ def health(items):
     for item in items:
         if item["header_hash"]:
             groups[item["file_size"], item["header_hash"]].append(item["rel_path"])
-    return dict(
-        base_models=Counter(x["metadata"]["base_model"] for x in items),
-        missing_preview=[x["rel_path"] for x in items if not x["has_preview"]],
-        missing_trigger=[
+    return {
+        "base_models": Counter(x["metadata"]["base_model"] for x in items),
+        "missing_preview": [x["rel_path"] for x in items if not x["has_preview"]],
+        "missing_trigger": [
             x["rel_path"] for x in items if not x["config"].get("activation_text")
         ],
-        duplicates=[group for group in groups.values() if len(group) > 1],
-    )
+        "duplicates": [group for group in groups.values() if len(group) > 1],
+    }

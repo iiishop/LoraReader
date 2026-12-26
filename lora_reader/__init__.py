@@ -203,9 +203,11 @@ def create_app(state=None):
             and p.is_dir()
             and p.resolve() == p
         )
-        return dict(
-            folders=names, current_path=rel or "/", can_go_back=folder != g.root
-        )
+        return {
+            "folders": names,
+            "current_path": rel or "/",
+            "can_go_back": folder != g.root,
+        }
 
     @app.get("/lora-files")
     @app.get("/scan-all-loras")
@@ -214,10 +216,10 @@ def create_app(state=None):
         if request.path == "/lora-files":
             folder = request.args.get("path", "")
             directory(g.root, folder)
-        return dict(
-            lora_files=index.scan(g.root, state, request.args, folder),
-            current_path=folder or "/",
-        )
+        return {
+            "lora_files": index.scan(g.root, state, request.args, folder),
+            "current_path": folder or "/",
+        }
 
     @app.get("/health")
     def health():
@@ -234,12 +236,12 @@ def create_app(state=None):
             group[name] = group.get(name, 0) + 1
             return group[name]
 
-        result = dict(
-            global_clicks=increment(counts["global"]),
-            search_clicks=increment(counts["search"].setdefault(term, {}))
+        result = {
+            "global_clicks": increment(counts["global"]),
+            "search_clicks": increment(counts["search"].setdefault(term, {}))
             if term
             else 0,
-        )
+        }
         save(state / "clicks.json", counts)
         return result
 
@@ -256,7 +258,7 @@ def create_app(state=None):
         for k, v in data["config"].items():
             record[ALIASES.get(k, k)] = v
         save(side, record)
-        return dict(status="success", has_config=True)
+        return {"status": "success", "has_config": True}
 
     @app.get("/preview")
     @app.get("/png-info")
@@ -285,10 +287,14 @@ def create_app(state=None):
         folder = directory(g.root, rel)
         model = model_path(folder, data.get("name") or data.get("lora_name"))
         if request.path == "/upload-preview":
-            return dict(status="success", filename=upload(folder, model.stem), path=rel)
+            return {
+                "status": "success",
+                "filename": upload(folder, model.stem),
+                "path": rel,
+            }
         pics = images(safe_names(folder)).get(model.stem, [])
         if request.method == "GET":
-            return dict(previews=[preview_url(rel.strip("/"), n) for n in pics])
+            return {"previews": [preview_url(rel.strip("/"), n) for n in pics]}
         i = data.get("preview_index")
         if type(i) != int or not 0 <= i < len(pics):
             raise BadRequest()
@@ -300,7 +306,7 @@ def create_app(state=None):
             if main == b:
                 raise Conflict("Ambiguous preview names")
             move_batch(g.root, state, [(a, temp), (b, main), (temp, other)], {})
-        return dict(status="success")
+        return {"status": "success"}
 
     @app.post("/move-lora")
     def move():
@@ -314,7 +320,7 @@ def create_app(state=None):
         pairs = [(inside(src, n), inside(dst, n)) for n in names]
         updates = recipes.relocated(g.root, model, dst / model.name, pics)
         move_batch(g.root, state, pairs, updates)
-        return dict(status="success", moved_files=names)
+        return {"status": "success", "moved_files": names}
 
     @app.route("/lora-combinations", methods=["GET", "POST"])
     @app.route("/lora-combinations/<key>", methods=["GET", "PUT", "DELETE"])
@@ -323,7 +329,7 @@ def create_app(state=None):
             folder = recipes.folder(g.root, key)
             if request.method == "DELETE":
                 recipes.delete(folder)
-                return dict(status="success")
+                return {"status": "success"}
         assets = {a["rel_path"]: a for a in index.scan(g.root, state, {})}
         if request.method != "GET":
             return recipes.write(g.root, payload(), assets, key)
@@ -343,10 +349,13 @@ def create_app(state=None):
             if request.method == "GET":
                 return send_file(path)
             path.unlink()
-            return dict(status="success")
+            return {"status": "success"}
         if request.method == "GET":
-            return dict(previews=recipes.previews(folder))
+            return {"previews": recipes.previews(folder)}
         name = upload(folder, "preview")
-        return dict(status="success", preview_path=f"/combination-preview/{key}/{name}")
+        return {
+            "status": "success",
+            "preview_path": f"/combination-preview/{key}/{name}",
+        }
 
     return app

@@ -44,13 +44,13 @@ def identify(meta, keys):
         value = str(meta.get(field, "")).lower()
         for label, pattern in MODELS.items():
             if re.search(pattern, value):
-                candidate = dict(
-                    base_model=label,
-                    confidence=0.65
+                candidate = {
+                    "base_model": label,
+                    "confidence": 0.65
                     if field in ("notes", "ss_training_comment")
                     else 0.95,
-                    model_info=[field + ": " + value[:128]],
-                )
+                    "model_info": [field + ": " + value[:128]],
+                }
                 if label not in ("SDXL", "Flux"):
                     return candidate
                 generic = generic or candidate
@@ -61,10 +61,12 @@ def identify(meta, keys):
     for label, parts in STRUCTURE.items():
         for part in parts:
             if part in names:
-                return dict(
-                    base_model=label, confidence=0.75, model_info=["tensor: " + part]
-                )
-    return dict(base_model="Unknown", confidence=0, model_info=[])
+                return {
+                    "base_model": label,
+                    "confidence": 0.75,
+                    "model_info": ["tensor: " + part],
+                }
+    return {"base_model": "Unknown", "confidence": 0, "model_info": []}
 
 
 def read_header(path):
@@ -82,7 +84,7 @@ def read_header(path):
         raise ValueError("truncated header")
     data = json.loads(raw.decode("utf8"))
     if not isinstance(data, dict):
-        raise ValueError("invalid header")
+        raise json.JSONDecodeError("Expected an object", "", 0)
     meta = data.pop("__metadata__", {})
     if not isinstance(meta, dict) or not all(isinstance(v, str) for v in meta.values()):
         raise ValueError("invalid metadata")

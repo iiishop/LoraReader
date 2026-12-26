@@ -73,15 +73,15 @@ def comfy(graph):
     for node in graph.values():
         if node.get("class_type") in ("KSampler", "KSamplerAdvanced"):
             values = node["inputs"]
-            return dict(
-                positive=upstream(values.get("positive"), "text", set()),
-                negative=upstream(values.get("negative"), "text", set()),
-                sampler=values.get("sampler_name"),
-                steps=values.get("steps"),
-                cfg=values.get("cfg"),
-                seed=values.get("seed", values.get("noise_seed")),
-                model=upstream(values.get("model"), "ckpt_name", set()),
-            )
+            return {
+                "positive": upstream(values.get("positive"), "text", set()),
+                "negative": upstream(values.get("negative"), "text", set()),
+                "sampler": values.get("sampler_name"),
+                "steps": values.get("steps"),
+                "cfg": values.get("cfg"),
+                "seed": values.get("seed", values.get("noise_seed")),
+                "model": upstream(values.get("model"), "ckpt_name", set()),
+            }
     return {}
 
 
@@ -96,17 +96,17 @@ def info(path):
         if comment:
             fields.setdefault("parameters", decode(comment))
     raw = fields.get("parameters", "")
-    result = dict(
-        positive="",
-        negative="",
-        sampler=None,
-        steps=None,
-        cfg=None,
-        seed=None,
-        model=None,
-        raw=raw,
-        blocks=fields,
-    )
+    result = {
+        "positive": "",
+        "negative": "",
+        "sampler": None,
+        "steps": None,
+        "cfg": None,
+        "seed": None,
+        "model": None,
+        "raw": raw,
+        "blocks": fields,
+    }
     if raw.startswith(("Prompt:", "Workflow:")):
         key, _, value = raw.partition(":")
         fields[key.lower()] = value.strip()

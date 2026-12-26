@@ -57,23 +57,24 @@ def load(path, default=None):
         return default
     record = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(record, dict):
-        raise ValueError("Invalid JSON object")
+        raise json.JSONDecodeError("Expected an object", "", 0)
     return record
 
 
 def save(path, record):
-    stream = NamedTemporaryFile(
-        dir=path.parent, delete=False, mode="w", encoding="utf8"
-    )
-    temp = Path(stream.name)
+    temp = None
     try:
-        with stream as out:
+        with NamedTemporaryFile(
+            dir=path.parent, delete=False, mode="w", encoding="utf8"
+        ) as out:
+            temp = Path(out.name)
             json.dump(record, out, ensure_ascii=False, indent=2, allow_nan=False)
             out.flush()
             os.fsync(out.fileno())
         temp.replace(path)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def stem(name):
@@ -90,7 +91,7 @@ def model_path(folder, name):
 
 
 def preview_url(folder, name):
-    return "/preview?" + urlencode(dict(path=folder, file=name))
+    return "/preview?" + urlencode({"path": folder, "file": name})
 
 
 def images(files):
@@ -128,7 +129,7 @@ def move_batch(root, state, pairs, updates):
         if b.exists() and b not in vacated:
             raise Conflict("Destination exists")
         vacated.add(a)
-    save(journal, dict(root=str(root), moves=moves, updates=updates))
+    save(journal, {"root": str(root), "moves": moves, "updates": updates})
     recover(root, state)
 
 
