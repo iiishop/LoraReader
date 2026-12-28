@@ -26,6 +26,12 @@ const emit = defineEmits<{
 const costumes = computed(() =>
   readCostumes(props.asset.config.costumes, props.pictures),
 )
+const description = computed(() => {
+  const c = props.asset.config
+  return 'description' in c && typeof c.description === 'string'
+    ? c.description.trim()
+    : ''
+})
 const expanded = ref(false)
 const selected = ref(0)
 const managing = ref<number>()
@@ -38,7 +44,8 @@ function fields() {
       ? c.activation_text.join('\n')
       : String(c.activation_text ?? ''),
     notes: String(c.notes ?? ''),
-    base_model: c.base_model || '',
+    base_model: typeof c.base_model === 'string' ? c.base_model : '',
+    works_in_illustrious: c.works_in_illustrious === true,
     preferred_weight: String(c.preferred_weight ?? ''),
     civitai_link: String(c.civitai_link ?? ''),
   }
@@ -89,7 +96,7 @@ function save() {
   if (!props.ready || props.locked) return
   if (outfits.value) return outfits.value.save()
   if (!form.value?.reportValidity()) return
-  const patch: Record<string, string | number> = {}
+  const patch: Record<string, string | number | boolean> = {}
   const old = baseline.value
   for (const k of Object.keys(old) as (keyof typeof old)[]) {
     const v = draft.value[k]
@@ -174,8 +181,20 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
         基模型修正
         <select v-model="draft.base_model">
           <option value="">恢复自动识别</option>
+          <option
+            v-if="
+              baseline.base_model && !families.includes(baseline.base_model)
+            "
+            :value="baseline.base_model"
+          >
+            {{ baseline.base_model }}
+          </option>
           <option v-for="v in families" :key="v">{{ v }}</option>
         </select>
+      </label>
+      <label class="compatibility">
+        <input type="checkbox" v-model="draft.works_in_illustrious" />
+        可用于 Illustrious
       </label>
       <p v-if="conflict" role="alert" class="danger" ref="warning">
         其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
@@ -228,6 +247,10 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     <pre v-if="!costumes?.length || expanded">{{
       asset.config.notes || '未提供'
     }}</pre>
+    <template v-if="description">
+      <h3>描述</h3>
+      <pre>{{ description }}</pre>
+    </template>
     <a
       v-if="source(asset.config.civitai_link)"
       :href="source(asset.config.civitai_link)"
@@ -256,5 +279,7 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     <br />
     {{ asset.automatic.model_info.join(' · ') || '未提供依据' }}
   </p>
-  <p v-if="asset.config.works_in_illustrious">兼容备注 · 可用于 Illustrious</p>
+  <p v-if="!editing && asset.config.works_in_illustrious === true">
+    兼容备注 · 可用于 Illustrious
+  </p>
 </template>

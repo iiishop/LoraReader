@@ -15,6 +15,23 @@ export const families = [
   'Chroma',
   'Unknown',
 ]
+// Resolve legacy display names without changing the sidecar or its exact facet.
+export function familyOf(name: string) {
+  if (families.includes(name)) return name
+  if (/^sdxl[-_ ]/i.test(name)) {
+    if (/illustrious/i.test(name)) return 'Illustrious'
+    if (/pony/i.test(name)) return 'Pony'
+    if (/noobai/i.test(name)) return 'NoobAI'
+  }
+  const prefix = name.split(/[-_ ]/)[0].toLowerCase()
+  return families.find((f) => f.toLowerCase() === prefix) ?? name
+}
+export function supportsIllustrious(a: Asset) {
+  return (
+    a.config.works_in_illustrious === true ||
+    familyOf(a.metadata.base_model) === 'Illustrious'
+  )
+}
 export function words(value: Config['activation_text']) {
   if (Array.isArray(value))
     return value
@@ -82,6 +99,7 @@ export const empty = () => ({
 export const defaults = () => ({
   ...empty(),
   folder: '',
+  recursive: true,
   q: '',
   sort: 'mtime_ns' as 'name' | 'file_size' | 'mtime_ns' | 'global_clicks',
   asc: false,
@@ -116,9 +134,18 @@ export function select(
   return index
     .filter(
       ({ a, body }) =>
-        (!f.folder || a.rel_path.startsWith(f.folder + '/')) &&
+        (f.recursive
+          ? !f.folder || a.rel_path.startsWith(f.folder + '/')
+          : a.relative_path === f.folder) &&
         (!f.missing || !a.covers.length) &&
-        facets.every((k) => !f[k].length || f[k].includes(facet(a, k))) &&
+        facets.every(
+          (k) =>
+            !f[k].length ||
+            f[k].includes(facet(a, k)) ||
+            (k === '基模型' &&
+              f[k].includes('Illustrious') &&
+              supportsIllustrious(a)),
+        ) &&
         terms.every((t) => body.includes(t)),
     )
     .map((x) => x.a)

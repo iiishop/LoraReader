@@ -846,3 +846,9 @@ input::placeholder {
     }
   }
 }
+form label.compatibility {
+  flex-direction: row;
+  align-items: center;
+  cursor: pointer;
+  min-height: 36px;
+}

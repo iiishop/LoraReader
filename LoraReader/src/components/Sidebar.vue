@@ -46,6 +46,7 @@ const nodes = computed(() => {
     let path = a.relative_path
     while (path) {
       counts.set(path, (counts.get(path) || 0) + 1)
+      if (!filters.recursive) break
       path = path.split('/').slice(0, -1).join('/')
     }
   }
