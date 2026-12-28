@@ -216,3 +216,165 @@ def test_named_widgets_and_advanced_slots(tmp_path):
         entry("abc", 0.9, 0.2),
         entry("另", 0.4, -0.1),
     ]
+
+
+def node(kind, mode=0, **inputs):
+    return {"class_type": kind, "mode": mode, "inputs": inputs}
+
+
+def loader(name, src="base", mode=0):
+    return node("LoraLoader", mode, model=[src, 0], lora_name=name)
+
+
+def workflow_from(prompt):
+    nodes, links = [], []
+    for key, data in prompt.items():
+        inputs, widgets = [], {}
+        for name, value in data["inputs"].items():
+            if isinstance(value, list):
+                link = len(links) + 1
+                links.append([link, *value, key, len(inputs), "MODEL"])
+                inputs.append({"name": name, "link": link})
+            else:
+                widgets[name] = value
+        nodes.append(
+            {
+                "id": key,
+                "type": data["class_type"],
+                "mode": data["mode"],
+                "widgets_values": widgets,
+                "inputs": inputs,
+            }
+        )
+    return {"nodes": nodes, "links": links}
+
+
+@pytest.fixture(params=["prompt", "workflow"])
+def used(request, tmp_path):
+    def read(**graph):
+        fields = (
+            {"prompt": graph}
+            if request.param == "prompt"
+            else {"workflow": workflow_from(graph)}
+        )
+        return [item["name"] for item in png(tmp_path, **fields)["loras"]]
+
+    return read
+
+
+def test_connected_and_idle_branches(used):
+    graph = {
+        "base": node("CheckpointLoaderSimple"),
+        "a": loader("A"),
+        "sample": node("KSampler", model=["base", 0]),
+        "decode": node("VAEDecode", samples=["sample", 0]),
+        "save": node("SaveImage", images=["decode", 0]),
+    }
+    assert used(**graph) == []
+    graph["sample"]["inputs"]["model"] = ["a", 0]
+    assert used(**graph) == ["A"]
+    graph["sample"]["inputs"]["model"] = ["base", 0]
+    graph.update(b=loader("B", "a"), text=node("CLIPTextEncode", clip=["a", 1]))
+    assert used(**graph) == []
+    graph["sample"]["inputs"]["positive"] = ["text", 0]
+    assert used(**graph) == ["A"]
+
+
+@pytest.mark.parametrize("kind", ["KSampler", "CustomDetailer", "X17", ""])
+def test_partial_stack(used, kind):
+    graph = {
+        "base": node("Base"),
+        "stack": node("Q", model=["base", 0], lora_name_1="A", lora_name_2="B"),
+        "end": node(kind, model=["base", 0]),
+    }
+    assert used(**graph) == []
+    graph["end"]["inputs"]["model"] = ["stack", 0]
+    assert used(**graph) == ["A", "B"]
+
+
+@pytest.mark.parametrize(("mode", "expected"), [(4, ["A"]), (2, []), (0, ["B", "A"])])
+def test_modes_and_order(used, mode, expected):
+    assert (
+        used(
+            b=loader("B", "a", mode),
+            a=loader("A"),
+            sample=node("KSampler", model=["b", 0]),
+            save=node("SaveImage", images=["sample", 0]),
+            idle=loader("idle"),
+            muted=node("SaveImage", 2, images=["idle", 0]),
+        )
+        == expected
+    )
+
+
+def test_sink_priorities(used):
+    graph = {
+        "a": loader("A"),
+        "b": loader("B"),
+        "c": loader("C"),
+        "d": loader("D"),
+        "save": node("VHS_VideoCombine", images=["a", 0], save_output=True),
+        "preview": node("PreviewImage", images=["b", 0]),
+        "decode": node("VAEDecode", input=["c", 0]),
+        "extra": node("XYZ", source=["d", 0]),
+        "note": node("Note", source=["a", 0]),
+    }
+    for key, name in zip(("save", "preview", "decode", "extra"), "ABCD"):
+        assert used(**graph) == [name]
+        del graph[key]
+
+
+def test_cycle_and_dangling_links(used):
+    graph = {"a": loader("A", "b"), "b": loader("B", "a"), "idle": loader("idle")}
+    assert used(**graph) == ["A", "B", "idle"]
+    graph["out"] = node("Image Saver", images=["b", 0])
+    assert used(**graph) == ["A", "B"]
+
+
+def test_only_standard_internal_links(tmp_path):
+    graph = {
+        "1": loader("A"),
+        "True": loader("B"),
+        "out": node(
+            "SaveImage",
+            images=[1, 0],
+            bad=[True, 0],
+            flag=["True", False],
+            extra=["True", 0, 1],
+            external=["absent", 0],
+        ),
+    }
+    assert png(tmp_path, prompt=graph)["loras"] == [entry("A")]
+
+
+def test_workflow_ports_override_stale_links(tmp_path):
+    flow = workflow_from(
+        {"1": loader("A"), "2": loader("B"), "3": node("SaveImage", images=[1, 0])}
+    )
+    flow["links"].append([99, 2, 0, 3, 1, "MODEL"])
+    assert png(tmp_path, workflow=flow)["loras"] == [entry("A")]
+    del flow["nodes"][-1]["inputs"]
+    assert png(tmp_path, workflow=flow)["loras"] == [entry("A"), entry("B")]
+
+
+def test_multiple_exports_and_dangling_edges(used):
+    graph = {
+        "a": loader("A"),
+        "b": loader("B"),
+        "c": loader("C"),
+        "d": loader("D"),
+        "out": node("SaveAnimatedWEBP", images=["a", 0]),
+        "socket": node("WebSocket", images=["b", 0]),
+        "off": node("SaveImage", images=["c", 0], enabled=False),
+        "preview": node("PreviewImage", images=["d", 0]),
+    }
+    assert used(**graph) == ["A", "B"]
+    assert used(a=loader("A"), out=node("SaveImage", images=["missing", 0])) == ["A"]
+
+
+def test_workflow_resolves_short_link_by_port(tmp_path):
+    flow = workflow_from(
+        {"1": loader("A"), "2": loader("B"), "3": node("SaveImage", images=[1, 0])}
+    )
+    flow["links"] = [link[:3] for link in flow["links"]]
+    assert png(tmp_path, workflow=flow)["loras"] == [entry("A")]

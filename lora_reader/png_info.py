@@ -198,32 +198,173 @@ def _positional(kind, widgets):
     return fields
 
 
+def _fields(node):
+    inputs = node.get("inputs")
+    fields = dict(inputs) if isinstance(inputs, dict) else {}
+    widgets = node.get("widgets_values")
+    if isinstance(widgets, dict):
+        fields.update(widgets)
+    elif isinstance(widgets, list):
+        fields.update(_positional(node.get("type"), widgets))
+        if isinstance(inputs, list):
+            names = [
+                i["name"]
+                for i in inputs
+                if isinstance(i, dict)
+                and isinstance(i.get("name"), str)
+                and "widget" in i
+            ]
+            fields.update(zip(names, widgets))
+    return fields
+
+
+def _disabled(node, fields):
+    return (
+        _off(node.get("enabled"))
+        or _off(fields.get("enabled"))
+        or _off(fields.get("on"))
+    )
+
+
+def _prompt_edges(nodes):
+    for dst, node in nodes.items():
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for value in inputs.values():
+            if (
+                isinstance(value, list)
+                and len(value) == 2
+                and type(value[0]) in (str, int)
+                and type(value[1]) is int
+            ):
+                yield str(value[0]), dst
+
+
+def _workflow_edges(nodes, links):
+    # A port list, even an empty one, supersedes stale link table entries.
+    origins = {}
+    for link in links:
+        if not isinstance(link, list) or len(link) < 3:
+            continue
+        key, src = link[:2]
+        if type(key) not in (int, str) or type(src) not in (int, str):
+            continue
+        origins[str(key)] = str(src)
+        if len(link) >= 4 and type(link[3]) in (int, str):
+            dst = str(link[3])
+            if dst in nodes and not isinstance(nodes[dst].get("inputs"), list):
+                yield str(src), dst
+
+    for dst, node in nodes.items():
+        ports = node.get("inputs")
+        if not isinstance(ports, list):
+            continue
+        for port in ports:
+            if isinstance(port, dict) and type(port.get("link")) in (int, str):
+                key = str(port["link"])
+                if key in origins:
+                    yield origins[key], dst
+
+
+def _sink_tier(node):
+    fields = _fields(node)
+    if node.get("mode") in (2, 4) or _disabled(node, fields):
+        return None
+    kind = str(node.get("class_type", node.get("type", "")))
+    inputs = node.get("inputs")
+    keys = set(fields)
+    if isinstance(inputs, list):
+        keys.update(str(port.get("name")) for port in inputs if isinstance(port, dict))
+    widgets = node.get("widgets_values")
+    values = widgets if isinstance(widgets, list) else fields.values()
+    payload = any(k == "lora_name" or k.startswith("lora_name_") for k in keys) or any(
+        isinstance(v, dict) and "lora" in v and "strength" in v
+        for v in [fields, *values]
+    )
+    words = {
+        w.lower()
+        for w in re.findall(r"[A-Z]+(?=[A-Z][a-z]|[^a-zA-Z]|$)|[A-Z]?[a-z]+", kind)
+    }
+    if not payload:
+        if (
+            words & {"save", "saver", "export", "websocket"}
+            or {"web", "socket"} <= words
+            or keys & {"filename_prefix", "save_output"}
+        ):
+            return 0
+        if "preview" in words:
+            return 1
+    if words & {
+        "decode",
+        "sampler",
+        "ksampler",
+        "detailer",
+        "upscale",
+        "guider",
+    } or keys & {
+        "samples",
+        "latent_image",
+        "sampler_name",
+        "denoise",
+        "sigmas",
+        "guider",
+    }:
+        return 2
+    if not payload and kind not in ("Reroute", "Note", "MarkdownNote", "PrimitiveNode"):
+        return 3
+    return None
+
+
+def _generation_nodes(graph, *, workflow=False):
+    if workflow:
+        nodes = {
+            (str(node["id"]) if type(node.get("id")) in (int, str) else object()): node
+            for node in graph.get("nodes", [])
+            if isinstance(node, dict)
+        }
+        edges = _workflow_edges(nodes, graph.get("links") or [])
+    else:
+        nodes = {str(k): v for k, v in graph.items() if isinstance(v, dict)}
+        edges = _prompt_edges(nodes)
+
+    parents = {}
+    sources = set()
+    for src, dst in edges:
+        if src in nodes and dst in nodes:
+            parents.setdefault(dst, set()).add(src)
+            sources.add(src)
+
+    tiers = [[], [], [], []]
+    for dst in parents.keys() - sources:
+        tier = _sink_tier(nodes[dst])
+        if tier is not None:
+            tiers[tier].append(dst)
+    pending = next((group for group in tiers if group), None)
+    if not pending:
+        # Compact exports and pure cycles have no usable terminal evidence.
+        return nodes.values()
+
+    visited = set()
+    while pending:
+        key = pending.pop()
+        if key in visited:
+            continue
+        visited.add(key)
+        # Bypass passes inputs through. Muted stops the entire path.
+        if nodes[key].get("mode") != 2:
+            pending.extend(parents.get(key, ()))
+    return (node for key, node in nodes.items() if key in visited)
+
+
 def _comfy_loras(nodes):
     for node in nodes:
-        if (
-            not isinstance(node, dict)
-            or node.get("mode") in (2, 4)
-            or _off(node.get("enabled"))
-        ):
+        if node.get("mode") in (2, 4):
             continue
-        inputs = node.get("inputs")
-        fields = dict(inputs) if isinstance(inputs, dict) else {}
+        fields = _fields(node)
+        if _disabled(node, fields):
+            continue
         widgets = node.get("widgets_values")
-        if isinstance(widgets, dict):
-            fields.update(widgets)
-        elif isinstance(widgets, list):
-            fields.update(_positional(node.get("type"), widgets))
-            if isinstance(inputs, list):
-                names = [
-                    i["name"]
-                    for i in inputs
-                    if isinstance(i, dict)
-                    and isinstance(i.get("name"), str)
-                    and "widget" in i
-                ]
-                fields.update(zip(names, widgets))
-        if _off(fields.get("enabled")) or _off(fields.get("on")):
-            continue
         yield from _slots(fields)
         values = widgets if isinstance(widgets, list) else fields.values()
         for value in [fields, *values]:
@@ -291,11 +432,13 @@ def info(path):
                     for node in graph.values()
                 ):
                     continue
-                result["loras"] = list(_comfy_loras(graph.values()))
+                result["loras"] = list(_comfy_loras(_generation_nodes(graph)))
                 loras_resolved = True
             else:
                 if not loras_resolved:
-                    result["loras"] = list(_comfy_loras(graph.get("nodes", [])))
+                    result["loras"] = list(
+                        _comfy_loras(_generation_nodes(graph, workflow=True))
+                    )
                 graph = workflow_graph(graph)
             if values := comfy(graph):
                 result.update(values)
