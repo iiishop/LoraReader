@@ -62,27 +62,56 @@ def shot(page, out, name):
     page.screenshot(path=out / f"{name}.png")
 
 
+def measure(page, selector, read):
+    # Let Chromium intersect the viewport and all ancestor clips, including
+    # nested horizontal strips. Edge contact alone can be isIntersecting.
+    return page.locator(selector).evaluate_all(
+        """async nodes=>{
+          const clips=new Map()
+          if(nodes.length) await new Promise(done=>{
+            const observer=new IntersectionObserver(entries=>{
+              for(const e of entries) clips.set(e.target,e.intersectionRect)
+              if(clips.size===nodes.length){
+                observer.disconnect()
+                done()
+              }
+            })
+            nodes.forEach(el=>observer.observe(el))
+          })
+          function visible(el){
+            const r=clips.get(el)
+            return r?.width>0 && r.height>0 && getComputedStyle(el).visibility==='visible'
+          }
+          """
+        + read
+        + "}"
+    )
+
+
 def gallery(page):
     # A partial card counts, but a counter below the scroll clip does not.
-    cards = page.locator(".scroll").evaluate(r"""root=>{
-      const clip=root.getBoundingClientRect()
-      function visible(el){
-        const r=el.getBoundingClientRect()
-        return r.top<clip.bottom && r.bottom>clip.top && r.left<clip.right &&
-          r.right>clip.left && r.width && r.height
-      }
-      return [...root.querySelectorAll('.card')].filter(visible).map(card=>{
+    cards = measure(
+        page,
+        ".scroll .card, .scroll .card *",
+        r"""
+      return nodes.filter(e=>e.matches('.card') && visible(e)).map(card=>{
         const walker=document.createTreeWalker(card,NodeFilter.SHOW_TEXT), texts=[]
         while(walker.nextNode()){
           const n=walker.currentNode, t=n.textContent.trim(), range=new Range()
           range.selectNodeContents(n)
-          if(t && visible(range)) texts.push(t)
+          const parent=n.parentElement
+          if(!t || !visible(parent)) continue
+          const clip=clips.get(parent)
+          if([...range.getClientRects()].some(r=>
+            Math.min(r.right,clip.right)>Math.max(r.left,clip.left) &&
+            Math.min(r.bottom,clip.bottom)>Math.max(r.top,clip.top))) texts.push(t)
         }
         return {model:card.title,texts,text_nodes:texts.length,
           badges:[...card.querySelectorAll('.badge')].filter(visible).length,
           counters:texts.filter(t=>/\d+\s*\/\s*\d+$/.test(t))}
       })
-    }""")
+    """,
+    )
     counts = [text for card in cards for text in card["counters"]]
     return {
         "visible_cards": len(cards),
@@ -197,14 +226,25 @@ def path1(page, out):
     actions.append("open Mist Temple")
     expect(card).to_be_visible()
     shot(page, out, "path1-model")
-    result["model"] = page.locator(".model-detail").evaluate("""d=>{
-      const box=d.getBoundingClientRect()
-      return {dialogs:document.querySelectorAll('dialog[open]').length,
-        visible:[...d.querySelectorAll('h1,h2,h3,strong,button,pre,small,code,.badge')].filter(e=>{
-          const r=e.getBoundingClientRect()
-          return !e.closest('[inert]') && r.height && r.top<box.bottom && r.bottom>box.top
-        }).map(e=>e.title||e.innerText||e.getAttribute('aria-label')).filter(Boolean)}
-    }""")
+    result["model"] = measure(
+        page,
+        ".model-detail :is(h1,h2,h3,strong,button,pre,small,code,.badge)",
+        """
+        const active=nodes.filter(e=>!e.closest('[inert]'))
+        return {dialogs:document.querySelectorAll('dialog[open]').length,
+          thumbnail_widths_px:active.filter(e=>e.matches('.thumbnails button[title]'))
+            .map(e=>clips.get(e).width),
+          visible:active.filter(visible)
+            .map(e=>e.title||e.innerText||e.getAttribute('aria-label')).filter(Boolean)}
+        """,
+    )
+    # Cross-check both partial and fully clipped items without fixing the
+    # thumbnail count to one version of the layout.
+    for thumb in page.locator(THUMBS).all():
+        if thumb.get_attribute("title") in result["model"]["visible"]:
+            expect(thumb).to_be_in_viewport(ratio=1e-6)
+        else:
+            expect(thumb).not_to_be_in_viewport(ratio=1e-6)
     page.locator(THUMBS).nth(1).click()
     actions.append("preview 2")
     card.hover()
@@ -315,24 +355,27 @@ def states(page, empty):
 
 def boxes(page):
     # Match by asset and action, never by the DOM slot reused by the grid.
-    return page.evaluate("""()=>{
+    return measure(
+        page,
+        "body:not(:has(dialog[open])) :is(.card,.quick .copy), .model-detail button[title]",
+        """
       const samples={}
-      function add(kind,id,el){
-        const r=el.getBoundingClientRect()
-        if(r.width && r.height && r.top<innerHeight && r.bottom>0)
-          samples[kind+'|'+id]=[r.x,r.y]
-      }
-      for(const card of document.querySelectorAll('body:not(:has(dialog[open])) .card')){
-        add('card',card.title,card)
-        add('corner',card.title,card.closest('article').querySelector('.quick .copy'))
-      }
-      for(const b of document.querySelectorAll('.model-detail button[title]')){
-        if(b.closest('.thumbnails')) add('thumb',b.title,b)
-        else if(['下一张','上一张','关闭详情','删除预览'].includes(b.title))
-          add('detail',b.title,b)
+      for(const el of nodes.filter(visible)){
+        let key
+        if(el.matches('.card')) key='card|'+el.title
+        else if(el.matches('.quick .copy'))
+          key='corner|'+el.closest('article').querySelector('.card').title
+        else if(el.closest('.thumbnails')) key='thumb|'+el.title
+        else if(['下一张','上一张','关闭详情','删除预览'].includes(el.title))
+          key='detail|'+el.title
+        if(key){
+          const r=el.getBoundingClientRect()
+          samples[key]=[r.x,r.y]
+        }
       }
       return samples
-    }""")
+    """,
+    )
 
 
 def shifts(samples):
