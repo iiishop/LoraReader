@@ -1132,3 +1132,71 @@ def test_invalid_nested_unicode_isolated_and_repaired(library, surrogate):
     assert scan(c, q="invalid_sidecar") == []
     assert scan(c, q="previous") == []
     assert side.read_bytes() == repaired
+
+
+@pytest.mark.parametrize(
+    "field", ["ss_training_comment", "modelspec.trigger_phrase", "ss_trigger_words"]
+)
+def test_header_unicode_isolation_and_repair(library, monkeypatch, field):
+    from lora_reader import index
+
+    root, _, c = library
+    path = root / "other.safetensors"
+    model(path, {field: "previous searchable phrase"})
+    assert [item["base_name"] for item in scan(c, q="previous")] == ["other"]
+    for value in (chr(0xD800), "星空🦊"):
+        model(path, {field: value})
+        original = path.read_bytes()
+        for url in (
+            "/scan-all-loras",
+            "/api/lora-files",
+            "/api/health",
+            "/api/lora-combinations",
+        ):
+            assert c.get(url).status_code == 200
+        with monkeypatch.context() as m:
+            m.setattr(
+                index, "read_header", lambda p: pytest.fail("unexpected hot read")
+            )
+            assert [item["base_name"] for item in scan(c, q="old")] == ["fox"]
+            assert scan(c, q="previous") == []
+            item = scan(c, q="other")[0]
+            if value == "星空🦊":
+                assert item["metadata"][field] == value
+                assert [row["name"] for row in scan(c, q=value)] == [path.name]
+            else:
+                assert item["metadata"]["error"] == "invalid_header"
+                assert not item["header_hash"]
+        assert path.read_bytes() == original
+
+
+def test_legacy_cache_with_invalid_trigger(library, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from lora_reader import index
+
+    root, state, c = library
+    # A legacy scan could cache a bad trigger masked by the sidecar.
+    model(root / "fox.safetensors", {"modelspec.trigger_phrase": chr(0xDFFF)})
+    scan(c)
+    with closing(sqlite3.connect(next(state.glob("*.sqlite")))) as db, db:
+        db.execute(
+            "UPDATE assets SET meta=?, digest='legacy'",
+            (
+                json.dumps(
+                    {"modelspec.trigger_phrase": chr(0xDFFF), **identify({}, [])}
+                ),
+            ),
+        )
+    monkeypatch.setattr(
+        index, "read_header", lambda p: pytest.fail("unexpected hot read")
+    )
+    assert scan(c, q="old")[0]["metadata"]["error"] == "invalid_header"
+    with closing(sqlite3.connect(next(state.glob("*.sqlite")))) as db:
+        raw, digest = db.execute("SELECT meta, digest FROM assets").fetchone()
+        assert json.loads(raw)["error"] == "invalid_header"
+        assert digest == ""
+    (root / "fox.json").unlink()
+    assert scan(c)[0]["metadata"]["error"] == "invalid_header"
+    assert scan(c, q="old") == []

@@ -33,20 +33,29 @@ def clicks(state):
     return data
 
 
+def validate_text(record):
+    # JSON escapes can decode to lone surrogates that SQLite TEXT rejects.
+    for value in search_values(record):
+        value.encode("utf-8")
+
+
+def invalid_header():
+    return dict(error="invalid_header", **identify({}, [])), ""
+
+
 def parse(path):
     try:
         meta, keys, digest = read_header(path)
+        validate_text(meta)
         return dict(meta, **identify(meta, keys)), digest
     except (ValueError, RecursionError):
-        return dict(error="invalid_header", **identify({}, [])), ""
+        return invalid_header()
 
 
 def sidecar(path, meta):
     try:
         config = load(path, {}) if path else {}
-        # JSON escapes can decode to lone surrogates that SQLite TEXT rejects.
-        for value in search_values(config):
-            value.encode("utf-8")
+        validate_text(config)
     except (ValueError, RecursionError):
         return {"error": "invalid_sidecar"}
     for key, alias in ALIASES.items():
@@ -111,7 +120,13 @@ def prepare(job):
         raw = json.dumps(meta)
     else:
         raw, digest = job.old[4:6]
-        meta = json.loads(raw)
+        # Older indexes may contain a malformed trigger hidden by a sidecar.
+        try:
+            meta = json.loads(raw)
+            validate_text(meta)
+        except UnicodeEncodeError:
+            meta, digest = invalid_header()
+            raw = json.dumps(meta)
     if job.side and job.side.resolve() != job.side:
         raise OSError("Sidecar path changed during scan")
     config = sidecar(job.side, meta)
@@ -234,7 +249,7 @@ def synchronize(db, root, state, args, folder, directories):
 
     for job, item, raw, body in prepare_all(jobs):
         old = job.old
-        if job.changed or old[6] != body:
+        if job.changed or old[4] != raw or old[6] != body:
             if old:
                 db.execute("DELETE FROM search WHERE rowid=?", (old[0],))
             row = db.execute(
