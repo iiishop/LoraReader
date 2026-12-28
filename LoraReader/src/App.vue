@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
 import { FolderOpen, RefreshCw, Menu } from 'lucide-vue-next'
-import { leave, useFlight, capture, stopFlight } from './composables/motion'
+import {
+  leaveDetail,
+  leave,
+  useFlight,
+  capture,
+  stopFlight,
+} from './composables/motion'
 import Diagnostics from './views/Diagnostics.vue'
 import Recipes from './views/Recipes.vue'
 import Gallery from './views/Gallery.vue'
@@ -30,6 +36,7 @@ const selection = shallowRef<{
   repair?: string
   initial: number
   origin: HTMLImageElement | null
+  card?: HTMLElement
 }>()
 const diagnostics = ref<InstanceType<typeof Diagnostics>>()
 const gallery = ref<InstanceType<typeof Gallery>>(),
@@ -75,9 +82,14 @@ async function pick() {
     picking.value = false
   }
 }
-function open(a: Asset, i: number, origin: HTMLImageElement | null) {
+function open(
+  a: Asset,
+  i: number,
+  origin: HTMLImageElement | null,
+  card?: HTMLElement,
+) {
   if (busy.value || selection.value) return
-  selection.value = { asset: a, initial: i, origin }
+  selection.value = { asset: a, initial: i, origin, card }
   const scope = library.value
   request<{ global_clicks: number }>('lora-click', scope, {
     lora_name: a.name,
@@ -102,9 +114,9 @@ async function lookup(target: Asset | string) {
     selection.value = undefined
     open(asset, 0, null)
     await nextTick()
-    const drawer = document.querySelector<HTMLElement>('.drawer[open]')
-    drawer?.scrollTo(0, 0)
-    drawer?.querySelector<HTMLButtonElement>('.close-detail')?.focus()
+    const panel = document.querySelector<HTMLElement>('.model-detail[open]')
+    panel?.scrollTo(0, 0)
+    panel?.querySelector<HTMLButtonElement>('.close-detail')?.focus()
     return
   }
   selection.value = undefined
@@ -115,20 +127,41 @@ async function lookup(target: Asset | string) {
   document.querySelector<HTMLInputElement>('input[type=search]')?.focus()
 }
 const flight = useFlight()
-async function close(index: number, shot?: ReturnType<typeof capture>) {
+let returning: Promise<HTMLElement | undefined> | undefined
+function close(index: number, shot?: ReturnType<typeof capture>) {
+  if (!selection.value) return
+  returning = restore(index, shot)
+}
+async function retire(el: Element, done: () => void) {
+  const target = returning
+  returning = undefined
+  let card: HTMLElement | undefined
+  try {
+    card = await target
+  } finally {
+    leaveDetail(el as HTMLElement, done, card)
+  }
+}
+async function restore(index: number, shot?: ReturnType<typeof capture>) {
   const scope = library.value
   const asset = selection.value!.asset
   selection.value = undefined
   await nextTick()
-  if (diagnostics.value) return diagnostics.value.restore()
-  const target = await gallery.value?.restore(asset, index)
+  if (diagnostics.value) {
+    diagnostics.value.restore()
+    return
+  }
+  if (selection.value || library.value !== scope) return
+  const target = await gallery.value?.restore(asset, index, shot)
   if (
     !selection.value &&
     library.value === scope &&
     target &&
     shot?.key === target.url
-  )
+  ) {
     flight.fly(shot, target.image, 0.2, target.fit)
+    return target.image.closest<HTMLElement>('.card') ?? undefined
+  }
 }
 function keys(e: KeyboardEvent) {
   if (
@@ -235,13 +268,16 @@ scan()
         v-show="page === '全部 LoRA' || page === '常用热度'"
         ref="gallery"
         :key="library"
+        :covered="!!selection"
         @open="open"
       />
     </main>
-    <Transition :css="false" @leave="leave">
+    <Transition :css="false" @leave="retire">
       <Layer
         v-if="selection"
-        kind="drawer"
+        kind="model-detail"
+        class="drawer"
+        :anchor="selection.card"
         :label="selection.asset.base_name"
         @close="detail?.close()"
         @keydown="detail?.key($event)"
@@ -250,7 +286,10 @@ scan()
           ref="detail"
           :key="selection.asset.rel_path"
           @lookup="lookup"
-          v-bind="selection"
+          :asset="selection.asset"
+          :initial="selection.initial"
+          :origin="selection.origin"
+          :repair="selection.repair"
           @close="close"
         />
       </Layer>

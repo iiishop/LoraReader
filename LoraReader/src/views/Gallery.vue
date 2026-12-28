@@ -35,12 +35,18 @@ import {
   type Density,
   type Tile,
 } from '../galleryLayout'
-import { flipVisible, inView, stopFlight } from '../composables/motion'
+import { capture, flipVisible, inView, stopFlight } from '../composables/motion'
 import Copy from '../components/Copy.vue'
 import Badge from '../components/Badge.vue'
 import Toolbar from '../components/Toolbar.vue'
+const props = defineProps<{ covered: boolean }>()
 const emit = defineEmits<{
-  open: [a: Asset, index: number, source: HTMLImageElement | null]
+  open: [
+    a: Asset,
+    index: number,
+    source: HTMLImageElement | null,
+    card: HTMLElement,
+  ]
 }>()
 const grid = ref<HTMLElement>(),
   scroller = ref<HTMLElement>(),
@@ -80,7 +86,13 @@ function open(a: Asset, i: number, e: Event) {
   }
   const img = (e.currentTarget as HTMLElement).querySelector('img')
   cancelFlip()
-  emit('open', a, pic(a), img && inView(img, s) ? img : null)
+  emit(
+    'open',
+    a,
+    pic(a),
+    img && inView(img, s) ? img : null,
+    e.currentTarget as HTMLElement,
+  )
 }
 const masonry = ref(false),
   density = ref<Density>('标准')
@@ -220,6 +232,17 @@ const admitted = computed(() => {
   return new Set(queue.slice(0, 6).map((c) => c.url))
 })
 let frame = 0
+// Resolve pending thumbnails without moving neighboring cards under a modal.
+let deferred = false
+watch(
+  () => props.covered,
+  (covered) => {
+    if (!covered && deferred) {
+      deferred = false
+      triggerRef(ratios)
+    }
+  },
+)
 function settled(e: Event, url: string) {
   const img = e.currentTarget as HTMLImageElement
   if (!grid.value?.contains(img) || img.getAttribute('src') !== url) return
@@ -234,7 +257,8 @@ function settled(e: Event, url: string) {
   if (!frame)
     frame = requestAnimationFrame(() => {
       frame = 0
-      triggerRef(ratios)
+      if (props.covered) deferred = true
+      else triggerRef(ratios)
     })
 }
 
@@ -373,10 +397,24 @@ async function focus(i: number, returning = false) {
   )?.focus({ preventScroll: true })
 }
 defineExpose({
-  async restore(a: Asset, index: number) {
+  async restore(a: Asset, index: number, shot?: ReturnType<typeof capture>) {
     pinned = undefined
     const i = results.value.findIndex((x) => x.rel_path === a.rel_path)
-    if (i >= 0) position.set(a.rel_path, index)
+    if (i >= 0) {
+      position.set(a.rel_path, index)
+      if (
+        shot?.image.naturalWidth &&
+        results.value[i].covers[index] &&
+        shot.key === src(results.value[i])
+      ) {
+        const url = src(results.value[i])
+        const ratio = shot.image.naturalHeight / shot.image.naturalWidth
+        if (ratios.value.get(url) !== ratio) {
+          ratios.value.set(url, ratio)
+          triggerRef(ratios)
+        }
+      }
+    }
     await focus(i >= 0 ? i : current.value, true)
     const item = results.value[i],
       s = scroller.value

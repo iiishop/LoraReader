@@ -95,3 +95,24 @@ it('unmount cleans up without committing completion', () => {
   expect(onCleanup).toHaveBeenCalledOnce()
   expect(onComplete).not.toHaveBeenCalled()
 })
+
+it('centers on the visible card and clamps only overflowing axes', async () => {
+  const { detailPosition } = await import('./motion')
+  const card = { left: 460, top: 340, width: 200, height: 250 }
+  expect(detailPosition(card, 1440, 900, 440, 720)).toEqual({
+    left: 340,
+    top: 105,
+  })
+  expect(detailPosition({ ...card, left: 1200 }, 1440, 900, 440, 720)).toEqual({
+    left: 976,
+    top: 105,
+  })
+  expect(detailPosition({ ...card, top: 0 }, 1440, 900, 440, 720)).toEqual({
+    left: 340,
+    top: 24,
+  })
+  expect(detailPosition(card, 390, 480, 366, 456)).toEqual({
+    left: 12,
+    top: 12,
+  })
+})

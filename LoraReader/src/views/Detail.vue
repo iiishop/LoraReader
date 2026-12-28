@@ -442,13 +442,28 @@ function unload(e: BeforeUnloadEvent) {
     e.returnValue = true
   }
 }
-watch(picture, (_, old) => {
+// The gallery uses a revision URL while the hero verifies an image digest.
+// Warm the exact card resource on step, so restore never waits on the network.
+watch(picture, (_, old, onCleanup) => {
+  if (origin && coverUrl.value && coverUrl.value !== initialUrl) {
+    const returningCover = new Image()
+    returningCover.src = coverUrl.value
+    onCleanup(() => {
+      if (!returningCover.complete) returningCover.removeAttribute('src')
+    })
+  }
   if (old || coverUrl.value !== initialUrl) stopFlight()
-  nextTick(() =>
-    strip.value
-      ?.querySelector('.on')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-  )
+  // scrollIntoView would also scroll the dialog while its shell expands.
+  nextTick(() => {
+    const row = strip.value
+    const active = row?.querySelector<HTMLElement>('.on')
+    if (!row || !active) return
+    const left = active.offsetLeft - 4,
+      right = left + active.offsetWidth + 8
+    if (left < row.scrollLeft) row.scrollLeft = left
+    else if (right > row.scrollLeft + row.clientWidth)
+      row.scrollLeft = right - row.clientWidth
+  })
 })
 // The first successful snapshot may arrive through Retry. Subsequent
 // refreshes must never restart an active diagnostics draft.
@@ -466,13 +481,13 @@ onMounted(async () => {
   // Layer.showModal runs in the parent mount hook. Never wait for I/O here.
   await nextTick()
   if (validOrigin() && slot.value && initialUrl === coverUrl.value) {
-    const drawer = slot.value.closest('dialog')!
+    const panel = slot.value.closest('dialog')!
     const shot = capture(
       origin,
       initialUrl,
       origin?.closest('.masonry') ? 'contain' : 'cover',
     )
-    if (drawer.open) flight.fly(shot, slot.value, 0.24)
+    if (panel.open) flight.fly(shot, slot.value, 0.24)
   }
   await pending
   if (!picture.value) flight.stop()

@@ -1,5 +1,10 @@
 import { gsap } from 'gsap'
-import { getCurrentScope, onScopeDispose, type EffectScope } from 'vue'
+import {
+  nextTick,
+  getCurrentScope,
+  onScopeDispose,
+  type EffectScope,
+} from 'vue'
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const active = new Set<gsap.core.Tween>()
@@ -183,7 +188,33 @@ export function rollDigits(
 }
 
 type Fit = 'cover' | 'contain'
-type Box = { left: number; top: number; width: number; height: number }
+type Box = {
+  left: number
+  top: number
+  width: number
+  height: number
+  dx?: number
+  dy?: number
+}
+function clipped(el: Element, box: DOMRect): Box {
+  const scroll = el
+    .closest<HTMLElement>('.grid')
+    ?.closest<HTMLElement>('.scroll')
+  if (!scroll) return box
+  const view = bounds(scroll)
+  const left = Math.max(view.left, box.left),
+    top = Math.max(view.top, box.top)
+  const width = Math.max(0, Math.min(view.right, box.right) - left)
+  const height = Math.max(0, Math.min(view.bottom, box.bottom) - top)
+  return {
+    left,
+    top,
+    width,
+    height,
+    dx: box.left - left + (box.width - width) / 2,
+    dy: box.top - top + (box.height - height) / 2,
+  }
+}
 function fit(
   box: Pick<Box, 'width' | 'height'>,
   img: HTMLImageElement,
@@ -207,6 +238,7 @@ function morph(
   start: number,
   end: number,
   t: number,
+  natural = img,
 ) {
   const sx = mix(a.width / b.width, 1, t),
     sy = mix(a.height / b.height, 1, t)
@@ -220,8 +252,15 @@ function morph(
     ',' +
     sy +
     ')'
-  const k = mix(start / end, 1, t)
-  img.style.transform = 'scale(' + k / sx + ',' + k / sy + ')'
+  // object-fit: cover would discard pixels before the transform. Restore
+  // natural proportions inside the moving crop, even at a clipped scroll edge.
+  const scale = mix(start, end, t)
+  const x = mix(a.dx ?? 0, b.dx ?? 0, t) / sx,
+    y = mix(a.dy ?? 0, b.dy ?? 0, t) / sy
+  const w = (natural.naturalWidth * scale) / (b.width * sx),
+    h = (natural.naturalHeight * scale) / (b.height * sy)
+  img.style.transform =
+    'translate(' + x + 'px,' + y + 'px) scale(' + w + ',' + h + ')'
 }
 function animate(
   el: HTMLElement,
@@ -251,8 +290,7 @@ let flying:
       frame: HTMLElement
       image: HTMLImageElement
       key: string
-      end: number
-      width: number
+      naturalWidth: number
       source: HTMLImageElement
       tween: gsap.core.Tween
     }
@@ -264,12 +302,21 @@ window.addEventListener('resize', stopFlight)
 // A new destination can mount before its own image finishes loading.
 export function currentFlight(key: string): Shot | undefined {
   if (!canAnimate() || flying?.key !== key) return
-  const { frame, image, source, end, width } = flying
+  const { frame, image, source, naturalWidth } = flying
+  const box = frame.getBoundingClientRect(),
+    img = image.getBoundingClientRect()
   return {
     image: source,
     key,
-    box: frame.getBoundingClientRect(),
-    scale: (end * image.getBoundingClientRect().width) / width,
+    box: {
+      left: box.left,
+      top: box.top,
+      width: box.width,
+      height: box.height,
+      dx: img.left - box.left + (img.width - box.width) / 2,
+      dy: img.top - box.top + (img.height - box.height) / 2,
+    },
+    scale: img.width / naturalWidth,
   }
 }
 export function capture(
@@ -292,7 +339,9 @@ export function capture(
   if (current) return current
   if (!image.complete || !image.naturalWidth || image.currentSrc !== image.src)
     return
-  return { image, key, box, scale: fit(box, image, fromFit) }
+  const visible = clipped(image, box)
+  if (!visible.width || !visible.height) return
+  return { image, key, box: visible, scale: fit(box, image, fromFit) }
 }
 export function useFlight() {
   let own: gsap.core.Tween | undefined
@@ -306,17 +355,22 @@ export function useFlight() {
   ) {
     stopFlight()
     if (!shot || !to?.isConnected || !canAnimate()) return
-    const b = to.getBoundingClientRect()
-    // The drawer and the photo enter concurrently. Aim at its resting slot.
-    const drawer = to.closest('.drawer')
-    if (drawer) b.x -= Number(gsap.getProperty(drawer, 'x'))
-    if (!b.width || !b.height || b.bottom <= 0 || b.top >= innerHeight) return
+    const full = to.getBoundingClientRect()
+    if (to.classList.contains('hero')) {
+      full.x += to.clientLeft
+      full.y += to.clientTop
+      full.width = to.clientWidth
+      full.height = to.clientHeight
+    }
+    const b = clipped(to, full)
+    if (!b.width || !b.height || b.top + b.height <= 0 || b.top >= innerHeight)
+      return
     const frame = document.createElement('div')
     const image = new Image()
     image.setAttribute('aria-hidden', 'true')
     image.style.pointerEvents = 'none'
     image.src = shot.image.src
-    image.style.objectFit = toFit
+    image.style.objectFit = 'fill'
     frame.className = 'image-flight'
     frame.setAttribute('aria-hidden', 'true')
     Object.assign(frame.style, {
@@ -332,7 +386,7 @@ export function useFlight() {
       frame.showPopover()
     } else (to.closest('dialog') ?? document.body).append(frame)
     to.classList.add('flight-target')
-    const end = fit(b, shot.image, toFit)
+    const end = fit(full, shot.image, toFit)
     const scroll = to.closest('.scroll,.drawer')
     const startTop = scroll?.scrollTop
     const onScroll = () => {
@@ -343,7 +397,7 @@ export function useFlight() {
       frame,
       duration,
       'power3.out',
-      (t) => morph(frame, image, shot.box, b, shot.scale, end, t),
+      (t) => morph(frame, image, shot.box, b, shot.scale, end, t, shot.image),
       () => {
         scroll?.removeEventListener('scroll', onScroll)
         frame.remove()
@@ -355,8 +409,7 @@ export function useFlight() {
       frame,
       image,
       key: shot.key,
-      end,
-      width: b.width,
+      naturalWidth: shot.image.naturalWidth,
       source: shot.image,
       tween: own,
     }
@@ -418,7 +471,7 @@ function visibleFrames(grid: HTMLElement, scroll: HTMLElement) {
     if (!img.width || !size.width) continue
     const mode = grid.classList.contains('masonry') ? 'contain' : 'cover'
     const scale = img.style.transform
-      ? (fit(img, img, mode) * size.width) / img.width
+      ? size.width / img.naturalWidth
       : fit(box, img, mode)
     frames.set(JSON.stringify([card.dataset.path, img.src]), {
       card,
@@ -465,6 +518,7 @@ export function flipVisible(
         })
     }
     if (!moves.length) return
+    for (const { next } of moves) next.img.style.objectFit = 'fill'
     const top = scroll.scrollTop
     const cancel = () => {
       if (scroll.scrollTop !== top) tween.kill()
@@ -488,6 +542,7 @@ export function flipVisible(
       () => {
         scroll.removeEventListener('scroll', cancel)
         for (const { next } of moves) {
+          next.img.style.removeProperty('object-fit')
           for (const el of [next.card, next.frame, next.img, ...next.caption])
             el.style.removeProperty('transform')
         }
@@ -496,4 +551,169 @@ export function flipVisible(
     scroll.addEventListener('scroll', cancel)
     return tween
   }
+}
+
+// Only clamp the axis that runs out of room. The card may be partly hidden
+// behind the sticky toolbar or extend past the bottom of a masonry viewport.
+export function detailPosition(
+  anchor: Box | undefined,
+  w: number,
+  h: number,
+  width: number,
+  height: number,
+) {
+  const gap = w < 960 || h <= 480 ? 12 : 24
+  const cx = anchor ? anchor.left + anchor.width / 2 : w / 2
+  const cy = anchor ? anchor.top + anchor.height / 2 : h / 2
+  return {
+    left: Math.max(gap, Math.min(cx - width / 2, w - gap - width)),
+    top: Math.max(gap, Math.min(cy - height / 2, h - gap - height)),
+  }
+}
+function anchorBox(card?: HTMLElement | null) {
+  if (!card?.isConnected) return
+  const box = clipped(card, card.getBoundingClientRect())
+  if (box.width && box.height) return box
+}
+type Surface = {
+  el: HTMLElement
+  shade: HTMLElement
+  card?: HTMLElement | null
+  box: Box
+  progress: number
+}
+let surface: Surface | undefined
+function paint(
+  s: Surface,
+  base: Box,
+  a: Box,
+  b: Box,
+  t: number,
+  progress: number,
+) {
+  const width = mix(a.width, b.width, t),
+    height = mix(a.height, b.height, t)
+  const left = mix(a.left, b.left, t),
+    top = mix(a.top, b.top, t)
+  const sx = width / base.width,
+    sy = height / base.height
+  s.box = { width, height, left, top }
+  s.progress = progress
+  s.shade.style.opacity = String(progress)
+  s.el.style.transform =
+    'translate(' +
+    (left - base.left) +
+    'px,' +
+    (top - base.top) +
+    'px) scale(' +
+    sx +
+    ',' +
+    sy +
+    ')'
+  const content = s.el.firstElementChild as HTMLElement
+  content.style.transform = 'scale(' + 1 / sx + ',' + 1 / sy + ')'
+  content.style.opacity = String(Math.max(0, progress * 2 - 1))
+}
+function resetSurface(s: Surface, base: Box) {
+  s.box = base
+  s.progress = 1
+  s.el.style.removeProperty('transform')
+  const content = s.el.firstElementChild as HTMLElement
+  content.style.removeProperty('transform')
+  content.style.removeProperty('opacity')
+  s.shade.style.removeProperty('opacity')
+}
+export function mountDetail(el: HTMLDialogElement, card?: HTMLElement | null) {
+  const old = surface
+  const same = old && old.card === card && card
+  const start = same ? old.box : anchorBox(card)
+  const progress = same ? old.progress : 0
+  if (old) {
+    owners.get(old.el)?.kill()
+    old.shade.remove()
+    old.card?.classList.remove('detail-source')
+  }
+  card?.classList.add('detail-source')
+  const shade = document.createElement('div')
+  shade.className = 'detail-shade'
+  shade.setAttribute('aria-hidden', 'true')
+  document.body.append(shade)
+  function position() {
+    owners.get(el)?.kill()
+    const { left, top } = detailPosition(
+      anchorBox(card) ?? start,
+      innerWidth,
+      innerHeight,
+      el.offsetWidth,
+      el.offsetHeight,
+    )
+    el.style.left = left + 'px'
+    el.style.top = top + 'px'
+    return el.getBoundingClientRect()
+  }
+  const base = position()
+  const s: Surface = { el, shade, card, box: base, progress: 1 }
+  surface = s
+  let frame = 0
+  const resize = () => {
+    s.box = position()
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => {
+      if (el.open) s.box = position()
+    })
+  }
+  window.addEventListener('resize', resize)
+  // The child measures the resting hero in the same Vue flush.
+  nextTick(() => {
+    if (!el.open || !canAnimate() || !start || surface !== s) return
+    animate(
+      el,
+      0.24,
+      'power3.out',
+      (t) => paint(s, base, start, base, t, mix(progress, 1, t)),
+      () => resetSurface(s, base),
+    )
+  })
+  return () => {
+    window.removeEventListener('resize', resize)
+    cancelAnimationFrame(frame)
+  }
+}
+export function leaveDetail(
+  el: HTMLElement,
+  done: () => void,
+  card?: HTMLElement,
+) {
+  const s = surface
+  if (!s || s.el !== el) return done()
+  const { box, progress } = s
+  owners.get(el)?.kill()
+  const cleanup = () => {
+    window.removeEventListener('resize', cancel)
+    s.shade.remove()
+    s.card?.classList.remove('detail-source')
+    if (surface === s) surface = undefined
+    done()
+  }
+  const cancel = () => owners.get(el)?.kill()
+  if (!canAnimate()) return cleanup()
+  window.addEventListener('resize', cancel)
+  el.inert = true
+  Object.assign(el.style, {
+    display: 'block',
+    pointerEvents: 'none',
+    zIndex: '5',
+  })
+  const base = el.getBoundingClientRect()
+  const end = anchorBox(card)
+  animate(
+    el,
+    0.2,
+    'power3.out',
+    (t) => {
+      paint(s, base, box, end ?? box, t, progress * (1 - t))
+      if (!end) el.style.opacity = String(1 - t)
+    },
+    cleanup,
+  )
 }

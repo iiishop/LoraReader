@@ -24,11 +24,25 @@ function rewind() {
 </script>
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { motion } from '../composables/motion'
-const props = defineProps<{ label: string; kind?: string }>()
+import { motion, mountDetail } from '../composables/motion'
+const props = defineProps<{
+  label: string
+  kind?: string
+  anchor?: HTMLElement | null
+}>()
 const emit = defineEmits<{ close: [] }>()
 const root = ref<HTMLDialogElement>()
 let tween: ReturnType<typeof motion>
+let release: (() => void) | undefined
+function outside(e: MouseEvent) {
+  const r = root.value!.getBoundingClientRect()
+  if (
+    e.clientX < r.left ||
+    (props.kind === 'model-detail' &&
+      (e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom))
+  )
+    emit('close')
+}
 const token = crypto.randomUUID()
 async function back() {
   if (unwinding || layers.at(-1) !== token || history.state?.layer === token)
@@ -44,13 +58,16 @@ onMounted(() => {
   layers.push(token)
   history.pushState({ layer: token }, '')
   window.addEventListener('popstate', back)
-  if (props.kind === 'drawer') tween = motion(el, { x: 24, opacity: 0 }, 0.24)
+  if (props.kind === 'model-detail') release = mountDetail(el, props.anchor)
+  else if (props.kind === 'drawer')
+    tween = motion(el, { x: 24, opacity: 0 }, 0.24)
   else if (props.kind !== 'viewer')
     tween = motion(el, { scale: 0.97, opacity: 0 }, 0.18)
 })
 onBeforeUnmount(() => {
   layers.splice(layers.indexOf(token), 1)
   window.removeEventListener('popstate', back)
+  release?.()
   tween?.kill()
   root.value?.close()
   rewind()
@@ -67,12 +84,7 @@ onBeforeUnmount(() => {
       }
     "
     @cancel.prevent="emit('close')"
-    @click.self="
-      (e) => {
-        if (e.clientX < (e.target as HTMLElement).getBoundingClientRect().left)
-          emit('close')
-      }
-    "
+    @click.self="outside"
   >
     <slot />
   </dialog>
