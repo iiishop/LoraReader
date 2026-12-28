@@ -293,6 +293,59 @@ def card_legibility(browser, url, app, root, fixture, settle):
                 page.screenshot(
                     path=Path(os.environ["GALLERY_SHOTS"]) / f"{mode}-2.png"
                 )
+    # A viewport intersection alone misses controls behind the sticky header.
+    page.get_by_title("网格", exact=True).click()
+    page.get_by_label("列密度").select_option("紧凑")
+    page.evaluate("document.documentElement.style.fontSize='32px'")
+    buttons = card.locator("..").locator(".quick button")
+    for height in (760, 800):
+        page.set_viewport_size({"width": 1280, "height": height})
+        page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+        settle(page)
+        page.locator(".sort button").focus()
+        page.keyboard.press("Tab")
+        expect(card).to_be_focused()
+        # Reverse into copy with just the outline clipped, then with the
+        # whole button behind the toolbar while previous-image has focus.
+        for key, order, scroll in [
+            ("Tab", [0, 1, 2], 0),
+            ("Shift+Tab", [1, 0], 6),
+            ("Tab", [1], 0),
+            ("Shift+Tab", [0], 72),
+        ]:
+            for index in order:
+                if scroll and index == 0:
+                    page.locator(".scroll").evaluate("(el,y)=>el.scrollTop=y", scroll)
+                    settle(page)
+                page.keyboard.press(key)
+                button = buttons.nth(index)
+                expect(button).to_be_focused()
+                result = button.evaluate("""el=>{
+                  const r=el.getBoundingClientRect(), style=getComputedStyle(el)
+                  const edge=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)
+                  const header=document.querySelector('header').getBoundingClientRect()
+                  const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+                  return {
+                    center:el.contains(hit),
+                    ring:el.matches(':focus-visible') && edge>0 &&
+                      r.top-edge>=header.bottom && r.bottom+edge<=innerHeight &&
+                      r.left-edge>=0 && r.right+edge<=innerWidth,
+                    top:r.top,bottom:r.bottom,toolbar:header.bottom
+                  }
+                }""")
+                if not result["center"] or not result["ring"]:
+                    errors.append((height, key, index, result))
+                if index == 0:
+                    print("copy focus", height, key, result)
+                    if scroll == 6:
+                        assert 4 <= result["top"] - result["toolbar"] <= 6
+                    if scroll == 72:
+                        assert 4 <= result["top"] - result["toolbar"] <= 8
+                    if os.getenv("GALLERY_SHOTS") and key == "Tab":
+                        page.screenshot(
+                            path=Path(os.environ["GALLERY_SHOTS"])
+                            / f"copy-{height}.png"
+                        )
     page.close()
     assert not errors, errors
     print("PASS long path, quick buttons, heat count and preview index")

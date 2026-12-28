@@ -271,7 +271,7 @@ main {
   position: relative;
   padding: 0 var(--pad);
   flex: 1;
-  scroll-padding-top: 145px;
+  scroll-padding-top: var(--sticky-height, 0px);
 }
 header {
   position: sticky;
@@ -460,6 +460,8 @@ img {
   pointer-events: none;
 }
 .quick > button {
+  /* Include the focus outline and leave room for fractional scroll offsets. */
+  scroll-margin-block: 5px;
   position: absolute;
   top: calc(50% - 18px);
   right: 8px;

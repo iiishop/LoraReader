@@ -230,6 +230,7 @@ function measure() {
   const header = s.querySelector('header')!
   const sticky =
     getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0
+  s.style.setProperty('--sticky-height', sticky + 'px')
   width.value = el.clientWidth
   minimum.value = parseFloat(style.getPropertyValue('--minimum')) * rem.value
   gap.value = parseFloat(style.columnGap)
@@ -335,6 +336,11 @@ defineExpose({
     focus(i >= 0 ? i : current.value, true)
   },
 })
+function revealQuickAction(event: FocusEvent) {
+  const button = event.target
+  if (button instanceof HTMLElement && button.matches(':focus-visible'))
+    button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
 function key(e: KeyboardEvent, i: number) {
   const target = neighbor(plan.value.items, i, e.key)
   if (target !== undefined) {
@@ -432,7 +438,11 @@ function key(e: KeyboardEvent, i: number) {
             </small>
           </span>
         </button>
-        <div class="quick" :class="{ short: tile.cover < 124 }">
+        <div
+          class="quick"
+          :class="{ short: tile.cover < 124 }"
+          @focusin="revealQuickAction"
+        >
           <Copy
             compact
             :value="tag(a)"
