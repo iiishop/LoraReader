@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount, nextTick } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import {
   LayoutGrid,
   Columns3,
@@ -66,6 +66,25 @@ function finish() {
 function close() {
   popup.value = ''
 }
+let scrollport: HTMLElement | null
+function anchorMenu() {
+  if (!popup.value || !scrollport || !trigger.value) return
+  const bounds = scrollport.getBoundingClientRect()
+  const r = trigger.value.getBoundingClientRect()
+  if (
+    r.bottom <= bounds.top ||
+    r.top >= bounds.bottom ||
+    r.right <= bounds.left ||
+    r.left >= bounds.right
+  )
+    return close()
+  const el = box.value?.querySelector<HTMLElement>('.menu:not([inert])')
+  if (el) position(el)
+}
+onMounted(() => {
+  scrollport = box.value!.closest('.scroll')
+  scrollport?.addEventListener('scroll', anchorMenu)
+})
 window.addEventListener('resize', close)
 function outside(e: Event) {
   if (
@@ -76,6 +95,7 @@ function outside(e: Event) {
 }
 document.addEventListener('pointerdown', outside)
 onBeforeUnmount(() => {
+  scrollport?.removeEventListener('scroll', anchorMenu)
   window.removeEventListener('resize', close)
   clearTimeout(timer)
   document.removeEventListener('pointerdown', outside)

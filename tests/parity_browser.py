@@ -216,6 +216,61 @@ def parity(page, url, app, root):
     print("PASS cancel, real 409, revision refresh, double submit and image isolation")
 
 
+def responsive_navigation(page):
+    menu = page.locator("main > .mobile")
+    brand = page.locator(".brand")
+    for width, height in [(720, 450), (640, 380), (540, 340)]:
+        page.set_viewport_size({"width": width, "height": height})
+        menu.press("Enter")
+        expect(brand).to_be_focused()
+        expect(page.locator("main")).to_have_js_property("inert", True)
+        page.keyboard.press("Tab")
+        expect(button(page, "全部 LoRA")).to_be_focused()
+        row = page.locator(".folder").first
+        row.focus()
+        assert row.evaluate("""e=>{
+            const r=e.getBoundingClientRect()
+            return r.top>=0 && r.bottom<=innerHeight && e.clientHeight<=e.closest('.tree').clientHeight
+        }""")
+        page.keyboard.press("Escape")
+        expect(menu).to_be_focused()
+
+    trigger = page.locator(".conditions .mobile")
+    trigger.click()
+    popup = page.locator(".menu")
+    popup.get_by_label("SDXL", exact=True).check()
+    assert popup.evaluate("e=>{e.scrollTop=50;return e.scrollTop>0}")
+    expect(popup).to_be_visible()
+    scroll = page.locator("main > .scroll")
+    assert scroll.evaluate("e=>{e.scrollTop=40;return e.scrollTop===40}")
+    page.wait_for_function("""()=>{
+       const t=document.querySelector('.conditions .mobile').getBoundingClientRect()
+       const m=document.querySelector('.menu').getBoundingClientRect()
+       return Math.abs(t.bottom+4-m.top)<1 || Math.abs(t.top-4-m.bottom)<1
+    }""")
+    scroll.evaluate("e=>e.scrollTop=230")
+    expect(popup).to_have_count(0)
+    scroll.evaluate("e=>e.scrollTop=0")
+    expect(trigger).to_contain_text("1")
+    button(page, "清空筛选").first.click()
+    for width in (1280, 1080):
+        page.set_viewport_size({"width": width, "height": 760})
+        if width == 1080:
+            expect(brand).to_have_attribute("aria-expanded", "false")
+            brand.click()
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        settle(page)
+        assert page.locator("aside").evaluate("""e=>{
+          const r=s=>e.querySelector(s).getBoundingClientRect()
+          return r('.brand strong').right<=e.getBoundingClientRect().right &&
+            Math.abs(r('.plate').top-r('[aria-current]').top)<1 &&
+            Math.abs(r('.plate').height-r('[aria-current]').height)<1
+        }""")
+        page.evaluate("document.documentElement.style.fontSize=''")
+    page.keyboard.press("Escape")
+    print("PASS overlay focus, short rail, anchored menu scroll and 200% brand/plate")
+
+
 def motion_feedback(page, root):
     page.set_viewport_size({"width": 1440, "height": 900})
     page.reload()
@@ -247,6 +302,14 @@ def motion_feedback(page, root):
     branch.focus()
     page.set_viewport_size({"width": 1080, "height": 680})
     expect(brand).to_be_focused()
+    # Collapsed rail disappears entirely on mobile. Exercise both directions
+    # before opening the overlay, whose focus path is different.
+    menu_button = page.locator("main > .mobile")
+    expect(brand).to_have_attribute("aria-expanded", "false")
+    page.set_viewport_size({"width": 720, "height": 450})
+    expect(menu_button).to_be_focused()
+    page.set_viewport_size({"width": 1080, "height": 680})
+    expect(brand).to_be_focused()
     left = page.locator("main").bounding_box()["x"]
     brand.click()
     expect(branch).to_be_visible()
@@ -254,6 +317,7 @@ def motion_feedback(page, root):
     branch.focus()
     page.set_viewport_size({"width": 720, "height": 450})
     expect(page.locator("main > .mobile")).to_be_focused()
+    responsive_navigation(page)
     page.set_viewport_size({"width": 1440, "height": 900})
     expect(branch).to_be_visible()
     search = page.get_by_role("searchbox")
@@ -296,6 +360,20 @@ def motion_feedback(page, root):
         "PASS rail reversal, tree, breakpoint focus, menu flip/exit, layout plate and digit policy"
     )
 
+    quick = page.locator(".quick .copy").first
+    page.locator(".card").first.hover()
+    page.evaluate("""()=>Object.defineProperty(navigator,'clipboard',{configurable:true,
+      value:{writeText:()=>new Promise(resolve=>window.releaseCopy=resolve)}})""")
+    width = quick.evaluate("e=>e.offsetWidth")
+    quick.click()
+    expect(quick).to_have_attribute("aria-busy", "true")
+    assert quick.evaluate("e=>e.offsetWidth") == width
+    page.evaluate("releaseCopy()")
+    expect(quick).to_contain_text("已复制")
+    assert quick.evaluate("e=>e.offsetWidth") == width
+    expect(quick.locator("small")).to_have_count(0)
+    assert quick.evaluate("e=>e.offsetWidth") == width
+    print("PASS compact copy width through pending, success and idle", width)
     side = root / "Night Street.json"
     side.write_text(
         json.dumps(
@@ -351,12 +429,26 @@ def motion_feedback(page, root):
       })
     }""")
     scan = button(page, "重新扫描")
-    scan.click()
+    page.set_viewport_size({"width": 1280, "height": 760})
+    held = []
+    page.route("**/scan-all-loras?force=1", lambda route: held.append(route), times=1)
+    top = scan.evaluate("e=>e.getBoundingClientRect().top")
+    with page.expect_request("**/scan-all-loras?force=1"):
+        scan.click()
+    expect(page.locator(".desk [role=status]")).to_contain_text("更新中")
+    expect(page.locator(".banner")).to_have_count(0)
+    assert (
+        page.locator(".desk .push").first.evaluate("e=>e.getBoundingClientRect().top")
+        == top
+    )
+    held.pop().continue_()
     expect(page.locator(".desk > .line")).to_contain_text("8 枚")
     expect(page.locator(".findings")).not_to_contain_text(first)
+    assert scan.evaluate("e=>e.getBoundingClientRect().top") == top
     page.wait_for_function(
         "seen.has('bar') && seen.has('.findings article:not([inert])')"
     )
+    print("PASS stable rescan top", top)
     page.route("**/scan-all-loras?force=1", lambda r: r.abort(), times=1)
     scan.click()
     expect(page.locator(".banner.danger")).to_contain_text("仍显示上次扫描结果")
@@ -389,6 +481,65 @@ def motion_feedback(page, root):
     )
 
 
+def retry_after_library_change(page, url, app, root):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    other = root.parent / "other-window"
+    fixture(root, "mist", 6)
+    fixture(other, "new", 2)
+    client = app.test_client()
+    assert client.post("/config", json={"lora_path": str(root)}).status_code == 200
+    page.goto(url)
+    count = page.locator(".title b")
+    expect(count).to_have_text("6")
+    second = page.context.browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        second.goto(url)
+        button(second, "设置").click()
+        second.locator(".setup input").fill(str(other))
+        mist(page)
+        button(page, "编辑").click()
+        page.get_by_label("可用于 Illustrious").check()
+
+        # Hold the original post-save refresh until a second window has
+        # committed its switch. All responses come from the same real server.
+        def switch(route):
+            button(second, "切换目录").click()
+            expect(second.locator(".title b")).to_have_text("2")
+            route.continue_()
+
+        writes = []
+
+        def record(request):
+            if request.method != "GET":
+                writes.append(urlsplit(request.url).path)
+
+        page.on("request", record)
+        page.route("**/config", switch, times=1)
+        button(page, "保存").click()
+        alert = page.locator(".banner.danger")
+        expect(alert).to_contain_text("其他窗口")
+        expect(count).to_have_text("6")
+        page.get_by_title("关闭详情").click()
+        dismiss = button(page, "放弃修改")
+        settle(page)
+        if dismiss.is_visible():
+            dismiss.click()
+        expect(page.locator(".model-detail")).to_have_count(0)
+        with page.expect_response("**/config") as response:
+            button(alert, "重试").click()
+        assert (
+            response.value.json()["library_id"]
+            == client.get("/config").json["library_id"]
+        )
+        expect(count).to_have_text("2")
+        expect(alert).to_have_count(0)
+        assert writes == ["/api/update-config"], writes
+        page.remove_listener("request", record)
+        print("PASS one retry adopts the current library without replaying the save")
+    finally:
+        second.close()
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -409,6 +560,12 @@ def run():
                     Path(tmp) / "library",
                 )
                 motion_feedback(page, Path(tmp) / "library")
+                retry_after_library_change(
+                    page,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "original",
+                )
                 assert not errors, errors
                 browser.close()
             finally:

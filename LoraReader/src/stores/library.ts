@@ -48,9 +48,12 @@ export function notify(text: string) {
   notices.value = [...notices.value.slice(-2), { id: ++serial, text }]
 }
 export const scanAction = ref('')
-let retryArgs: [boolean, string?, string?] = [false]
+// expected belongs to the originating write. A manual refresh must adopt
+// the current configuration, even if another window switched libraries.
+let retryArgs: { force: boolean; path?: string } = { force: false }
 export function retryScan() {
-  if (!busy.value) return scan(...retryArgs, 'retry')
+  if (!busy.value)
+    return scan(retryArgs.force, retryArgs.path, undefined, 'retry')
 }
 let generation = 0
 export async function scan(
@@ -60,7 +63,7 @@ export async function scan(
   action = path ? 'path' : force ? 'force' : '',
 ) {
   scanAction.value = action
-  retryArgs = [force, path, expected]
+  retryArgs = { force, path }
   const turn = ++generation
   busy.value = path ? '正在切换目录' : '正在扫描'
   problem.value = ''
@@ -69,7 +72,7 @@ export async function scan(
       await request('config', '', { lora_path: path })
       if (turn !== generation) return
       // A later read failure must not replay a committed directory change.
-      retryArgs = [force, undefined, expected]
+      retryArgs = { force }
     }
     const config = await request<Settings>('config')
     if (turn !== generation) return

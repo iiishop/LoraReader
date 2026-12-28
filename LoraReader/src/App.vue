@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
+import {
+  computed,
+  ref,
+  shallowRef,
+  onBeforeUnmount,
+  nextTick,
+  watch,
+} from 'vue'
 import { FolderOpen, RefreshCw, Menu, Loader } from 'lucide-vue-next'
 import {
   leaveDetail,
@@ -49,7 +56,42 @@ const dismiss = exitAt(8, 0.16)
 const mobile = matchMedia('(max-width:959px)')
 const spacious = matchMedia('(min-width:1400px)')
 const wide = matchMedia('(min-width:1200px)'),
+  desktop = ref(wide.matches),
+  narrow = ref(mobile.matches),
   expanded = ref(wide.matches)
+const overlay = computed(
+  () => !!library.value && !desktop.value && expanded.value,
+)
+const menuButton = ref<HTMLButtonElement>()
+let source: HTMLElement | null = null
+function toggleSidebar() {
+  if (!expanded.value && !desktop.value)
+    source =
+      document.activeElement === document.body
+        ? null
+        : (document.activeElement as HTMLElement)
+  expanded.value = !expanded.value
+}
+function focusToggle() {
+  document.querySelector<HTMLElement>('aside .brand')?.focus()
+}
+watch(
+  overlay,
+  (open) => {
+    // The child's v-show hook must commit before the button can take focus.
+    if (open)
+      nextTick(() => {
+        if (overlay.value) focusToggle()
+      })
+    else {
+      if (source?.isConnected && source.getClientRects().length) source.focus()
+      else if (narrow.value) menuButton.value?.focus()
+      else focusToggle()
+      source = null
+    }
+  },
+  { flush: 'post' },
+)
 function snap() {
   const rail = document.querySelector('aside')
   rail?.setAttribute('data-snap', '')
@@ -59,14 +101,21 @@ function snap() {
   })
 }
 function resize() {
+  // Vue owns visibility on both sides of this breakpoint. CSS display:none
+  // would blur the outgoing control before matchMedia can inspect focus.
   const active = document.activeElement
-  const rail = document.querySelector('aside')
-  if (mobile.matches && rail?.contains(active))
-    document.querySelector<HTMLElement>('main > .mobile')?.focus()
-  else if (active?.matches('main > .mobile'))
-    rail?.querySelector<HTMLElement>('.brand')?.focus()
-  expanded.value = wide.matches
+  const transfer = mobile.matches
+    ? active?.closest('aside')
+    : active === menuButton.value
+  narrow.value = mobile.matches
+  desktop.value = wide.matches
+  expanded.value = desktop.value
   snap()
+  if (transfer)
+    nextTick(() => {
+      if (narrow.value) menuButton.value?.focus()
+      else focusToggle()
+    })
 }
 spacious.addEventListener('change', snap)
 wide.addEventListener('change', resize)
@@ -206,11 +255,20 @@ function keys(e: KeyboardEvent) {
   )
     return
   if (e.key === 'Escape' && !wide.matches) expanded.value = false
+  if (overlay.value && e.key === 'Tab') {
+    const first = document.querySelector<HTMLElement>('aside .brand')
+    const last = document.querySelector<HTMLElement>('aside .settings')
+    if (document.activeElement === (e.shiftKey ? first : last)) {
+      e.preventDefault()
+      const target = e.shiftKey ? last : first
+      target?.focus()
+    }
+  }
   if (!library.value) return
   if (!e.ctrlKey && !e.metaKey) return
   if (e.key.toLowerCase() === 'b') {
     e.preventDefault()
-    expanded.value = !expanded.value
+    toggleSidebar()
   }
   if (e.key.toLowerCase() === 'k') {
     e.preventDefault()
@@ -231,21 +289,27 @@ scan()
     <div v-if="library && expanded" class="shade" @click="expanded = false" />
     <Sidebar
       v-if="library"
+      v-show="!narrow || expanded"
       :open="expanded"
-      @toggle="expanded = !expanded"
+      @toggle="toggleSidebar"
       @navigate="navigate"
     />
-    <main>
+    <main :inert="overlay">
       <button
-        v-if="library"
+        v-if="library && narrow"
+        ref="menuButton"
         class="mobile"
         title="展开侧栏"
-        @click="expanded = true"
+        @click="toggleSidebar"
       >
         <Menu />
         菜单
       </button>
-      <div v-if="busy || picking" class="banner" role="status">
+      <div
+        v-if="(busy || picking) && page !== '库体检'"
+        class="banner"
+        role="status"
+      >
         {{ busy || '正在选择目录' }}
         <span v-if="assets.length">· 更新中</span>
       </div>
@@ -371,7 +435,13 @@ scan()
         />
       </Layer>
     </Transition>
-    <div class="notices" :key="library" v-reflow="notices" role="status">
+    <div
+      class="notices"
+      :inert="overlay"
+      :key="library"
+      v-reflow="notices"
+      role="status"
+    >
       <TransitionGroup :css="false" @leave="dismiss">
         <div data-shift v-for="n in notices" :key="n.id">
           <Toast @dismiss="notices = notices.filter((x) => x !== n)">

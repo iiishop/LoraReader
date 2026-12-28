@@ -140,9 +140,9 @@ function filter(name: string) {
   <section class="desk">
     <div class="line">
       <h1>库体检</h1>
-      <span class="muted" :role="busy ? undefined : 'status'">
+      <span class="muted" role="status">
         {{
-          busy ||
+          (busy && assets.length ? busy + ' · 更新中' : busy) ||
           (loading
             ? '正在读取体检'
             : error

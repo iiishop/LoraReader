@@ -82,6 +82,7 @@ async function copy() {
     v-bind="$attrs"
     type="button"
     class="copy"
+    :class="{ compact }"
     ref="button"
     :aria-busy="state === 'pending'"
     :title="(label || '复制') + ' ' + value"

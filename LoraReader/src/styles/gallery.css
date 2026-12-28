@@ -342,6 +342,7 @@ dialog,
   border-radius: 12px;
 }
 .menu {
+  overscroll-behavior: contain;
   position: fixed;
   z-index: 5;
   overflow: auto;
@@ -473,6 +474,9 @@ img {
 }
 .quick > .copy {
   top: 8px;
+}
+.copy.compact {
+  padding: 6px;
 }
 .copy {
   position: relative;
@@ -649,7 +653,7 @@ summary {
 .toast > svg {
   color: #88dcc4;
 }
-.mobile,
+.conditions .mobile,
 .shade {
   display: none;
 }
@@ -732,12 +736,11 @@ summary {
     --pad: 12px;
     --minimum: 12.5;
   }
-  aside:not(.open),
   .wide,
   .notices > [data-shift]:not(:last-child) {
     display: none;
   }
-  .mobile {
+  .conditions .mobile {
     display: inline-flex;
   }
   main > .mobile {
@@ -959,6 +962,9 @@ aside > button {
 aside .navlabel {
   flex: none;
   pointer-events: none;
+  max-width: calc(var(--nav) - 70px);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 aside:not(.open) .navlabel {
   display: inline;
@@ -1042,9 +1048,17 @@ aside button:not([aria-current]) {
     margin-left: 64px;
   }
 }
-@media (max-height: 350px) {
+@media (max-height: 480px) {
+  aside .tree {
+    flex: none;
+    overflow: visible;
+  }
+  aside:not(.open) .navlabel {
+    display: none;
+  }
   aside {
-    overflow: auto;
+    overflow: hidden auto;
+    scroll-padding-block: 6px;
     background: var(--panel);
   }
 }

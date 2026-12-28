@@ -215,20 +215,32 @@ export function useSelection(
   return {
     mounted(root) {
       place(root, true)
-      let width = root.clientWidth
+      let width = root.clientWidth,
+        height = root.clientHeight
       observer = new ResizeObserver(() => {
-        if (width === root.clientWidth) return
+        if (
+          !root.matches('aside') &&
+          width === root.clientWidth &&
+          height === root.clientHeight
+        )
+          return
+        height = root.clientHeight
         width = root.clientWidth
         // A user collapse is already animating to this width. A breakpoint
         // changes the button dimensions independently of Vue.
         const plate = root.querySelector<HTMLElement>(':scope > .plate')
         if (
           !root.matches('aside') ||
-          plate?.offsetWidth !== previous?.offsetWidth
+          plate?.offsetWidth !== previous?.offsetWidth ||
+          plate?.offsetHeight !== previous?.offsetHeight ||
+          plate?.offsetTop !== previous?.offsetTop
         )
           place(root, true)
       })
       observer.observe(root)
+      if (root.matches('aside'))
+        for (const button of root.querySelectorAll(':scope > button'))
+          observer.observe(button)
     },
     updated(root, binding) {
       if (binding.value !== binding.oldValue) place(root)
