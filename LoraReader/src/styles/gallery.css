@@ -350,7 +350,7 @@ dialog,
   position: fixed;
   z-index: 5;
   overflow: auto;
-  width: min(252px, 90vw);
+  width: min(15.75rem, 90vw);
   padding: 12px;
   transform-origin: top left;
 }
@@ -360,6 +360,10 @@ dialog,
 .menu label {
   border-radius: 6px;
   padding: 4px;
+}
+.menu .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .grid {
   position: relative;
@@ -766,7 +770,10 @@ summary {
   }
 }
 @media (max-height: 480px) {
-  header,
+  /* Scroll with the list while keeping the filter menu above virtual cards. */
+  header {
+    position: relative;
+  }
   .close-detail {
     position: static;
   }

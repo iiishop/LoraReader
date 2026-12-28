@@ -28,6 +28,79 @@ def capture(page, label):
         page.set_viewport_size({"width": 1440, "height": 900})
 
 
+def filter_layout(page):
+    def shot(width, state):
+        if folder := os.getenv("FILTER_SHOTS"):
+            page.screenshot(path=Path(folder) / f"{width}-{state}.png")
+
+    errors = []
+    menu = page.locator(".menu")
+    count = page.locator(".title b")
+    for width, height in [
+        (540, 340),
+        (640, 380),
+        (720, 450),
+        (1080, 680),
+        (1280, 760),
+        (1440, 900),
+    ]:
+        short = height <= 480
+        page.set_viewport_size({"width": width, "height": height})
+        page.reload()
+        if not short:
+            page.evaluate("document.documentElement.style.fontSize='200%'")
+        expect(count).to_have_text("7")
+        settle(page)
+        trigger = (
+            page.locator(".conditions .mobile") if short else button(page, "基模型")
+        )
+        trigger.click()
+        expect(menu).to_be_focused()
+        if short:
+            target = menu.get_by_label("Illustrious", exact=True)
+            for _ in range(menu.locator("input").count()):
+                page.keyboard.press("Tab")
+                if target.evaluate("el=>el===document.activeElement"):
+                    break
+            expect(target).to_be_focused()
+            settle(page)
+            shot(width, "focus")
+            if not target.evaluate("""el=>{
+                const r=el.getBoundingClientRect()
+                return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el
+            }"""):
+                errors.append((width, "obscured checkbox"))
+                continue
+            target.check()
+            expect(count).to_have_text("1")
+            menu.get_by_label("MOSS", exact=True).check()
+            expect(count).to_have_text("2")
+            expect(page.locator(".drawer")).to_have_count(0)
+            expect(count.locator("i")).to_have_css("transform", "none")
+            shot(width, "selected")
+        else:
+            badge = menu.get_by_text("SDXL-AnimalPony", exact=True)
+            badge.scroll_into_view_if_needed()
+            settle(page)
+            shot(width, "family")
+            dims = badge.evaluate("el=>[el.scrollWidth,el.clientWidth]")
+            if dims[0] > dims[1] + 1:
+                errors.append((width, "clipped badge", dims))
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+        expect(trigger).to_be_focused()
+        trigger.click()
+        expect(menu).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+    assert not errors, errors
+    page.reload()
+    expect(count).to_have_text("7")
+    print(
+        "PASS short window filter hit targets, keyboard return and 200% family badges"
+    )
+
+
 def parity(page, url, app, root):
     fixture(root, "mist", 6)
     (root / "B/nested/Peak.safetensors").write_bytes(
@@ -89,6 +162,7 @@ def parity(page, url, app, root):
     page.get_by_text("兼容备注 · 可用于 Illustrious").scroll_into_view_if_needed()
     capture(page, "detail")
     page.get_by_title("关闭详情").click()
+    filter_layout(page)
     button(page, "基模型").click()
     page.get_by_label("Illustrious", exact=True).check()
     expect(count).to_have_text("1")
