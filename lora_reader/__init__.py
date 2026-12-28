@@ -248,12 +248,19 @@ def create_app(state=None):
     def configuration():
         if request.method in ("GET", "HEAD"):
             return {**settings(), "desktop": bool(app.config.get("PICK_FOLDER"))}
-        base = payload().get("lora_path")
-        if (
-            not isinstance(base, str)
-            or not Path(base).is_absolute()
-            or not Path(base).is_dir()
-        ):
+        data = payload()
+        base = data.get("lora_path")
+        if not isinstance(base, str):
+            raise BadRequest("Invalid library")
+        # prepare() holds the library lock through save(). An empty ID
+        # means no selection yet, while an omitted ID is unconditional.
+        if "expected_library_id" in data:
+            expected = data["expected_library_id"]
+            if not isinstance(expected, str):
+                raise BadRequest("Invalid library ID")
+            if expected != (settings().get("library_id") or ""):
+                raise Conflict("Library changed")
+        if not Path(base).is_absolute() or not Path(base).is_dir():
             raise BadRequest("Invalid library")
         if (state / "pending.json").exists():
             previous = Path(load(config)["lora_path"])

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { RefreshCw, Images, FilePenLine, Files } from 'lucide-vue-next'
+import { computed, ref, watch, shallowRef } from 'vue'
+import { Loader, RefreshCw, Images, FilePenLine, Files } from 'lucide-vue-next'
 import {
   assets,
+  problem,
   busy,
   library,
   filters,
@@ -11,6 +12,12 @@ import {
   scan,
 } from '../stores/library'
 import { request, type Asset } from '../api'
+import {
+  useSelection,
+  rollDigits,
+  vReflow,
+  exitAt,
+} from '../composables/motion'
 import { useLatest } from '../composables/latest'
 import Badge, { style } from '../components/Badge.vue'
 
@@ -22,7 +29,13 @@ type Health = {
   duplicates: string[][]
 }
 const emit = defineEmits<{ repair: [asset: Asset, field: string] }>()
-const { data, load, error, loading } = useLatest<Health>()
+const { data: snapshot, load, error, loading } = useLatest<Health>()
+// The parent keys this component by library. Keep the last successful
+// snapshot mounted across same-library refreshes for focus and reflow.
+const data = shallowRef<Health>()
+const vGroup = useSelection('[aria-pressed=true]')
+const leaveRow = exitAt(-4, 0.12)
+const tabs = ref<HTMLElement>()
 const group = ref(0),
   limit = ref(50),
   list = ref<HTMLElement>()
@@ -54,7 +67,7 @@ let restoring = false,
   origin: HTMLElement | null = null
 function repair(path: string, field: string) {
   const a = byPath.value.get(path)
-  if (!a || !list.value || busy.value) return
+  if (!a || !list.value || busy.value || loading.value || error.value) return
   origin = document.activeElement as HTMLElement
   position = list.value.scrollTop
   anchor = [...list.value.querySelectorAll('button')].indexOf(
@@ -63,7 +76,7 @@ function repair(path: string, field: string) {
   emit('repair', a, field)
 }
 function restore() {
-  if (loading.value) {
+  if (busy.value || loading.value) {
     restoring = true
     return
   }
@@ -71,15 +84,18 @@ function restore() {
   const el = list.value
   if (!el) return
   el.scrollTop = position
-  const buttons = el.querySelectorAll('button')
-  const target = origin?.isConnected
-    ? origin
-    : buttons[Math.min(anchor, buttons.length - 1)] || el
+  const buttons = el.querySelectorAll<HTMLButtonElement>(
+    'button:not(article[inert] button)',
+  )
+  const target =
+    origin?.isConnected && !origin.closest('[inert]')
+      ? origin
+      : buttons[Math.min(anchor, buttons.length - 1)] || el
   target.focus({ preventScroll: true })
   target.scrollIntoView({ block: 'nearest' })
 }
 watch(
-  loading,
+  [loading, busy, data],
   () => {
     if (restoring) restore()
   },
@@ -89,6 +105,27 @@ defineExpose({ restore })
 function refresh() {
   load(() => request<Health>('health', library.value))
 }
+watch(
+  snapshot,
+  (result) => {
+    if (result) data.value = result
+  },
+  { flush: 'sync' },
+)
+watch(
+  groups,
+  (current, old) => {
+    tabs.value?.querySelectorAll('b').forEach((el, i) => {
+      rollDigits(
+        el.querySelectorAll('i'),
+        String(old[i].rows.length),
+        String(current[i].rows.length),
+        !old.some((g) => g.rows.length),
+      )
+    })
+  },
+  { flush: 'post' },
+)
 watch(revision, refresh, { immediate: true })
 watch(group, () => {
   limit.value = 50
@@ -105,20 +142,29 @@ function filter(name: string) {
       <h1>库体检</h1>
       <span class="muted" role="status">
         {{
-          busy || (loading ? '正在读取' : error ? '读取失败' : '最近扫描完成')
+          (busy && assets.length ? busy + ' · 更新中' : busy) ||
+          (loading
+            ? '正在读取体检'
+            : error
+              ? '读取失败'
+              : problem
+                ? '扫描失败'
+                : '体检完成')
         }}
-        · {{ assets.length }} 枚
+        <template v-if="!busy && !loading && !problem"
+          >· {{ assets.length }} 枚</template
+        >
       </span>
       <button class="push" :disabled="!!busy || loading" @click="scan(true)">
-        <RefreshCw />
-        重新扫描
+        <component :is="busy ? Loader : RefreshCw" class="scan-icon" />
+        {{ busy || '重新扫描' }}
       </button>
     </div>
     <p v-if="error" role="alert">
-      未能读取体检结果 · {{ error }}
+      未能读取体检结果 · {{ error }} {{ data ? '· 仍显示上次体检结果' : '' }}
       <button @click="refresh">重试</button>
     </p>
-    <div v-else-if="data" class="report">
+    <div v-if="data" class="report">
       <section class="surface">
         <h2>基模型分布</h2>
         <p v-if="!total">未找到模型</p>
@@ -129,11 +175,15 @@ function filter(name: string) {
           @click="filter(name)"
         >
           <span>{{ name }}</span>
-          <span>{{ n }} 枚 · {{ +((100 * n) / total).toFixed(1) }}%</span>
+          <span
+            >{{ n }} 枚 ·
+            {{ total ? +((100 * n) / total).toFixed(1) : 0 }}%</span
+          >
           <i>
             <b
               :style="{
-                width: (100 * n) / total + '%',
+                transform: 'scaleX(' + (total ? n / total : 0) + ')',
+                transition: !total ? 'none' : undefined,
                 background: style(name).color,
               }"
             />
@@ -141,7 +191,8 @@ function filter(name: string) {
         </button>
       </section>
       <section class="surface issues">
-        <div class="line">
+        <div class="line" ref="tabs" v-group="[group, data]">
+          <span class="plate" />
           <button
             v-for="(g, i) in groups"
             :key="i"
@@ -149,7 +200,12 @@ function filter(name: string) {
             @click="group = i"
           >
             <component :is="g.icon" />
-            {{ g.name }} {{ g.rows.length }}{{ i === 2 ? ' 组' : '' }}
+            {{ g.name }}
+            <b
+              ><i v-for="(digit, j) in String(g.rows.length)" :key="j">{{
+                digit
+              }}</i></b
+            >{{ i === 2 ? ' 组' : '' }}
           </button>
         </div>
         <p class="muted">
@@ -159,52 +215,63 @@ function filter(name: string) {
               : '同一模型可能有多项问题'
           }}
         </p>
-        <div class="findings" tabindex="-1" ref="list">
+        <div
+          class="findings"
+          :inert="!!error || loading || !!busy"
+          v-reflow="data"
+          tabindex="-1"
+          ref="list"
+        >
           <p v-if="!groups[group].rows.length">本次扫描未发现这类问题</p>
-          <article
-            v-for="(paths, i) in groups[group].rows.slice(0, limit)"
-            :key="paths[0]"
+          <TransitionGroup :css="false" :key="group" @leave="leaveRow"
+            ><article
+              data-shift
+              v-for="(paths, i) in groups[group].rows.slice(0, limit)"
+              :key="paths[0]"
+            >
+              <strong v-if="group === 2">
+                第 {{ i + 1 }} 组 · {{ paths.length }} 枚
+              </strong>
+              <div v-for="p in paths" :key="p" class="line finding">
+                <template v-if="byPath.has(p)">
+                  <div>
+                    <strong>{{ byPath.get(p)!.base_name }}</strong>
+                    <Badge :name="byPath.get(p)!.metadata.base_model" />
+                    <br />
+                    <code>{{ p }}</code>
+                    <small v-if="group === 2">
+                      · {{ byPath.get(p)!.file_size.toLocaleString() }} B
+                    </small>
+                  </div>
+                  <div class="line push">
+                    <button v-if="group === 0" @click="repair(p, 'preview')">
+                      补预览
+                    </button>
+                    <template v-else-if="group === 1">
+                      <button
+                        v-if="triggers.has(p)"
+                        title="缺触发词"
+                        @click="repair(p, 'trigger')"
+                      >
+                        补触发词
+                      </button>
+                      <button
+                        v-if="notes.has(p)"
+                        title="缺备注"
+                        @click="repair(p, 'note')"
+                      >
+                        补备注
+                      </button>
+                    </template>
+                    <button v-else @click="repair(p, 'detail')">
+                      查看详情
+                    </button>
+                  </div>
+                </template>
+                <template v-else>{{ p }} · 请重新扫描</template>
+              </div>
+            </article></TransitionGroup
           >
-            <strong v-if="group === 2">
-              第 {{ i + 1 }} 组 · {{ paths.length }} 枚
-            </strong>
-            <div v-for="p in paths" :key="p" class="line finding">
-              <template v-if="byPath.has(p)">
-                <div>
-                  <strong>{{ byPath.get(p)!.base_name }}</strong>
-                  <Badge :name="byPath.get(p)!.metadata.base_model" />
-                  <br />
-                  <code>{{ p }}</code>
-                  <small v-if="group === 2">
-                    · {{ byPath.get(p)!.file_size.toLocaleString() }} B
-                  </small>
-                </div>
-                <div class="line push">
-                  <button v-if="group === 0" @click="repair(p, 'preview')">
-                    补预览
-                  </button>
-                  <template v-else-if="group === 1">
-                    <button
-                      v-if="triggers.has(p)"
-                      title="缺触发词"
-                      @click="repair(p, 'trigger')"
-                    >
-                      补触发词
-                    </button>
-                    <button
-                      v-if="notes.has(p)"
-                      title="缺备注"
-                      @click="repair(p, 'note')"
-                    >
-                      补备注
-                    </button>
-                  </template>
-                  <button v-else @click="repair(p, 'detail')">查看详情</button>
-                </div>
-              </template>
-              <template v-else>{{ p }} · 请重新扫描</template>
-            </div>
-          </article>
           <button v-if="groups[group].rows.length > limit" @click="limit += 50">
             显示更多
           </button>

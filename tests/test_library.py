@@ -1201,3 +1201,55 @@ def test_legacy_cache_with_invalid_trigger(library, monkeypatch):
     (root / "fox.json").unlink()
     assert scan(c)[0]["metadata"]["error"] == "invalid_header"
     assert scan(c, q="old") == []
+
+
+def test_config_conditional_switch(tmp_path):
+    client = create_app(tmp_path / "state").test_client()
+    target = {"lora_path": str(tmp_path)}
+    first = client.post("/config", json={**target, "expected_library_id": ""})
+    assert first.status_code == 200
+    expected = first.json["library_id"]
+    # An explicit selection remains unconditional and rotates the ID even
+    # when selecting the same directory.
+    replay = client.post("/config", json=target)
+    assert replay.status_code == 200
+    assert replay.json["library_id"] != expected
+    for stale in ("", expected):
+        result = client.post("/config", json={**target, "expected_library_id": stale})
+        assert result.status_code == 409
+        assert result.json == {"error": "Library changed"}
+    matched = client.post(
+        "/config", json={**target, "expected_library_id": replay.json["library_id"]}
+    )
+    assert matched.status_code == 200
+    assert matched.json["library_id"] != replay.json["library_id"]
+
+
+def test_config_stale_switch_has_no_side_effects(library):
+    root, state, client = library
+    before = client.get("/config").json
+    config = (state / "config.json").read_bytes()
+    pending = state / "pending.json"
+    pending.write_bytes(b"unreadable")
+    for target in (root / "dst", root / "missing"):
+        response = client.post(
+            "/api/config",
+            json={"lora_path": str(target), "expected_library_id": "stale"},
+        )
+        assert response.status_code == 409
+        assert response.json == {"error": "Library changed"}
+    assert pending.read_bytes() == b"unreadable"
+    assert (state / "config.json").read_bytes() == config
+    assert client.get("/config").json == before
+
+
+@pytest.mark.parametrize("invalid", [None, False, 0, [], {}])
+def test_config_rejects_non_string_preconditions(library, invalid):
+    root, _, client = library
+    before = client.get("/config").json
+    for path, expected in [(str(root), invalid), (invalid, "stale")]:
+        result = client.post(
+            "/config", json={"lora_path": path, "expected_library_id": expected}
+        )
+        assert result.status_code == 400
+    assert client.get("/config").json == before

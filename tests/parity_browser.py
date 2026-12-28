@@ -216,6 +216,543 @@ def parity(page, url, app, root):
     print("PASS cancel, real 409, revision refresh, double submit and image isolation")
 
 
+def responsive_navigation(page):
+    menu = page.locator("main > .mobile")
+    brand = page.locator(".brand")
+    for width, height in [(720, 450), (640, 380), (540, 340)]:
+        page.set_viewport_size({"width": width, "height": height})
+        menu.press("Enter")
+        expect(brand).to_be_focused()
+        expect(page.locator("main")).to_have_js_property("inert", True)
+        page.keyboard.press("Tab")
+        expect(button(page, "全部 LoRA")).to_be_focused()
+        row = page.locator(".folder").first
+        row.focus()
+        assert row.evaluate("""e=>{
+            const r=e.getBoundingClientRect()
+            return r.top>=0 && r.bottom<=innerHeight && e.clientHeight<=e.closest('.tree').clientHeight
+        }""")
+        page.keyboard.press("Escape")
+        expect(menu).to_be_focused()
+
+    trigger = page.locator(".conditions .mobile")
+    trigger.click()
+    popup = page.locator(".menu")
+    popup.get_by_label("SDXL", exact=True).check()
+    assert popup.evaluate("e=>{e.scrollTop=50;return e.scrollTop>0}")
+    expect(popup).to_be_visible()
+    scroll = page.locator("main > .scroll")
+    assert scroll.evaluate("e=>{e.scrollTop=40;return e.scrollTop===40}")
+    page.wait_for_function("""()=>{
+       const t=document.querySelector('.conditions .mobile').getBoundingClientRect()
+       const m=document.querySelector('.menu').getBoundingClientRect()
+       return Math.abs(t.bottom+4-m.top)<1 || Math.abs(t.top-4-m.bottom)<1
+    }""")
+    scroll.evaluate("e=>e.scrollTop=230")
+    expect(popup).to_have_count(0)
+    scroll.evaluate("e=>e.scrollTop=0")
+    expect(trigger).to_contain_text("1")
+    button(page, "清空筛选").first.click()
+    for width in (1280, 1080):
+        page.set_viewport_size({"width": width, "height": 760})
+        if width == 1080:
+            expect(brand).to_have_attribute("aria-expanded", "false")
+            brand.click()
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        settle(page)
+        assert page.locator("aside").evaluate("""e=>{
+          const r=s=>e.querySelector(s).getBoundingClientRect()
+          return r('.brand strong').right<=e.getBoundingClientRect().right &&
+            Math.abs(r('.plate').top-r('[aria-current]').top)<1 &&
+            Math.abs(r('.plate').height-r('[aria-current]').height)<1
+        }""")
+        page.evaluate("document.documentElement.style.fontSize=''")
+    page.keyboard.press("Escape")
+    print("PASS overlay focus, short rail, anchored menu scroll and 200% brand/plate")
+
+
+def motion_feedback(page, root):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.reload()
+    expect(page.locator(".title b")).to_have_text("7")
+    brand = page.locator(".brand")
+    brand.click()
+    assert brand.evaluate("""async el=>{
+      const x=()=>el.querySelector('svg').getBoundingClientRect().left+9
+      const label=el.querySelector('.navlabel')
+      const alpha=()=>Number(getComputedStyle(label).opacity)
+      for(const a of label.getAnimations()){a.pause();a.currentTime=65}
+      const before=alpha()
+      el.click()
+      await Promise.resolve()
+      return x()===32 && before>0 && before<1 && Math.abs(before-alpha())<.08
+    }""")
+    branch = button(page, "展开 B")
+    branch.click()
+    child = page.locator('.folder[title="B/nested"]')
+    expect(child).to_be_visible()
+    assert branch.evaluate(
+        "e=>getComputedStyle(e.querySelector('svg')).transitionDuration==='0.14s'"
+    )
+    assert branch.evaluate("""async e=>{
+      e.click();await Promise.resolve()
+      return !!document.querySelector('.branch-leave-active[inert]')
+    }""")
+    expect(child).to_have_count(0)
+    branch.focus()
+    page.set_viewport_size({"width": 1080, "height": 680})
+    expect(brand).to_be_focused()
+    # Collapsed rail disappears entirely on mobile. Exercise both directions
+    # before opening the overlay, whose focus path is different.
+    menu_button = page.locator("main > .mobile")
+    expect(brand).to_have_attribute("aria-expanded", "false")
+    page.set_viewport_size({"width": 720, "height": 450})
+    expect(menu_button).to_be_focused()
+    page.set_viewport_size({"width": 1080, "height": 680})
+    expect(brand).to_be_focused()
+    left = page.locator("main").bounding_box()["x"]
+    brand.click()
+    expect(branch).to_be_visible()
+    assert left == page.locator("main").bounding_box()["x"] == 64
+    branch.focus()
+    page.set_viewport_size({"width": 720, "height": 450})
+    expect(page.locator("main > .mobile")).to_be_focused()
+    responsive_navigation(page)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(branch).to_be_visible()
+    search = page.get_by_role("searchbox")
+    search.click()
+    expect(page.locator("kbd")).to_have_css("opacity", "0")
+    search.fill("missing item")
+    page.keyboard.press("Enter")
+    expect(page.locator(".title b")).to_have_text("0")
+    assert page.locator(".title i").evaluate("e=>!e.style.transform")
+    button(page, "清除搜索").click()
+    expect(page.locator(".title b")).to_have_text("7")
+    button(page, "瀑布流").click()
+    assert page.locator(".views .plate").evaluate("e=>!!e.style.transform")
+    page.emulate_media(reduced_motion="reduce")
+    expect(page.locator(".views .plate")).to_have_css("transform", "none")
+    button(page, "网格").click()
+    page.emulate_media(reduced_motion="no-preference")
+    trigger = button(page, "基模型")
+    trigger.evaluate("e=>e.style.transform='translateY(660px)'")
+    trigger.click()
+    menu = page.locator(".menu")
+    assert menu.evaluate(
+        "e=>e.style.transformOrigin.endsWith('100%') || e.style.transformOrigin.endsWith('bottom')"
+    )
+    assert button(page, "完成").evaluate("""async e=>{
+      e.click(); await Promise.resolve()
+      return !!document.querySelector('.menu[inert]') && document.activeElement.matches('.wide')
+    }""")
+    expect(menu).to_have_count(0)
+    trigger.evaluate("e=>e.style.transform=''")
+    trigger.click()
+    flux = menu.get_by_label("Flux", exact=True)
+    flux.check()
+    assert page.locator(".title i").evaluate("e=>!!e.style.transform")
+    page.keyboard.press("Space")
+    expect(page.locator(".title b")).to_have_text("7")
+    assert page.locator(".title i").evaluate("e=>!e.style.transform")
+    page.keyboard.press("Escape")
+    print(
+        "PASS rail reversal, tree, breakpoint focus, menu flip/exit, layout plate and digit policy"
+    )
+
+    quick = page.locator(".quick .copy").first
+    page.locator(".card").first.hover()
+    page.evaluate("""()=>Object.defineProperty(navigator,'clipboard',{configurable:true,
+      value:{writeText:()=>new Promise(resolve=>window.releaseCopy=resolve)}})""")
+    width = quick.evaluate("e=>e.offsetWidth")
+    quick.click()
+    expect(quick).to_have_attribute("aria-busy", "true")
+    assert quick.evaluate("e=>e.offsetWidth") == width
+    page.evaluate("releaseCopy()")
+    expect(quick).to_contain_text("已复制")
+    assert quick.evaluate("e=>e.offsetWidth") == width
+    expect(quick.locator("small")).to_have_count(0)
+    assert quick.evaluate("e=>e.offsetWidth") == width
+    print("PASS compact copy width through pending, success and idle", width)
+    side = root / "Night Street.json"
+    side.write_text(
+        json.dumps(
+            {
+                "costumes": [
+                    {"name": name, "prompt": "silk", "previews": []}
+                    for name in ("one", "two")
+                ]
+            }
+        )
+    )
+    page.reload()
+    page.locator('.card[title="Night Street.safetensors"]').click()
+    copy = page.locator(".costumes .copy").first
+    page.evaluate(
+        "Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})"
+    )
+    copy.click()
+    expect(copy).to_contain_text("已复制")
+    button(page, "2 · two").click()
+    expect(copy).not_to_contain_text("已复制", timeout=500)
+    page.evaluate("()=>{navigator.clipboard.writeText=async()=>{throw Error()}}")
+    copy.click()
+    expect(page.locator("dialog textarea[readonly]")).to_be_focused()
+    assert page.evaluate("document.activeElement.selectionEnd===4")
+    button(page.get_by_role("dialog", name="手动复制"), "关闭").click()
+    expect(copy).to_be_focused()
+    page.keyboard.press("Escape")
+    print("PASS same-text selection reset and denied clipboard focus (mock clipboard)")
+
+    source = root / "Night Street.png"
+    preview = source.read_bytes()
+    source.unlink()
+    (root / "Frost.png").unlink()
+    page.reload()
+    button(page, "库体检").click()
+    rows = page.locator(".findings article:not([inert])")
+    expect(rows).to_have_count(3)
+    first = rows.first.locator("code").inner_text()
+    (root / first).with_suffix(".png").write_bytes(preview)
+    (root / "extra.safetensors").write_bytes(
+        (root / "Night Street.safetensors").read_bytes()
+    )
+    page.evaluate("""()=>{
+      window.seen=new Set()
+      new MutationObserver(()=>{
+        for(const selector of ['.findings article:not([inert])','.notices > div:not([inert])','.issues b i']){
+          if([...document.querySelectorAll(selector)].some(e=>e.style.transform))seen.add(selector)
+        }
+      }).observe(document.body,{attributes:true,subtree:true,attributeFilter:['style']})
+      document.addEventListener('transitionrun',e=>{
+        if(e.target.matches('.bar b'))seen.add('bar')
+      })
+    }""")
+    scan = button(page, "重新扫描")
+    page.set_viewport_size({"width": 1280, "height": 760})
+    held = []
+    page.route("**/scan-all-loras?force=1", lambda route: held.append(route), times=1)
+    top = scan.evaluate("e=>e.getBoundingClientRect().top")
+    with page.expect_request("**/scan-all-loras?force=1"):
+        scan.click()
+    expect(page.locator(".desk [role=status]")).to_contain_text("更新中")
+    expect(page.locator(".banner")).to_have_count(0)
+    assert (
+        page.locator(".desk .push").first.evaluate("e=>e.getBoundingClientRect().top")
+        == top
+    )
+    held.pop().continue_()
+    expect(page.locator(".desk > .line")).to_contain_text("8 枚")
+    expect(page.locator(".findings")).not_to_contain_text(first)
+    assert scan.evaluate("e=>e.getBoundingClientRect().top") == top
+    page.wait_for_function(
+        "seen.has('bar') && seen.has('.findings article:not([inert])')"
+    )
+    print("PASS stable rescan top", top)
+    page.route("**/scan-all-loras?force=1", lambda r: r.abort(), times=1)
+    scan.click()
+    expect(page.locator(".banner.danger")).to_contain_text("仍显示上次扫描结果")
+    with page.expect_request("**/scan-all-loras?force=1"):
+        button(page, "重试").click()
+    toasts = page.locator(".notices > div:not([inert]) .toast")
+    expect(toasts).to_have_count(2)
+    assert page.evaluate("seen.has('.notices > div:not([inert])')")
+
+    def drag(dx):
+        box = toasts.last.bounding_box()
+        x, y = box["x"] + 70, box["y"] + 16
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + dx, y)
+        assert (
+            toasts.last.evaluate("e=>new DOMMatrix(getComputedStyle(e).transform).m41")
+            == dx
+        )
+        page.mouse.up()
+
+    drag(-50)
+    expect(toasts.last).to_have_css("transform", "none")
+    page.evaluate("seen.clear()")
+    drag(-145)
+    expect(toasts).to_have_count(1)
+    assert page.evaluate("seen.has('.notices > div:not([inert])')")
+    print(
+        "PASS actual rescan, distribution, resolved rows, force retry, stack shifts and drag"
+    )
+
+
+def retry_after_library_change(page, url, app, root):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    other = root.parent / "other-window"
+    fixture(root, "mist", 6)
+    fixture(other, "new", 2)
+    client = app.test_client()
+    assert client.post("/config", json={"lora_path": str(root)}).status_code == 200
+    page.goto(url)
+    count = page.locator(".title b")
+    expect(count).to_have_text("6")
+    second = page.context.browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        second.goto(url)
+        button(second, "设置").click()
+        second.locator(".setup input").fill(str(other))
+        mist(page)
+        button(page, "编辑").click()
+        page.get_by_label("可用于 Illustrious").check()
+
+        # Hold the original post-save refresh until a second window has
+        # committed its switch. All responses come from the same real server.
+        def switch(route):
+            button(second, "切换目录").click()
+            expect(second.locator(".title b")).to_have_text("2")
+            route.continue_()
+
+        writes = []
+
+        def record(request):
+            if request.method != "GET":
+                writes.append(urlsplit(request.url).path)
+
+        page.on("request", record)
+        page.route("**/config", switch, times=1)
+        button(page, "保存").click()
+        alert = page.locator(".banner.danger")
+        expect(alert).to_contain_text("其他窗口")
+        expect(count).to_have_text("6")
+        page.get_by_title("关闭详情").click()
+        dismiss = button(page, "放弃修改")
+        settle(page)
+        if dismiss.is_visible():
+            dismiss.click()
+        expect(page.locator(".model-detail")).to_have_count(0)
+        with page.expect_response("**/config") as response:
+            button(alert, "重试").click()
+        assert (
+            response.value.json()["library_id"]
+            == client.get("/config").json["library_id"]
+        )
+        expect(count).to_have_text("2")
+        expect(alert).to_have_count(0)
+        assert writes == ["/api/update-config"], writes
+        page.remove_listener("request", record)
+        print("PASS one retry adopts the current library without replaying the save")
+    finally:
+        second.close()
+
+
+def retry_directory_switch(page, url, app, root):
+    original = root / "original"
+    destination = root / "destination"
+    fixture(original, "old", 6)
+    fixture(destination, "new", 2)
+    client = app.test_client()
+
+    def attempt(committed):
+        assert (
+            client.post("/config", json={"lora_path": str(original)}).status_code == 200
+        )
+        page.goto(url)
+        count = page.locator(".title b")
+        expect(count).to_have_text("6")
+        button(page, "设置").click()
+        page.locator(".setup input").fill(str(destination))
+        requests = []
+
+        def interrupt(route):
+            requests.append(route.request.method)
+            if len(requests) == 1:
+                assert route.request.method == "POST"
+                if committed:
+                    # Real commit, but the browser never receives the response.
+                    assert route.fetch().status == 200
+                route.abort()
+            elif not committed and len(requests) == 2:
+                # If reconciliation itself fails, keep the intent but do not write.
+                route.abort()
+            else:
+                route.continue_()
+
+        page.route("**/config", interrupt)
+        try:
+            button(page, "切换目录").click()
+            alert = page.locator(".banner.danger")
+            retry = button(alert, "重试")
+            expect(retry).to_be_visible()
+            before = client.get("/config").json
+            assert before["lora_path"] == str(destination if committed else original)
+            if committed:
+                second = page.context.browser.new_page(
+                    viewport={"width": 1440, "height": 900}
+                )
+                try:
+                    second.goto(url)
+                    expect(second.locator(".title b")).to_have_text("2")
+                    statuses = []
+                    second.on("response", lambda r: statuses.append(r.status))
+                    retry.click()
+                    expect(count).to_have_text("2")
+                    mist(second)
+                    settle(second)
+                    assert 409 not in statuses, statuses
+                    expect(button(second, "编辑")).to_be_enabled()
+                    assert (
+                        client.get("/config").json["library_id"] == before["library_id"]
+                    )
+                    assert requests == ["POST", "GET"], requests
+                finally:
+                    second.close()
+            else:
+                with page.expect_event(
+                    "requestfailed", predicate=lambda r: r.url.endswith("/config")
+                ):
+                    retry.click()
+                expect(retry).to_be_enabled()
+                assert requests == ["POST", "GET"], requests
+                assert client.get("/config").json == before
+                retry.click()
+                expect(count).to_have_text("2")
+                assert requests == ["POST", "GET", "GET", "POST", "GET"], requests
+            expect(alert).to_have_count(0)
+            print("PASS directory switch recovery, committed", committed, requests)
+        finally:
+            page.unroute("**/config", interrupt)
+
+    attempt(True)
+    attempt(False)
+    latest = root / "latest"
+    fixture(latest, "latest", 4)
+    retry_switch_conflicts(page, url, client, original, destination)
+    for mode in ("delayed", "offline", "committed"):
+        competing_switch(page, url, client, original, destination, latest, mode)
+
+
+def retry_switch_conflicts(page, url, client, original, destination):
+    initial = client.post("/config", json={"lora_path": str(original)}).json[
+        "library_id"
+    ]
+    page.goto(url)
+    expect(page.locator(".title b")).to_have_text("6")
+    button(page, "设置").click()
+    page.locator(".setup input").fill(str(destination))
+    posts = []
+    errors = ["Library busy", "Restore previous library first"]
+
+    def intercept(route):
+        if route.request.method == "POST":
+            posts.append(route.request.post_data_json)
+            if len(posts) == 1:
+                return route.abort()
+            if errors:
+                return route.fulfill(status=409, json={"error": errors.pop(0)})
+        route.continue_()
+
+    page.route("**/config", intercept)
+    try:
+        submit = button(page, "切换目录")
+        submit.click()
+        alert = page.locator(".banner.danger")
+        for _ in range(2):
+            with page.expect_response(lambda r: r.status == 409):
+                button(alert, "重试").click()
+            expect(alert).to_contain_text("库正忙")
+            expect(button(alert, "重试")).to_be_enabled()
+            assert client.get("/config").json["library_id"] == initial
+        # The user explicitly selects the same path again. This is a fresh write.
+        submit.click()
+        expect(page.locator(".title b")).to_have_text("2")
+        fresh = {"lora_path": str(destination)}
+        conditional = {**fresh, "expected_library_id": initial}
+        assert posts == [fresh, conditional, conditional, fresh]
+        print(
+            "PASS busy and recovery conflicts retain the retry, explicit selection starts fresh"
+        )
+    finally:
+        page.unroute("**/config", intercept)
+
+
+def competing_switch(page, url, client, original, destination, latest, mode):
+    """A stale retry must not replace the second window's newer selection."""
+    initial = client.post("/config", json={"lora_path": str(original)}).json[
+        "library_id"
+    ]
+    second = page.context.browser.new_page(viewport={"width": 1440, "height": 900})
+    requests = []
+    held = []
+
+    def intercept(route):
+        requests.append(route.request)
+        if len(requests) == 1:
+            if mode == "committed":
+                assert route.fetch().status == 200
+            route.abort()
+        elif mode == "delayed" and len(requests) == 2:
+            # Read A under the real server lock, then withhold just the response.
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+
+    try:
+        for window, target in ((page, destination), (second, latest)):
+            window.goto(url)
+            expect(window.locator(".title b")).to_have_text("6")
+            settle(window)  # Finish old-library previews before measuring conflicts.
+            button(window, "设置").click()
+            window.locator(".setup input").fill(str(target))
+        page.route("**/config", intercept)
+        button(page, "切换目录").click()
+        alert = page.locator(".banner.danger")
+        retry = button(alert, "重试")
+        expect(retry).to_be_visible()
+        if mode == "delayed":
+            with page.expect_request("**/config"):
+                retry.click()
+        button(second, "切换目录").click()
+        expect(second.locator(".title b")).to_have_text("4")
+        current = client.get("/config").json
+        assert current["lora_path"] == str(latest)
+        if mode == "delayed":
+            route, response = held.pop()
+            assert response.json()["library_id"] == initial
+            with page.expect_response(
+                lambda r: r.url.endswith("/config") and r.request.method == "POST"
+            ) as rejected:
+                route.fulfill(response=response)
+            assert rejected.value.status == 409
+            assert rejected.value.json() == {"error": "Library changed"}
+            assert rejected.value.request.post_data_json == {
+                "lora_path": str(destination),
+                "expected_library_id": initial,
+            }
+        else:
+            retry.evaluate("e=>{e.click();e.click()}")
+        expect(page.locator(".title b")).to_have_text("4")
+        expect(alert).to_have_count(0)
+        assert requests[0].post_data_json == {"lora_path": str(destination)}
+        methods = [r.method for r in requests]
+        assert methods == (
+            ["POST", "GET", "POST", "GET"] if mode == "delayed" else ["POST", "GET"]
+        )
+        assert client.get("/config").json == current
+        conflicts = []
+        second.on(
+            "response",
+            lambda r: conflicts.append(r.status) if r.status == 409 else None,
+        )
+        mist(second)
+        expect(button(second, "编辑")).to_be_enabled()
+        settle(second)
+        assert not conflicts
+        print(
+            "PASS competing switch",
+            mode,
+            methods,
+            "both windows 4, second window 0 conflicts",
+        )
+    finally:
+        page.unroute("**/config", intercept)
+        second.close()
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -234,6 +771,19 @@ def run():
                     f"http://127.0.0.1:{server.server_port}",
                     app,
                     Path(tmp) / "library",
+                )
+                motion_feedback(page, Path(tmp) / "library")
+                retry_after_library_change(
+                    page,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "original",
+                )
+                retry_directory_switch(
+                    page,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "switch",
                 )
                 assert not errors, errors
                 browser.close()

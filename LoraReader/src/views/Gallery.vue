@@ -37,6 +37,8 @@ import {
 } from '../galleryLayout'
 import {
   cardOrigin,
+  exitAt,
+  motion,
   type CardOrigin,
   capture,
   flipVisible,
@@ -479,23 +481,29 @@ function key(e: KeyboardEvent, i: number) {
     focus(target)
   }
 }
+const leaveEmpty = exitAt(4, 0.12)
+function enterEmpty(el: Element) {
+  motion(el, { opacity: 0, y: 4 }, 0.12)
+}
 </script>
 <template>
   <div class="scroll" ref="scroller" @scroll="update">
     <Toolbar v-model:masonry="masonry" v-model:density="density" />
-    <div v-if="!results.length && !busy" class="empty">
-      <template v-if="assets.length">
-        <h2>没有匹配项</h2>
-        <button @click="Object.assign(filters, empty())">清空筛选</button>
-        <button @click="query = filters.q = ''">清除搜索</button>
-        <button @click="reset">查看全部 LoRA</button>
-      </template>
-      <template v-else>
-        <h2>目录中没有 LoRA</h2>
-        <button @click="page = '设置'">换个目录</button>
-        <button @click="scan(true)">重新扫描</button>
-      </template>
-    </div>
+    <Transition :css="false" @enter="enterEmpty" @leave="leaveEmpty"
+      ><div v-if="!results.length && !busy" class="empty">
+        <template v-if="assets.length">
+          <h2>没有匹配项</h2>
+          <button @click="Object.assign(filters, empty())">清空筛选</button>
+          <button @click="query = filters.q = ''">清除搜索</button>
+          <button @click="reset">查看全部 LoRA</button>
+        </template>
+        <template v-else>
+          <h2>目录中没有 LoRA</h2>
+          <button @click="page = '设置'">换个目录</button>
+          <button @click="scan(true)">重新扫描</button>
+        </template>
+      </div></Transition
+    >
     <div
       ref="grid"
       class="grid"
