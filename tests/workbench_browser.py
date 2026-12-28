@@ -117,7 +117,7 @@ def check_selection(page):
     expect(tiles.last).not_to_contain_text("B")
 
 
-def cancel_drag(page, repeat, expected):
+def cancel_drag(page, repeat, expected, tabs=0):
     slider = page.get_by_role("slider", name="Night Street 权重")
     weight = page.get_by_label("Night Street 精调")
     output = page.locator(".output pre")
@@ -129,7 +129,18 @@ def cancel_drag(page, repeat, expected):
     page.mouse.down()
     page.mouse.move(box["x"] + box["width"] * 0.4, y)
     expect(weight).not_to_have_value(expected)
-    if repeat:
+    if tabs:
+        expect(weight).to_have_value("0.65")
+        page.keyboard.press("Tab")
+        expect(weight).to_be_focused()
+        if tabs == 2:
+            page.keyboard.press("Tab")
+            expect(weight).not_to_be_focused()
+            expect(slider).not_to_be_focused()
+        page.mouse.move(box["x"] + box["width"] * 0.5, y)
+        expect(weight).to_have_value("0.80")
+        page.keyboard.press("Escape")
+    elif repeat:
         page.keyboard.down("Escape")
         page.keyboard.down("Escape")
         page.keyboard.up("Escape")
@@ -139,7 +150,8 @@ def cancel_drag(page, repeat, expected):
     page.mouse.move(box["x"] + box["width"] * 0.6, y)
     page.mouse.up()
     expect(page.locator("dialog[open]")).to_have_count(1)
-    expect(slider).to_be_focused()
+    if not tabs:
+        expect(slider).to_be_focused()
     expect(weight).to_have_value(expected)
     expect(slider).to_have_value(str(float(expected)))
     assert output.text_content() == before
@@ -445,6 +457,13 @@ def workbench(browser, url, app, root):
     expect(weight).to_have_value("1.45")
     cancel_drag(page, False, "1.45")
     cancel_drag(page, True, "1.45")
+    for tabs in (1, 2):
+        cancel_drag(page, False, "1.45", tabs)
+    slider.press("Home")
+    expect(weight).to_have_value("0.10")
+    slider.press("End")
+    expect(weight).to_have_value("1.50")
+    slider.press("ArrowLeft")
     slider.press("ArrowLeft")
     expect(weight).to_have_value("1.40")
     slider.press("ArrowRight")
@@ -457,11 +476,27 @@ def workbench(browser, url, app, root):
     expect(weight).to_have_value("1.45")
     expect(slider).to_be_focused()
     expect(page.locator("dialog[open]")).to_have_count(1)
-    page.mouse.down()
-    expect(weight).not_to_have_value("1.45")
-    slider.dispatch_event("pointercancel")
-    page.mouse.up()
-    expect(weight).to_have_value("1.45")
+    for interruption in ("pointercancel", "blur"):
+        slider.hover()
+        page.mouse.down()
+        expect(weight).not_to_have_value("1.45")
+        if interruption == "pointercancel":
+            slider.dispatch_event("pointercancel", {"pointerId": 999})
+            expect(weight).not_to_have_value("1.45")
+            slider.dispatch_event("pointercancel")
+        else:
+            page.evaluate("window.dispatchEvent(new FocusEvent('blur'))")
+        expect(weight).to_have_value("1.45")
+        page.mouse.up()
+        page.keyboard.press("Escape")
+        expect(button(page, "继续编辑")).to_be_focused()
+        button(page, "继续编辑").click()
+        expect(slider).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(weight).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(slider).to_be_focused()
+    print("PASS drag across Tab × 1/2, pointercancel, blur and keyboard recovery")
     slider.dispatch_event("wheel", {"deltaY": -1})
     expect(weight).to_have_value("1.50")
     weight.fill("0.611")
