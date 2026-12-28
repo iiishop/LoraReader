@@ -1,7 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
-import { globalState } from '../utils/globalVar';
+import { globalState, initializeLoraCostumes } from '../utils/globalVar';
 import { mergePrompts, copyToClipboard } from '../utils/promptMerger.js';
+import { parseNotesToCostumes, createDefaultCostume, isCharacterLora } from '../utils/costumeParser.js';
 import CostumeEditor from './CostumeEditor.vue';
 import '@/assets/styles/LoraDetail.css';
 
@@ -31,6 +32,7 @@ const tabs = [
 const allPreviews = ref([]);
 const currentPreviewIndex = ref(0);
 const isDragging = ref(false);
+const uploadInputRef = ref(null);
 
 // Costume display (right side)
 const selectedCostumeIndex = ref(0);
@@ -45,7 +47,11 @@ const baseModels = ref([]);
 const selectedBaseModel = ref('');
 
 // Computed
-const costumes = computed(() => props.lora?.costumes || []);
+const costumes = computed(() => {
+  const result = props.lora?.costumes || [];
+  console.log('[LoraDetail] Computing costumes for', props.lora?.name, ':', result.length);
+  return result;
+});
 const hasCostumes = computed(() => costumes.value.length > 0);
 const selectedCostume = computed(() => costumes.value[selectedCostumeIndex.value]);
 
@@ -228,6 +234,70 @@ async function uploadPreview(file) {
   }
 }
 
+// Trigger file input click
+function triggerUpload() {
+  uploadInputRef.value?.click();
+}
+
+// Handle file input change
+function handleFileSelect(event) {
+  const file = event.target.files?.[0];
+  if (file) {
+    uploadPreview(file);
+    event.target.value = ''; // Reset input
+  }
+}
+
+// Assign preview to costume
+async function assignPreviewToCostume(previewPath, costumeIndex) {
+  if (!props.lora?.costumes?.[costumeIndex]) {
+    alert('服装不存在');
+    return;
+  }
+  
+  const costume = props.lora.costumes[costumeIndex];
+  if (!costume.previews) {
+    costume.previews = [];
+  }
+  
+  // Add if not already assigned
+  if (!costume.previews.includes(previewPath)) {
+    costume.previews.push(previewPath);
+    
+    // Save to backend
+    try {
+      if (!props.lora.config) props.lora.config = {};
+      
+      const updatedConfig = {
+        ...props.lora.config,
+        costumes: props.lora.costumes
+      };
+      
+      const response = await fetch('http://localhost:5000/update-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: props.currentPath,
+          lora_name: props.lora?.base_name,
+          config: updatedConfig
+        })
+      });
+      
+      if (response.ok) {
+        // 强制更新UI
+        props.lora.config = JSON.parse(JSON.stringify(updatedConfig));
+        props.lora.costumes = JSON.parse(JSON.stringify(props.lora.costumes));
+        showToast(`已添加到 ${costume.name}`);
+      }
+    } catch (error) {
+      console.error('保存失败:', error);
+      alert('保存失败');
+    }
+  } else {
+    showToast(`已在 ${costume.name} 中`);
+  }
+}
+
 // Set main preview - uses swap-preview endpoint with index
 async function setMainPreview(previewIndex) {
   try {
@@ -298,11 +368,17 @@ async function saveConfig() {
 
     if (!response.ok) throw new Error('保存失败');
     
-    props.lora.config = configToSave;
+    // 强制更新 - 使用深拷贝和重新赋值来确保响应性
+    props.lora.config = JSON.parse(JSON.stringify(configToSave));
     props.lora.has_config = true;
     if (props.lora.metadata) {
       props.lora.metadata.base_model = selectedBaseModel.value;
     }
+    
+    // 重新初始化costumes（如果notes改变了，会从新的notes + existing costumes合并）
+    console.log('[LoraDetail] Reinitializing costumes after config save');
+    initializeLoraCostumes(props.lora);
+    
     isEditing.value = false;
     showToast('配置保存成功');
   } catch (error) {
@@ -311,13 +387,80 @@ async function saveConfig() {
   }
 }
 
+// Auto-extract costumes from notes and save
+async function autoExtractAndSaveCostumes() {
+  console.log('[LoraDetail] autoExtractAndSaveCostumes called for:', props.lora?.name);
+  
+  try {
+    // Check if it's a character LoRA and has notes
+    if (!isCharacterLora(props.lora)) {
+      console.log('[LoraDetail] Not a character LoRA, skipping extraction');
+      return;
+    }
+    
+    const notes = props.lora?.config?.notes;
+    if (!notes) {
+      console.log('[LoraDetail] No notes found, skipping extraction');
+      return;
+    }
+    
+    // Build costume list
+    const costumes = [];
+    
+    // 1. Add default costume from activation text
+    const defaultCostume = createDefaultCostume(props.lora.config?.activation_text);
+    if (defaultCostume) {
+      costumes.push(defaultCostume);
+    }
+    
+    // 2. Parse notes for additional costumes
+    const parsedCostumes = parseNotesToCostumes(notes);
+    costumes.push(...parsedCostumes);
+    
+    // 3. Normalize prompts: if prompt is empty, use name as prompt
+    const normalizedCostumes = costumes.map(c => {
+      if (!c.prompt || !c.prompt.trim()) {
+        return {
+          ...c,
+          prompt: c.name
+        };
+      }
+      return c;
+    });
+    
+    // 4. Filter out empty costumes
+    const validCostumes = normalizedCostumes.filter(c => c.name.trim());
+    
+    console.log('[LoraDetail] Auto-extracted costumes:', validCostumes.length);
+    console.log('[LoraDetail] Costume details:', validCostumes);
+    
+    // Save if we found costumes
+    if (validCostumes.length > 0) {
+      await handleSaveCostumes(validCostumes);
+    }
+  } catch (error) {
+    console.error('[LoraDetail] Error in autoExtractAndSaveCostumes:', error);
+  }
+}
+
 // Costume editor save
 async function handleSaveCostumes(costumes) {
+  console.log('[LoraDetail] handleSaveCostumes called with:', costumes);
+  
   try {
-    props.lora.costumes = costumes;
-    
+    // 创建新的config对象以确保响应性
     if (!props.lora.config) props.lora.config = {};
-    props.lora.config.costumes = costumes;
+    
+    const updatedConfig = {
+      ...props.lora.config,
+      costumes: costumes
+    };
+    
+    console.log('[LoraDetail] Sending to backend:', {
+      path: props.currentPath,
+      lora_name: props.lora?.base_name,
+      config: updatedConfig
+    });
     
     const response = await fetch('http://localhost:5000/update-config', {
       method: 'POST',
@@ -325,11 +468,18 @@ async function handleSaveCostumes(costumes) {
       body: JSON.stringify({
         path: props.currentPath,
         lora_name: props.lora?.base_name,
-        config: props.lora.config
+        config: updatedConfig
       })
     });
 
     if (!response.ok) throw new Error('保存失败');
+    
+    const responseData = await response.json();
+    console.log('[LoraDetail] Backend response:', responseData);
+    
+    // 强制更新 - 使用深拷贝来确保响应性
+    props.lora.config = JSON.parse(JSON.stringify(updatedConfig));
+    props.lora.costumes = JSON.parse(JSON.stringify(costumes));
     
     showCostumeEditor.value = false;
     showToast('服装配置保存成功');
@@ -352,6 +502,35 @@ function resetState() {
   loadAllPreviews();
 }
 
+// Reload config from backend to get latest data
+async function reloadConfigFromBackend() {
+  if (!props.lora?.base_name || !props.currentPath) return;
+  
+  try {
+    console.log('[LoraDetail] Reloading config from backend for:', props.lora.name);
+    const params = new URLSearchParams({
+      path: props.currentPath,
+      lora_name: props.lora.base_name
+    });
+    
+    const response = await fetch(`http://localhost:5000/lora-config?${params}`);
+    if (response.ok) {
+      const data = await response.json();
+      console.log('[LoraDetail] Received config from backend:', data);
+      
+      // Update lora.config with latest data
+      props.lora.config = data.config;
+      
+      // Reinitialize costumes
+      initializeLoraCostumes(props.lora);
+      
+      console.log('[LoraDetail] Config reloaded, costumes:', props.lora.costumes?.length);
+    }
+  } catch (error) {
+    console.error('[LoraDetail] Error reloading config:', error);
+  }
+}
+
 watch(() => props.lora, (newLora) => {
   if (newLora) resetState();
 }, { deep: true });
@@ -360,6 +539,8 @@ watch(() => props.show, (isShow) => {
   if (isShow && props.lora) {
     resetState();
     loadBaseModels();
+    // 重新加载config获取最新数据
+    reloadConfigFromBackend();
   }
 });
 
@@ -367,6 +548,7 @@ onMounted(() => {
   if (props.show && props.lora) {
     resetState();
     loadBaseModels();
+    reloadConfigFromBackend();
   }
 });
 </script>
@@ -431,8 +613,37 @@ onMounted(() => {
               >
                 <img :src="`http://localhost:5000${preview}`" @error="$event.target.style.display='none'" />
                 <span v-if="idx === 0" class="main-badge">主</span>
+                
+                <!-- Assign to Costume Menu -->
+                <div v-if="hasCostumes" class="thumbnail-menu" @click.stop>
+                  <select 
+                    class="costume-select" 
+                    @change="assignPreviewToCostume(preview, parseInt($event.target.value)); $event.target.value = ''"
+                  >
+                    <option value="">发送到...</option>
+                    <option 
+                      v-for="(costume, cIdx) in costumes" 
+                      :key="cIdx" 
+                      :value="cIdx"
+                    >
+                      {{ costume.name }}
+                    </option>
+                  </select>
+                </div>
               </div>
             </div>
+            
+            <!-- Upload Button -->
+            <button class="btn-secondary full-width upload-btn" @click="triggerUpload">
+              上传预览图
+            </button>
+            <input 
+              ref="uploadInputRef" 
+              type="file" 
+              accept="image/*" 
+              @change="handleFileSelect" 
+              style="display: none;"
+            />
             
             <!-- Set Main Button -->
             <button 
@@ -605,7 +816,7 @@ onMounted(() => {
                     <!-- Add Costumes Button if none -->
                     <div v-if="!hasCostumes" class="add-costume-prompt">
                       <p>检测到备注中可能包含服装信息</p>
-                      <button class="btn-primary" @click="showCostumeEditor = true">提取为服装配置</button>
+                      <button class="btn-primary" @click="autoExtractAndSaveCostumes">提取为服装配置</button>
                     </div>
                   </div>
                 </div>
@@ -872,6 +1083,11 @@ onMounted(() => {
   transform: scale(1.05);
 }
 
+.thumbnail:hover .thumbnail-menu {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .thumbnail.active {
   border-color: var(--accent-primary);
 }
@@ -896,6 +1112,38 @@ onMounted(() => {
   padding: 1px 4px;
   border-radius: var(--radius-sm);
   font-weight: var(--font-bold);
+}
+
+.thumbnail-menu {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: rgba(0, 0, 0, 0.8);
+  padding: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+
+.costume-select {
+  width: 100%;
+  padding: 2px 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  font-size: 9px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.costume-select:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.upload-btn {
+  margin-top: var(--space-2);
 }
 
 /* ===== Right Column: Content ===== */

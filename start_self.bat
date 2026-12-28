@@ -23,7 +23,7 @@ title LoraReader
 setlocal enabledelayedexpansion
 echo.
 echo %BLUE%[服务启动]%RESET%
-start "LoraReader 后端" cmd /k "python backend/main.py"
+start "LoraReader 后端" cmd /k "uv run --project backend backend/main.py"
 start "LoraReader 前端" cmd /k "cd LoraReader && npm run dev"
 timeout /t 5 >nul
 start "" http://localhost:5173

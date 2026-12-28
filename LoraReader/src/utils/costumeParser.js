@@ -9,7 +9,12 @@
  * @returns {Array} 服装列表，每项包含 name, prompt, previews, main_preview_index, is_auto_detected
  */
 export function parseNotesToCostumes(notes) {
-  if (!notes || typeof notes !== 'string') return [];
+  if (!notes || typeof notes !== 'string') {
+    console.log('[parseNotesToCostumes] Invalid notes:', notes);
+    return [];
+  }
+  
+  console.log('[parseNotesToCostumes] Input notes length:', notes.length);
   
   const costumes = [];
   
@@ -34,11 +39,13 @@ export function parseNotesToCostumes(notes) {
         is_auto_detected: false,
         source: 'notes_colon'
       });
+      console.log('[parseNotesToCostumes] Colon format found:', name);
     }
   }
   
   // 如果冒号格式没解析出结果，尝试段落格式
   if (costumes.length === 0) {
+    console.log('[parseNotesToCostumes] Trying paragraph format');
     // 格式2: 空行分隔的段落
     const paragraphs = notes.split(/\n\s*\n/).filter(p => p.trim());
     
@@ -65,37 +72,56 @@ export function parseNotesToCostumes(notes) {
           is_auto_detected: false,
           source: 'notes_paragraph'
         });
+        console.log('[parseNotesToCostumes] Paragraph format found:', name);
       }
     }
   }
   
   // 如果还是没解析出，尝试单换行格式（不太标准，作为fallback）
   if (costumes.length === 0) {
+    console.log('[parseNotesToCostumes] Trying single line format');
     const lines = notes.split('\n').map(l => l.trim()).filter(l => l);
     
-    // 如果有多行，尝试每行作为一套服装
-    if (lines.length > 1) {
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        // 如果行比较短且没有逗号，可能是名称
-        if (line.length <= 15 && !line.includes(',')) {
-          // 查看下一行是否是提示词
-          if (i + 1 < lines.length) {
-            costumes.push({
-              name: line,
-              prompt: lines[i + 1],
-              previews: [],
-              main_preview_index: 0,
-              is_auto_detected: false,
-              source: 'notes_line'
-            });
-            i++; // 跳过下一行
+    // 每一行都可能是一套服装（如果包含英文或中文，且看起来像提示词）
+    if (lines.length > 0) {
+      for (const line of lines) {
+        // 每一行作为一套服装的提示词
+        // 名称从提示词生成（取前几个单词或字符）
+        let name = '';
+        
+        // 从英文提示词提取名称（取第一个单词或前几个字符）
+        const words = line.split(/[\s,]+/).filter(w => w);
+        if (words.length > 0) {
+          // 英文单词通常是第一个单词
+          const firstWord = words[0];
+          if (firstWord.length <= 20) {
+            // 首字母大写
+            name = firstWord.charAt(0).toUpperCase() + firstWord.slice(1);
+          } else {
+            // 如果第一个单词太长，取前10个字符
+            name = firstWord.substring(0, 10);
           }
         }
+        
+        // 如果生成的名称为空，使用通用名称
+        if (!name) {
+          name = `服装${costumes.length + 1}`;
+        }
+        
+        costumes.push({
+          name: name,
+          prompt: line,
+          previews: [],
+          main_preview_index: 0,
+          is_auto_detected: false,
+          source: 'notes_single_line'
+        });
+        console.log('[parseNotesToCostumes] Single line format found:', name);
       }
     }
   }
   
+  console.log('[parseNotesToCostumes] Total costumes found:', costumes.length);
   return costumes;
 }
 
@@ -161,39 +187,13 @@ export function normalizeCostumeName(name) {
 
 /**
  * 检测是否为人物类LoRA
- * 通过检查文件路径或名称是否包含character等关键词
+ * 现在已移除character限制，所有LoRA都可以使用服装系统
  * @param {Object} lora - LoRA对象
  * @returns {boolean}
  */
 export function isCharacterLora(lora) {
-  if (!lora) return false;
-  
-  // 检查路径和名称
-  const path = (lora.path || '').toLowerCase();
-  const name = (lora.name || '').toLowerCase();
-  const baseName = (lora.base_name || '').toLowerCase();
-  
-  // 人物类关键词
-  const characterKeywords = [
-    'character', 'char', '人物', '角色',
-    'girl', 'boy', 'woman', 'man', 'lady', 'female', 'male',
-    'person', 'people', 'original', 'oc'
-  ];
-  
-  // 排除词（可能是风格、背景等非人物类）
-  const excludeKeywords = [
-    'style', 'background', 'scene', 'item', 'weapon', 'vehicle',
-    '风格', '背景', '场景', '物品', '武器', '载具'
-  ];
-  
-  const textToCheck = `${path} ${name} ${baseName}`;
-  
-  // 如果包含排除词，可能不是人物类
-  const hasExclude = excludeKeywords.some(kw => textToCheck.includes(kw));
-  if (hasExclude) return false;
-  
-  // 检查是否包含人物关键词
-  return characterKeywords.some(kw => textToCheck.includes(kw));
+   // 移除character限制，允许所有LoRA使用服装系统
+   return lora ? true : false;
 }
 
 /**
@@ -224,38 +224,70 @@ export function createDefaultCostume(activationText) {
  * @returns {Array} 完整的服装列表
  */
 export function initializeCostumeList(lora) {
-  if (!isCharacterLora(lora)) {
-    return []; // 非人物类LoRA返回空数组
-  }
-  
-  const costumes = [];
-  
-  // 1. 首先添加默认服装（触发词）
-  const defaultCostume = createDefaultCostume(lora.config?.activation_text);
-  if (defaultCostume) {
-    costumes.push(defaultCostume);
-  }
-  
-  // 2. 解析notes中的其他服装
-  if (lora.config?.notes) {
-    const parsed = parseNotesToCostumes(lora.config.notes);
-    costumes.push(...parsed);
-  }
-  
-  // 3. 合并已有的costumes（如果有）
-  if (lora.config?.costumes && Array.isArray(lora.config.costumes)) {
-    // 过滤掉默认服装（避免重复）
-    const existingNonDefault = lora.config.costumes.filter(c => !c.is_default);
-    
-    // 合并时避免重复（基于名称）
-    const existingNames = new Set(costumes.map(c => c.name.toLowerCase()));
-    for (const costume of existingNonDefault) {
-      if (!existingNames.has(costume.name.toLowerCase())) {
-        costumes.push(costume);
-        existingNames.add(costume.name.toLowerCase());
-      }
-    }
-  }
-  
-  return costumes;
+   if (!isCharacterLora(lora)) {
+     return []; // 非人物类LoRA返回空数组
+   }
+   
+   const costumes = [];
+   const existingCostumesMap = new Map(); // 按名称映射已有的costumes，用于保留信息
+   
+   // 如果已有costumes，先将其存到map中（用于后续合并）
+   if (lora.config?.costumes && Array.isArray(lora.config.costumes)) {
+     for (const costume of lora.config.costumes) {
+       existingCostumesMap.set(costume.name.toLowerCase(), costume);
+     }
+   }
+   
+   // 1. 首先添加默认服装（触发词）
+   const defaultCostume = createDefaultCostume(lora.config?.activation_text);
+   if (defaultCostume) {
+     costumes.push(defaultCostume);
+   }
+   
+   // 2. 解析notes中的其他服装
+   if (lora.config?.notes) {
+     const parsed = parseNotesToCostumes(lora.config.notes);
+     
+     // 合并：如果name在existingCostumesMap中，保留图片等信息
+     for (const parsedCostume of parsed) {
+       const costumeName = parsedCostume.name.toLowerCase();
+       const existing = existingCostumesMap.get(costumeName);
+       
+       if (existing) {
+         // 合并：保留existing的previews等信息，但更新prompt如果需要
+         costumes.push({
+           ...existing,
+           name: parsedCostume.name, // 使用新的name
+           prompt: parsedCostume.prompt || existing.prompt || parsedCostume.name, // 优先使用parsed的prompt
+           is_auto_detected: parsedCostume.is_auto_detected,
+           source: parsedCostume.source
+         });
+       } else {
+         // 不存在，直接添加新的
+         costumes.push(parsedCostume);
+       }
+     }
+   }
+   
+   // 4. 归一化costumes：如果prompt为空，使用name作为prompt
+   return normalizePrompts(costumes);
+}
+
+/**
+ * 归一化costumes的prompt字段
+ * 如果prompt为空，则使用name作为prompt
+ * @param {Array} costumes - 服装数组
+ * @returns {Array} 归一化后的服装数组
+ */
+function normalizePrompts(costumes) {
+   return costumes.map(c => {
+     // 如果prompt为空或仅空白，使用name作为prompt
+     if (!c.prompt || !c.prompt.trim()) {
+       return {
+         ...c,
+         prompt: c.name
+       };
+     }
+     return c;
+   });
 }

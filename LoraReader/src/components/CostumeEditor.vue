@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch } from 'vue';
+import { parseNotesToCostumes, createDefaultCostume, isCharacterLora } from '../utils/costumeParser.js';
 
 const props = defineProps({
   lora: { type: Object, required: true },
@@ -15,14 +16,44 @@ const selectedIndex = ref(0);
 const showPreviewSelector = ref(false);
 const availablePreviews = ref([]);
 const dragOverIndex = ref(null);
+const uploadDragOver = ref(false); // 用于上传拖放区域的状态
+const includeActivationAsDefault = ref(true); // 控制是否将触发词作为默认服装
 
 // Initialize from props
 watch(() => props.lora, (newLora) => {
-  if (newLora?.costumes) {
+  console.log('[CostumeEditor] watch triggered, lora:', newLora?.name);
+  console.log('[CostumeEditor] existing costumes:', newLora?.costumes);
+  
+  if (newLora?.costumes && newLora.costumes.length > 0) {
+    console.log('[CostumeEditor] Using existing costumes');
     localCostumes.value = JSON.parse(JSON.stringify(newLora.costumes));
   } else {
-    localCostumes.value = [];
+    console.log('[CostumeEditor] No existing costumes, trying to initialize');
+    // 如果是人物类 LoRA 且没有服装，尝试从 notes 自动初始化
+    if (isCharacterLora(newLora)) {
+      console.log('[CostumeEditor] Is character LoRA');
+      // 创建默认服装（从触发词）
+      if (newLora?.config?.activation_text && includeActivationAsDefault.value) {
+        console.log('[CostumeEditor] Adding default costume from activation text');
+        const defaultCostume = createDefaultCostume(newLora.config.activation_text);
+        localCostumes.value = [defaultCostume];
+      } else {
+        localCostumes.value = [];
+      }
+      
+      // 尝试从 notes 解析其他服装
+      if (newLora?.config?.notes) {
+        console.log('[CostumeEditor] Parsing notes');
+        const parsed = parseNotesToCostumes(newLora.config.notes);
+        console.log('[CostumeEditor] Parsed costumes:', parsed.length);
+        localCostumes.value = [...localCostumes.value, ...parsed];
+      }
+    } else {
+      console.log('[CostumeEditor] Not a character LoRA');
+      localCostumes.value = [];
+    }
   }
+  console.log('[CostumeEditor] Final costumes count:', localCostumes.value.length);
   selectedIndex.value = 0;
 }, { immediate: true });
 
@@ -92,36 +123,68 @@ function setMainPreview(index) {
 
 // File upload
 async function handleFileUpload(event) {
-  const file = event.target.files[0];
-  if (!file || !selectedCostume.value) return;
-  
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('lora_name', props.lora.base_name);
-  formData.append('path', props.currentPath);
-  
-  try {
-    const response = await fetch('http://localhost:5000/upload-preview', {
-      method: 'POST',
-      body: formData
-    });
-    
-    if (response.ok) {
-      const data = await response.json();
-      // Build preview path from filename
-      const previewPath = `/preview?path=${encodeURIComponent(props.currentPath)}&file=${encodeURIComponent(data.filename)}`;
-      selectedCostume.value.previews.push(previewPath);
-      // Also add to available previews
-      if (!availablePreviews.value.includes(previewPath)) {
-        availablePreviews.value.push(previewPath);
-      }
-    }
-  } catch (error) {
-    console.error('上传失败:', error);
-    alert('上传预览图失败');
-      }
-    }
-  }
+   const file = event.target.files[0];
+   if (!file || !selectedCostume.value) return;
+   
+   await uploadFile(file);
+}
+
+// Upload helper function
+async function uploadFile(file) {
+   if (!file || !selectedCostume.value) return;
+   
+   const formData = new FormData();
+   formData.append('file', file);
+   formData.append('lora_name', props.lora.base_name);
+   formData.append('path', props.currentPath);
+   
+   try {
+     const response = await fetch('http://localhost:5000/upload-preview', {
+       method: 'POST',
+       body: formData
+     });
+     
+     if (response.ok) {
+       const data = await response.json();
+       // Build preview path from filename
+       const previewPath = `/preview?path=${encodeURIComponent(props.currentPath)}&file=${encodeURIComponent(data.filename)}`;
+       selectedCostume.value.previews.push(previewPath);
+       // Also add to available previews
+       if (!availablePreviews.value.includes(previewPath)) {
+         availablePreviews.value.push(previewPath);
+       }
+     }
+   } catch (error) {
+     console.error('上传失败:', error);
+     alert('上传预览图失败');
+   } finally {
+     uploadDragOver.value = false;
+   }
+}
+
+// Drag and drop for file upload
+function handleUploadDragOver(e) {
+   e.preventDefault();
+   uploadDragOver.value = true;
+}
+
+function handleUploadDragLeave() {
+   uploadDragOver.value = false;
+}
+
+function handleUploadDrop(e) {
+   e.preventDefault();
+   uploadDragOver.value = false;
+   
+   const files = e.dataTransfer.files;
+   if (files.length > 0) {
+     const file = files[0];
+     if (file.type.startsWith('image/')) {
+       uploadFile(file);
+     } else {
+       alert('请只拖放图片文件');
+     }
+   }
 }
 
 // Drag and drop for reordering
@@ -142,8 +205,20 @@ function handleDragEnd() {
 
 // Save
 function save() {
-  // Filter out empty costumes
-  const validCostumes = localCostumes.value.filter(c => c.name.trim() && c.prompt.trim());
+  console.log('[CostumeEditor] save() called');
+  // 如果不包含激活文本作为默认服装，则过滤掉 is_default 的服装
+  let validCostumes = localCostumes.value;
+  
+  if (!includeActivationAsDefault.value) {
+    validCostumes = localCostumes.value.filter(c => !c.is_default);
+  }
+  
+  // 只过滤掉名称为空的服装（prompt可以为空，这是从notes解析的正常情况）
+  validCostumes = validCostumes.filter(c => c.name.trim());
+  
+  console.log('[CostumeEditor] validCostumes count:', validCostumes.length);
+  console.log('[CostumeEditor] emitting save with costumes:', validCostumes);
+  
   emit('save', validCostumes);
 }
 
@@ -155,39 +230,13 @@ function importFromNotes() {
     return;
   }
   
-  // Simple parser - split by double newline or lines with colons
-  const lines = notes.split('\n').map(l => l.trim()).filter(l => l);
-  const newCostumes = [];
-  
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.includes(':')) {
-      const [name, ...promptParts] = line.split(':');
-      newCostumes.push({
-        name: name.trim(),
-        prompt: promptParts.join(':').trim(),
-        previews: [],
-        main_preview_index: 0,
-        is_auto_detected: false
-      });
-    } else if (line && i + 1 < lines.length) {
-      // Check if next line might be a prompt
-      const nextLine = lines[i + 1];
-      if (nextLine.length > 20 && nextLine.includes(',')) {
-        newCostumes.push({
-          name: line,
-          prompt: nextLine,
-          previews: [],
-          main_preview_index: 0,
-          is_auto_detected: false
-        });
-        i++;
-      }
-    }
-  }
+  // 使用 parseNotesToCostumes 函数解析
+  const newCostumes = parseNotesToCostumes(notes);
   
   if (newCostumes.length > 0) {
+    // 添加到现有服装列表
     localCostumes.value = [...localCostumes.value, ...newCostumes];
+    selectedIndex.value = localCostumes.value.length - 1;
     alert(`成功导入 ${newCostumes.length} 套服装`);
   } else {
     alert('未能从备注中识别出服装格式');
@@ -205,9 +254,17 @@ function importFromNotes() {
           从备注导入
         </button>
         <button class="btn-primary" @click="addCostume">
-          ➕ 添加服装
+          添加服装
         </button>
       </div>
+    </div>
+
+    <!-- Options -->
+    <div class="editor-options">
+      <label class="checkbox-label">
+        <input type="checkbox" v-model="includeActivationAsDefault" />
+        <span>将触发词作为"默认"服装</span>
+      </label>
     </div>
 
     <div class="editor-layout">
@@ -235,7 +292,7 @@ function importFromNotes() {
               <span class="preview-count">{{ costume.previews.length }}</span>
             </div>
             <div class="card-preview placeholder" v-else>
-              <span>🖼️</span>
+            <span>图片</span>
             </div>
             <div class="card-info">
               <input
@@ -251,7 +308,7 @@ function importFromNotes() {
           <div class="card-actions">
             <button @click.stop="moveCostume(index, -1)" :disabled="index === 0">▲</button>
             <button @click.stop="moveCostume(index, 1)" :disabled="index === localCostumes.length - 1">▼</button>
-            <button @click.stop="removeCostume(index)" class="danger">
+            <button @click.stop="removeCostume(index)" class="danger">删除</button>
           </div>
         </div>
       </div>
@@ -301,16 +358,24 @@ function importFromNotes() {
             </div>
             
             <!-- Add Preview Buttons -->
-            <div class="add-preview">
+            <div class="add-preview"
+              @dragover.prevent="handleUploadDragOver"
+              @dragleave="handleUploadDragLeave"
+              @drop.prevent="handleUploadDrop"
+              :class="{ 'drag-over': uploadDragOver }">
               <button @click="showPreviewSelector = true">
                 <span>选择</span>
                 从现有选择
               </button>
-              <label class="upload-btn">
-                <span>上传</span>
-                上传新图
-                <input type="file" accept="image/*" @change="handleFileUpload" hidden />
-              </label>
+              <div class="upload-zone">
+                <label class="upload-btn">
+                  <span>上传</span>
+                  上传新图
+                  <input type="file" accept="image/*" @change="handleFileUpload" hidden />
+                </label>
+                <span class="divider">或</span>
+                <div class="drag-hint">拖动图片到此</div>
+              </div>
             </div>
           </div>
         </div>
@@ -381,6 +446,28 @@ function importFromNotes() {
 .header-actions {
   display: flex;
   gap: var(--space-3);
+}
+
+.editor-options {
+  padding: var(--space-3);
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-md);
+  margin-bottom: var(--space-2);
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.checkbox-label input[type="checkbox"] {
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
 }
 
 .editor-layout {
@@ -684,6 +771,32 @@ function importFromNotes() {
   gap: var(--space-2);
   align-items: center;
   justify-content: center;
+  transition: all var(--duration-fast);
+}
+
+.add-preview.drag-over {
+  border-color: var(--accent-primary);
+  background: var(--accent-light);
+}
+
+.upload-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.divider {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.drag-hint {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  text-align: center;
+  line-height: 1.4;
 }
 
 .add-preview button,
@@ -697,6 +810,13 @@ function importFromNotes() {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  transition: all var(--duration-fast);
+}
+
+.add-preview button:hover,
+.add-preview .upload-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-medium);
 }
 
 /* Footer */

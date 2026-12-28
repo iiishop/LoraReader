@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { parseNotesToCostumes, hasCostumeInfo } from './costumeParser.js'
+import { parseNotesToCostumes, hasCostumeInfo, initializeCostumeList, isCharacterLora, createDefaultCostume } from './costumeParser.js'
 
 // 当前页面的 LoRA 映射
 export const globalLoraMap = ref(new Map())
@@ -410,23 +410,22 @@ function normalizeSearchTerm(term) {
 export function initializeLoraCostumes(lora) {
     if (!lora) return;
     
-    // 如果已有 costumes 数组，直接使用
-    if (lora.config?.costumes && Array.isArray(lora.config.costumes)) {
+    console.log('[initializeLoraCostumes] Processing LoRA:', lora.name);
+    console.log('[initializeLoraCostumes] lora.config:', lora.config);
+    console.log('[initializeLoraCostumes] lora.config?.costumes:', lora.config?.costumes);
+    
+    // 如果已有 costumes 数组且不为空，直接使用
+    if (lora.config?.costumes && Array.isArray(lora.config.costumes) && lora.config.costumes.length > 0) {
         lora.costumes = lora.config.costumes;
+        console.log('[initializeLoraCostumes] Using existing costumes from config:', lora.costumes.length);
         return;
     }
     
-    // 尝试解析 notes
-    if (lora.config?.notes) {
-        const parsed = parseNotesToCostumes(lora.config.notes);
-        if (parsed.length > 0) {
-            lora.costumes = parsed;
-            return;
-        }
-    }
+    console.log('[initializeLoraCostumes] No existing costumes, calling initializeCostumeList');
     
-    // 默认空数组
-    lora.costumes = [];
+    // 使用完整的初始化函数（包括默认服装和notes解析）
+    lora.costumes = initializeCostumeList(lora);
+    console.log('[initializeLoraCostumes] Result:', lora.costumes.length, 'costumes');
 }
 
 /**
