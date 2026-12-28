@@ -375,8 +375,12 @@ dialog,
   position: absolute;
 }
 .grid .card .row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.grid .card .row > small {
+  flex: none;
   white-space: nowrap;
-  overflow: hidden;
 }
 .masonry .cover img {
   object-fit: contain;
@@ -672,12 +676,14 @@ summary {
 .full-name {
   display: none;
 }
-.card:focus-visible .full-name {
+.card:focus-visible .full-name:not([hidden]) {
   display: block;
-  position: absolute;
-  bottom: calc(3rem + 12px);
-  left: 0;
-  right: 0;
+  position: fixed;
+  z-index: 3;
+  width: max-content;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 16px #0006;
   background: var(--panel);
   padding: 6px;
   pointer-events: none;

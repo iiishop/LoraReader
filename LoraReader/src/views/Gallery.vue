@@ -51,6 +51,9 @@ function showName(e: FocusEvent, a: Asset) {
   const name = (e.currentTarget as HTMLElement).querySelector('strong')!
   fullName.value = name.scrollWidth > name.clientWidth ? a.rel_path : ''
 }
+function needsReview(a: Asset) {
+  return a.config.error || a.metadata.error || a.config.preferred_weight === 0
+}
 function pic(a: Asset) {
   return Math.min(
     position.get(a.rel_path) || 0,
@@ -65,6 +68,12 @@ function src(a: Asset) {
 }
 function open(a: Asset, i: number, e: Event) {
   current.value = i
+  const s = scroller.value!
+  pinned = {
+    i,
+    offset: s.scrollTop - inset.value - plan.value.items[i].y,
+    scroll: s.scrollTop,
+  }
   const img = (e.currentTarget as HTMLElement).querySelector('img')
   emit('open', a, pic(a), img)
 }
@@ -89,13 +98,16 @@ watch([masonry, density], () => {
 const width = ref(0),
   minimum = ref(188),
   gap = ref(16),
-  caption = ref(68)
+  rem = ref(16)
 const top = ref(0),
   viewport = ref(0),
   inset = ref(0)
 const ratios = shallowRef(new Map<string, number>())
 const plan = computed(() => {
   const natural = masonry.value
+  const extraLine =
+    filters.sort === 'global_clicks' ||
+    (density.value === '紧凑' && results.value.some(needsReview))
   return layout(
     results.value.map((a) =>
       natural && a.covers.length ? (ratios.value.get(src(a)) ?? 1.25) : 1.25,
@@ -103,7 +115,8 @@ const plan = computed(() => {
     width.value,
     minimum.value * densities[density.value],
     gap.value,
-    caption.value,
+    // Reserve a second metadata line for compact cards and heat counts.
+    3 * rem.value + 20 + (extraLine ? 1.375 * rem.value + 2 : 0),
   )
 })
 function visible(t: Tile) {
@@ -121,6 +134,43 @@ const cards = computed(() =>
         return { tile, a, url: a.covers.length ? src(a) : '' }
       })
     : [],
+)
+// Keep the path outside the focused card's controls, even at the
+// bottom of the scrollport. Reposition after measured covers repack.
+watch(
+  [fullName, cards],
+  () => {
+    if (!fullName.value) return
+    const card = grid.value?.querySelector<HTMLElement>('.card:focus-visible')
+    const tip = card?.querySelector<HTMLElement>('.full-name')
+    if (!card || !tip) return
+    const r = card.getBoundingClientRect()
+    tip.hidden = r.bottom <= innerHeight - viewport.value || r.top >= innerHeight
+    if (tip.hidden) return
+    const bounds = grid.value!.getBoundingClientRect()
+    const bottom = innerHeight - 8
+    tip.style.maxWidth = bounds.width + 'px'
+    const { width, height } = tip.getBoundingClientRect()
+    const above = r.top - height - 8
+    const below = r.bottom + 8
+    let x = Math.min(r.left, bounds.right - width)
+    let y = below
+    if (below + height > bottom) {
+      if (above >= innerHeight - viewport.value) y = above
+      else {
+        // Tall covers can occupy the entire viewport. Use the wider side.
+        const right = bounds.right - r.right > r.left - bounds.left
+        x = right ? r.right + 8 : bounds.left
+        const space = (right ? bounds.right : r.left - 8) - x
+        if (space > 160) tip.style.maxWidth = space + 'px'
+        else x = bounds.left
+        y = bottom - tip.offsetHeight
+      }
+    }
+    tip.style.left = x + 'px'
+    tip.style.top = Math.max(8, y) + 'px'
+  },
+  { flush: 'post' },
 )
 const entry = computed(() => {
   const inView = cards.value.filter((c) => visible(c.tile))
@@ -176,14 +226,13 @@ function measure() {
     s = scroller.value
   if (!el || !s || !el.clientWidth) return
   const style = getComputedStyle(el)
-  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+  rem.value = parseFloat(getComputedStyle(document.documentElement).fontSize)
   const header = s.querySelector('header')!
   const sticky =
     getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0
   width.value = el.clientWidth
-  minimum.value = parseFloat(style.getPropertyValue('--minimum')) * rem
+  minimum.value = parseFloat(style.getPropertyValue('--minimum')) * rem.value
   gap.value = parseFloat(style.columnGap)
-  caption.value = 3 * rem + 20
   viewport.value = s.clientHeight - sticky
   inset.value = el.offsetTop - sticky
   update()
@@ -202,22 +251,34 @@ onBeforeUnmount(() => {
 
 // Preserve the leading visible card, or the active keyboard target, across
 // repacking. Apply scroll after Vue has committed the new scroll extent.
-watch(plan, (next, old) => {
+watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
   const s = scroller.value
-  if (!s || !s.scrollTop || top.value < 0 || !old.size) return
+  if (!s || !old.size) return
+  const oldTop = s.scrollTop - oldInset
   const active = old.items[current.value]
   const focused =
-    active && grid.value?.contains(document.activeElement) && visible(active)
+    active &&
+    grid.value?.contains(document.activeElement) &&
+    intersects(active, oldTop, oldTop + oldHeight)
+  if (!focused && (!s.scrollTop || oldTop < 0)) return
   // Keep the same anchor through successive image batches. A different
   // column may acquire an earlier visible index after each repack.
   const anchor = focused
     ? active
-    : (pinned && old.items[pinned.i]) || old.items.find(visible)
+    : (pinned && old.items[pinned.i]) ||
+      old.items.find((t) => intersects(t, oldTop, oldTop + oldHeight))
   const target = anchor && next.items[anchor.i]
   if (!anchor || !target) return
-  const original = pinned?.i === anchor.i ? pinned.offset : top.value - anchor.y
+  const original = pinned?.i === anchor.i ? pinned.offset : oldTop - anchor.y
   const offset = Math.min(original, Math.max(0, target.bottom - target.y - 48))
-  top.value = Math.max(0, target.y + offset)
+  // Clamp the focused tile before the virtual window can unmount it.
+  const y = target.y + offset
+  top.value = focused
+    ? Math.max(
+        0,
+        Math.min(target.y, Math.max(y, target.bottom - viewport.value)),
+      )
+    : Math.max(0, y)
   nextTick(() => {
     s.scrollTop = top.value + inset.value
     pinned = { i: anchor.i, offset: original, scroll: s.scrollTop }
@@ -246,6 +307,8 @@ async function focus(i: number, returning = false) {
     return
   }
   await nextTick()
+  // Native focus can scroll synchronously before its scroll event fires.
+  update()
   const target = plan.value.items[current.value]
   if (!target || !s.isConnected) return
   if (
@@ -266,6 +329,7 @@ async function focus(i: number, returning = false) {
 }
 defineExpose({
   restore(a: Asset, index: number) {
+    pinned = undefined
     const i = results.value.findIndex((x) => x.rel_path === a.rel_path)
     if (i >= 0) position.set(a.rel_path, index)
     focus(i >= 0 ? i : current.value, true)
@@ -358,15 +422,7 @@ function key(e: KeyboardEvent, i: number) {
           </strong>
           <span class="row">
             <Badge :name="a.metadata.base_model" />
-            <small
-              v-if="
-                a.config.error ||
-                a.metadata.error ||
-                a.config.preferred_weight === 0
-              "
-            >
-              待核对
-            </small>
+            <small v-if="needsReview(a)">待核对</small>
             <small class="last">
               {{
                 filters.sort === 'global_clicks'

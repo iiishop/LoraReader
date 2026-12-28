@@ -128,11 +128,39 @@ def large_gallery(browser, url, app, root, fixture, settle):
             page.screenshot(path=Path(os.environ["GALLERY_SHOTS"]) / f"{name}.png")
         return metrics
 
+    def resize_return(mode):
+        card = page.locator('[data-card="8"]')
+        expect(card.locator("strong")).to_have_text("Dusk")
+        card.click()
+        expect(page.locator(".drawer")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(card).to_be_focused()
+        page.set_viewport_size({"width": 820, "height": 640})
+        sample(mode + " resize after return")
+        expect(card).to_be_focused()
+        expect(card).to_be_in_viewport()
+        if mode == "masonry":
+            page.set_viewport_size({"width": 640, "height": 640})
+            sample("width only")
+            expect(card).to_be_focused()
+            expect(card).to_be_in_viewport()
+        page.keyboard.press("Enter")
+        expect(page.locator(".drawer h2")).to_have_text("Dusk")
+        page.keyboard.press("Escape")
+        expect(card).to_be_focused()
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.locator(".sort button").focus()
+        page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+        settle(page)
+        expect(page.locator(".sort button")).to_be_focused()
+
     sample("grid")
     assert 1 < peak <= 6, peak
     print("first screen peak", peak)
+    resize_return("grid")
     page.get_by_title("瀑布流").click()
     sample("masonry")
+    resize_return("masonry")
     expect(page.get_by_text("预览无法读取", exact=False).first).to_be_visible()
     mist = page.locator('[title="A/Mist Temple.safetensors"]').locator("..")
     mist.hover()
@@ -189,3 +217,82 @@ def large_gallery(browser, url, app, root, fixture, settle):
     assert not errors, errors
     page.close()
     app.wsgi_app = original
+
+
+def card_legibility(browser, url, app, root, fixture, settle):
+    fixture(root, "legibility", 15)
+    stem = root / "A" / ("000-" + "LongName" * 14)
+    for ext in [".safetensors", ".png", "_1.png"]:
+        (root / "A" / ("Mist Temple" + ext)).rename(str(stem) + ext)
+    stem.with_suffix(".json").write_text(
+        json.dumps({"base_model": "Illustrious", "preferred_weight": 0})
+    )
+    Image.new("RGB", (320, 180), "#476487").save(stem.with_suffix(".png"))
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    page.goto(url)
+    page.get_by_label("排序", exact=True).select_option("global_clicks")
+    card = page.locator('[data-card="0"]')
+    expect(card).to_contain_text("待核对")
+    expect(card.locator(".badge")).to_have_text("Illustrious")
+    errors = []
+    for mode, density, size in [
+        ("瀑布流", "标准", 16),
+        ("网格", "紧凑", 16),
+        ("瀑布流", "紧凑", 16),
+        ("瀑布流", "紧凑", 32),
+    ]:
+        page.get_by_title(mode, exact=True).click()
+        page.get_by_label("列密度").select_option(density)
+        page.evaluate("size=>document.documentElement.style.fontSize=size+'px'", size)
+        settle(page)
+        page.locator(".sort button").focus()
+        page.keyboard.press("Tab")
+        expect(card).to_be_focused()
+        expect(card.locator(".full-name")).to_have_text(
+            "A/" + stem.name + ".safetensors"
+        )
+        if not card.evaluate("""el=>{
+          const r=el.querySelector('.full-name').getBoundingClientRect()
+          return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight &&
+            [...el.parentElement.querySelectorAll('.quick button')].every(b=>{
+              const t=b.getBoundingClientRect()
+              return t.bottom<=r.top || t.top>=r.bottom || t.right<=r.left || t.left>=r.right
+            })
+        }"""):
+            errors.append((mode, density, size, "path"))
+        if os.getenv("GALLERY_SHOTS") and mode == "瀑布流" and density == "紧凑":
+            page.screenshot(path=Path(os.environ["GALLERY_SHOTS"]) / f"path-{size}.png")
+        for _ in range(3):
+            page.keyboard.press("Tab")
+            expect(page.locator(".quick button:focus")).to_be_in_viewport()
+            expect(card.locator(".full-name")).not_to_be_visible()
+        for index in (2, 1):
+            page.keyboard.press("Enter")
+            settle(page)
+            expect(card.locator(".last")).to_have_text(f"0 次 · {index} / 2")
+            if not card.evaluate("""el=>{
+              const r=el.getBoundingClientRect()
+              return [...el.querySelectorAll('.row > *')].every(node=>
+                node.scrollWidth<=node.clientWidth && node.getBoundingClientRect().right<=r.right+1) &&
+                [...document.querySelectorAll('.card')].every(c=>{
+                  const t=c.getBoundingClientRect()
+                  return c===el || t.x!==r.x || t.top>=r.bottom
+                })
+            }"""):
+                errors.append((mode, density, size, index, "metadata"))
+            if (
+                index == 2
+                and density == "紧凑"
+                and size == 16
+                and os.getenv("GALLERY_SHOTS")
+            ):
+                page.screenshot(
+                    path=Path(os.environ["GALLERY_SHOTS"]) / f"{mode}-2.png"
+                )
+    page.close()
+    assert not errors, errors
+    print("PASS long path, quick buttons, heat count and preview index")
