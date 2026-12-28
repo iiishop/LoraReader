@@ -22,6 +22,7 @@ import {
 } from '../api'
 import {
   library,
+  revision,
   assets,
   scan,
   folders,
@@ -31,7 +32,14 @@ import {
   notify,
 } from '../stores/library'
 import { useLatest } from '../composables/latest'
-import { useFlight, canAnimate } from '../composables/motion'
+import {
+  useFlight,
+  type CardOrigin,
+  capture,
+  currentFlight,
+  inView,
+  stopFlight,
+} from '../composables/motion'
 import Layer from '../components/Layer.vue'
 import Editor from '../components/Editor.vue'
 import Inspector from './Inspector.vue'
@@ -39,11 +47,11 @@ const props = defineProps<{
   asset: Asset
   repair?: string
   initial: number
-  origin: HTMLImageElement | null
+  origin: CardOrigin | null
 }>()
 const emit = defineEmits<{
   lookup: [target: Asset | string]
-  close: [index: number]
+  close: [index: number, shot?: ReturnType<typeof capture>]
 }>()
 const id = library.value,
   model = props.asset
@@ -65,6 +73,7 @@ const writing = ref(false),
   dragging = ref(false)
 const alertBox = ref<HTMLElement>()
 const editor = ref<InstanceType<typeof Editor>>(),
+  slot = ref<HTMLButtonElement>(),
   hero = ref<HTMLImageElement>(),
   strip = ref<HTMLElement>(),
   addPreview = ref<HTMLButtonElement>(),
@@ -82,11 +91,41 @@ type Upload = {
 const queue = ref<Upload[]>([])
 
 const flight = useFlight()
+const version = revision.value
+const initial = model.covers[props.initial]
+const origin = props.origin?.image
+const initialUrl = initial && photo(initial, id, version)
+function validOrigin(opening = false) {
+  const scroll = origin?.closest<HTMLElement>('.scroll')
+  return (
+    origin &&
+    origin.complete &&
+    origin.naturalWidth &&
+    origin.currentSrc === origin.src &&
+    scroll &&
+    id === library.value &&
+    version === revision.value &&
+    origin.closest('article')?.dataset.path === model.rel_path &&
+    origin.getAttribute('src') === initialUrl &&
+    (opening ? props.origin?.shot?.key === initialUrl : inView(origin, scroll))
+  )
+}
+const coverUrl = computed(() => {
+  const cover = model.covers[index.value]
+  if (
+    !cover ||
+    (picture.value &&
+      picture.value.url !== cover + '&image_id=' + picture.value.image_id)
+  )
+    return ''
+  return photo(cover, id, version)
+})
+
 const uncertain = ref(false)
 function returnFromViewer(image?: HTMLImageElement) {
   viewer.value = false
   if (image && hero.value && image.src === hero.value.src)
-    flight.fly(image, hero.value, hero.value.closest('dialog')!, 0.2)
+    flight.fly(capture(image, coverUrl.value || image.src), hero.value, 0.2)
 }
 async function reconcile() {
   if (locked.value || !uncertain.value) return
@@ -161,7 +200,20 @@ function lookup(target: Asset | string) {
   })
 }
 function close() {
-  guard(() => emit('close', index.value))
+  guard(() => {
+    const img = hero.value
+    let shot: ReturnType<typeof capture>
+    if (validOrigin() && coverUrl.value && !error.value) {
+      if (
+        img &&
+        picture.value &&
+        img.getAttribute('src') === photo(picture.value.url, id)
+      )
+        shot = capture(img, coverUrl.value)
+      else if (loading.value) shot = currentFlight(coverUrl.value)
+    }
+    emit('close', index.value, shot)
+  })
 }
 function keepEditing() {
   viewer.value = false
@@ -391,13 +443,28 @@ function unload(e: BeforeUnloadEvent) {
     e.returnValue = true
   }
 }
-watch(picture, () => {
-  flight.stop()
-  nextTick(() =>
-    strip.value
-      ?.querySelector('.on')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-  )
+// The gallery uses a revision URL while the hero verifies an image digest.
+// Warm the exact card resource on step, so restore never waits on the network.
+watch(picture, (_, old, onCleanup) => {
+  if (origin && coverUrl.value && coverUrl.value !== initialUrl) {
+    const returningCover = new Image()
+    returningCover.src = coverUrl.value
+    onCleanup(() => {
+      if (!returningCover.complete) returningCover.removeAttribute('src')
+    })
+  }
+  if (old || coverUrl.value !== initialUrl) stopFlight()
+  // scrollIntoView would also scroll the dialog while its shell expands.
+  nextTick(() => {
+    const row = strip.value
+    const active = row?.querySelector<HTMLElement>('.on')
+    if (!row || !active) return
+    const left = active.offsetLeft - 4,
+      right = left + active.offsetWidth + 8
+    if (left < row.scrollLeft) row.scrollLeft = left
+    else if (right > row.scrollLeft + row.clientWidth)
+      row.scrollLeft = right - row.clientWidth
+  })
 })
 // The first successful snapshot may arrive through Retry. Subsequent
 // refreshes must never restart an active diagnostics draft.
@@ -411,24 +478,19 @@ watch(
 )
 onMounted(async () => {
   window.addEventListener('beforeunload', unload)
-  const animateOpen = canAnimate()
-  await refresh()
+  const pending = refresh()
+  // Layer.showModal runs in the parent mount hook. Never wait for I/O here.
   await nextTick()
-  if (props.repair === 'preview') addPreview.value?.focus()
   if (
-    animateOpen &&
-    hero.value &&
-    props.origin &&
-    props.origin.src.split('&library_id')[0] ===
-      hero.value.src.split('&image_id')[0]
+    validOrigin(true) &&
+    slot.value &&
+    initialUrl === coverUrl.value &&
+    slot.value.closest('dialog')?.open
   )
-    flight.fly(
-      props.origin,
-      hero.value,
-      hero.value.closest('dialog')!,
-      0.24,
-      true,
-    )
+    flight.fly(props.origin?.shot, slot.value, 0.24)
+  await pending
+  if (!picture.value) flight.stop()
+  if (props.repair === 'preview') addPreview.value?.focus()
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
 defineExpose({ close, key })
@@ -461,6 +523,7 @@ defineExpose({ close, key })
       @drop.prevent="upload($event.dataTransfer?.files)"
     >
       <button
+        ref="slot"
         class="hero"
         :disabled="locked || uncertain || !data"
         :title="picture ? '查看大图' : data ? '添加预览' : undefined"
@@ -472,6 +535,7 @@ defineExpose({ close, key })
           ref="hero"
           :src="photo(picture.url, id)"
           :alt="picture.filename"
+          @error="flight.stop"
         />
         <template v-else>
           {{
@@ -636,6 +700,7 @@ defineExpose({ close, key })
       v-if="viewer && picture"
       :picture="picture"
       :origin="hero || null"
+      :flight-key="coverUrl || hero?.src || picture.url"
       :index="index"
       :total="items.length"
       @lookup="lookup"

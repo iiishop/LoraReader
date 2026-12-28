@@ -859,3 +859,74 @@ form label.compatibility {
   cursor: pointer;
   min-height: 36px;
 }
+
+.grid .cover,
+.image-flight {
+  transform-origin: top left;
+}
+.image-flight {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+/* Only suppress the retiring hero once a verified return is in flight. */
+body:has(.grid img.flight-target) .drawer[inert] .hero img,
+img.flight-target,
+.flight-target img {
+  opacity: 0;
+}
+.info.leaving {
+  position: absolute;
+  inset: 0 0 0 auto;
+  pointer-events: none;
+}
+
+/* Model details keep the shared form styles, with their own placement. */
+dialog.model-detail {
+  --edge: 24px;
+  inset: auto;
+  margin: 0;
+  width: min(var(--detail), 100vw - 2 * var(--edge));
+  height: min(720px, 100dvh - 2 * var(--edge));
+  border-radius: 12px;
+  overflow: hidden auto;
+  overflow-wrap: anywhere;
+  transform-origin: top left;
+  scroll-padding: 68px 0 16px;
+}
+.model-detail > div {
+  transform-origin: top left;
+}
+.model-detail::backdrop {
+  background: transparent;
+}
+.detail-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  background: rgb(0 0 0 / 48%);
+  pointer-events: none;
+}
+.model-detail .close-detail {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+}
+@media (max-width: 959px), (max-height: 480px) {
+  dialog.model-detail {
+    --edge: 12px;
+  }
+}
+.model-detail .strip {
+  position: relative;
+}
+.card.detail-source,
+article:has(.detail-source) .quick {
+  opacity: 0;
+}

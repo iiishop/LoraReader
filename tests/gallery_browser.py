@@ -127,18 +127,71 @@ def races(browser, url, root, other):
     choose(page, root)
     held = []
 
-    def delay(route):
-        held.append((route, route.fetch()))
+    settle(page)
+    # The application can finish a flight while Playwright is checking the
+    # loading label. Count mutations in order, including same-task removals.
+    page.evaluate("""()=>{
+      const trace=window.flights={starts:[],peak:0,live:0,released:false}
+      window.flightObserver=new MutationObserver(records=>{
+        for(const record of records){
+          for(const node of record.removedNodes){
+            if(node.matches?.('.image-flight')) trace.live--
+          }
+          for(const node of record.addedNodes){
+            if(!node.matches?.('.image-flight')) continue
+            const images=node.querySelectorAll('img')
+            trace.starts.push({
+              src:images[0]?.src,
+              count:images.length,
+              hidden:node.getAttribute('aria-hidden'),
+              pointer:getComputedStyle(node).pointerEvents,
+              released:trace.released
+            })
+            trace.peak=Math.max(trace.peak,++trace.live)
+          }
+        }
+      })
+      flightObserver.observe(document.body,{childList:true})
+    }""")
 
-    page.route("**/previews?*", delay, times=1)
-    mist(page)
+    def expected_flight():
+        src = page.locator('.card[title="A/Mist Temple.safetensors"] img').evaluate(
+            "async img=>{await img.decode();return img.src}"
+        )
+        return {
+            "src": src,
+            "count": 1,
+            "hidden": "true",
+            "pointer": "none",
+            "released": False,
+        }
+
+    first = expected_flight()
+    page.route("**/previews?*", held.append, times=1)
+    with page.expect_request("**/previews?*"):
+        mist(page)
     expect(page.get_by_text("正在读取预览")).to_be_visible()
+    page.wait_for_function("flights.starts.length > 0")
+    # Fetch from the original library before switching, but only deliver the
+    # response to the browser once the second detail is displaying its hero.
+    assert len(held) == 1
+    route = held.pop()
+    response = route.fetch()
     page.keyboard.press("Escape")
+    trace = page.evaluate("flights")
+    assert trace["starts"] == [first] and trace["peak"] == 1 and trace["live"] == 0
+    expect(
+        page.locator(".model-detail,[popover],.image-flight,.flight-target")
+    ).to_have_count(0)
     page.get_by_title("设置", exact=True).click()
     choose(page, other)
+    # The previous gallery stays mounted until the new scan commits.
+    expect(page.locator(".title b")).to_have_text("1")
+    expect(page.locator(".card")).to_have_count(1)
+    second = expected_flight()
+    assert first["src"] != second["src"]
     mist(page)
     expect(page.locator(".hero img")).to_be_visible()
-    route, response = held.pop()
     assert (
         response.json()["items"][0]["url"]
         != page.locator(".hero img")
@@ -147,19 +200,30 @@ def races(browser, url, root, other):
         .split("&library_id")[0]
     )
     selected = page.locator(".hero img").get_attribute("src")
-    route.fulfill(response=response)
+    page.evaluate("flights.released=true")
+    with page.expect_event(
+        "requestfinished", predicate=lambda req: req == route.request
+    ):
+        route.fulfill(response=response)
     settle(page)
+    expect(page.locator("[popover],.image-flight,.flight-target")).to_have_count(0)
+    trace = page.evaluate("()=>{flightObserver.disconnect();return flights}")
+    assert trace["starts"] == [first, second]
+    assert trace["peak"] == 1 and trace["live"] == 0
+    print("PASS one flight per library, peak 1, Escape cleanup, no late replay")
     expect(page.locator(".hero img")).to_have_attribute("src", selected)
-    expect(page.locator(".drawer")).to_contain_text("second")
-    expect(page.locator(".drawer")).not_to_contain_text("first")
+    expect(page.locator(".model-detail")).to_contain_text("second")
+    expect(page.locator(".model-detail")).not_to_contain_text("first")
     print("PASS same relative path across libraries")
-    page.route("**/png-info?*", delay, times=1)
+    page.route("**/png-info?*", held.append, times=1)
     page.locator(".hero").click()
-    button(page, "生成参数").click()
+    with page.expect_request("**/png-info?*"):
+        button(page, "生成参数").click()
     expect(page.get_by_text("正在读取参数")).to_be_visible()
+    route = held.pop()
+    response = route.fetch()
     page.keyboard.press("ArrowRight")
     expect(page.locator(".info")).to_contain_text("evening")
-    route, response = held.pop()
     assert response.json()["positive"] == "second morning"
     route.fulfill(response=response)
     settle(page)
@@ -171,13 +235,13 @@ def races(browser, url, root, other):
     window = browser.new_page()
     window.goto(url)
     mist(window)
-    window.locator(".drawer").get_by_title("下一张").click()
+    window.locator(".model-detail").get_by_title("下一张").click()
     button(window, "设为主图").click()
     expect(window.locator(".strip .on")).to_contain_text("主图")
     with page.expect_response(lambda r: r.request.method == "DELETE") as result:
         button(page, "确认删除").click()
     assert result.value.status == 409
-    expect(page.locator(".drawer")).to_contain_text("重新确认")
+    expect(page.locator(".model-detail")).to_contain_text("重新确认")
     expect(page.locator(".strip button")).to_have_count(2)
     assert len(list(other.rglob("*.png"))) == 2
     assert not errors, errors
@@ -224,6 +288,9 @@ def check_workflow(browser, url, root):
     page.get_by_label("触发词", exact=True).fill("mist, fog")
     page.get_by_label("备注", exact=True).fill("mountain")
     page.get_by_label("推荐权重").fill("0.65")
+    page.mouse.click(5, 5)
+    button(page, "继续编辑").click()
+    expect(page.get_by_label("备注", exact=True)).to_have_value("mountain")
     page.keyboard.press("Escape")
     button(page, "继续编辑").click()
     page.route(
@@ -232,15 +299,15 @@ def check_workflow(browser, url, root):
         times=1,
     )
     button(page, "保存").click()
-    expect(page.locator(".drawer [role=alert]")).to_contain_text("操作失败")
+    expect(page.locator(".model-detail [role=alert]")).to_contain_text("操作失败")
     expect(page.get_by_label("备注", exact=True)).to_have_value("mountain")
     button(page, "保存").click()
-    expect(page.locator(".drawer")).to_contain_text("mountain")
+    expect(page.locator(".model-detail")).to_contain_text("mountain")
     page.reload()
     page.get_by_role("searchbox").fill("mountain")
     mist(page)
-    expect(page.locator(".drawer")).to_contain_text("0.65")
-    expect(page.locator(".drawer")).to_contain_text("fog")
+    expect(page.locator(".model-detail")).to_contain_text("0.65")
+    expect(page.locator(".model-detail")).to_contain_text("fog")
     page.locator(".hero").click()
     button(page, "生成参数").click()
     expect(page.locator(".info")).to_contain_text("18446744073709551615")
@@ -266,7 +333,7 @@ def check_workflow(browser, url, root):
     button(page, "移动到").click()
     page.get_by_label("目标目录").select_option("B/nested")
     button(page, "移动到此处").click()
-    expect(page.locator(".drawer")).to_have_count(0)
+    expect(page.locator(".model-detail")).to_have_count(0)
     expect(page.locator(".card")).to_have_attribute(
         "title", "B/nested/Mist Temple.safetensors"
     )
@@ -289,10 +356,10 @@ def check_concurrent_edit(a, b, root, conflict):
     button(b, "编辑").click()
     b.get_by_label("推荐权重").fill("0.92")
     button(b, "保存").click()
-    expect(b.locator(".drawer")).to_contain_text("0.92")
+    expect(b.locator(".model-detail")).to_contain_text("0.92")
     if conflict:
         a.get_by_title("删除预览").click()
-        b.locator(".drawer").get_by_title("下一张").click()
+        b.locator(".model-detail").get_by_title("下一张").click()
         button(b, "设为主图").click()
         expect(b.locator(".strip .on")).to_contain_text("主图")
         with a.expect_response(lambda r: r.request.method == "DELETE") as deleted:
@@ -305,14 +372,14 @@ def check_concurrent_edit(a, b, root, conflict):
         button(a, "保存").click()
     patch = req.value.post_data_json["config"]
     assert patch == {"notes": "updated"}, patch
-    expect(a.locator(".drawer")).to_contain_text("0.92")
+    expect(a.locator(".model-detail")).to_contain_text("0.92")
     saved = json.loads((root / "A/Mist Temple.json").read_text())
     assert saved["preferred weight"] == 0.92 and saved["notes"] == "updated"
 
 
 def check_stale_swap(a, b, root):
     for page in [a, b]:
-        page.locator(".drawer").get_by_title("下一张").click()
+        page.locator(".model-detail").get_by_title("下一张").click()
     b.get_by_title("删除预览").click()
     button(b, "确认删除").click()
     expect(b.locator(".strip button")).to_have_count(1)
@@ -320,7 +387,7 @@ def check_stale_swap(a, b, root):
         button(a, "设为主图").click()
     assert swap.value.status == 409, swap.value.status
     expect(a.locator(".strip button")).to_have_count(1)
-    expect(a.locator(".drawer")).to_contain_text("重新确认")
+    expect(a.locator(".model-detail")).to_contain_text("重新确认")
     expect(button(a, "设为主图")).to_have_count(0)
     assert (root / "A/Mist Temple.png").exists()
 
@@ -354,7 +421,7 @@ def check_interrupted_batch(a, root, persisted):
     expect(a.locator(".strip button")).to_have_count(3 if persisted else 2)
     resume = button(a, "继续上传剩余文件")
     expect(resume).to_be_enabled(timeout=2000)
-    expect(a.locator(".drawer")).to_contain_text("已核对")
+    expect(a.locator(".model-detail")).to_contain_text("已核对")
     resume.click()
     expect(a.locator(".strip button")).to_have_count(4 if persisted else 3)
     expect(resume).to_have_count(0)
@@ -435,7 +502,7 @@ def keyboard_layout(browser, url, app, root):
         window.moved=0
         const sample=()=>{
           if (document.querySelector('img[aria-hidden=true]') ||
-              [...document.querySelectorAll('.drawer')].some(el=>getComputedStyle(el).transform!=='none'))
+              [...document.querySelectorAll('.model-detail')].some(el=>getComputedStyle(el).transform!=='none'))
               window.moved++
           requestAnimationFrame(sample)
         }
@@ -452,7 +519,7 @@ def keyboard_layout(browser, url, app, root):
     page.keyboard.press("Escape")
     expect(page.locator(".hero")).to_be_focused()
     page.keyboard.press("Escape")
-    expect(page.locator(".drawer")).to_have_count(0)
+    expect(page.locator(".model-detail")).to_have_count(0)
     hit(".card:focus .badge")
     moved = page.evaluate("window.moved")
     if moved:
@@ -462,7 +529,7 @@ def keyboard_layout(browser, url, app, root):
     settle(page)
     assert page.evaluate("window.moved") > 0, "Pointer entry lost its transition"
     page.keyboard.press("Escape")
-    expect(page.locator(".drawer")).to_have_count(0)
+    expect(page.locator(".model-detail")).to_have_count(0)
     for w, h in [(1440, 900), (1280, 760), (1080, 680)]:
         page.set_viewport_size({"width": w, "height": h})
         page.evaluate("document.documentElement.style.fontSize='32px'")
@@ -478,7 +545,7 @@ def keyboard_layout(browser, url, app, root):
         settle(page)
         for key in ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]:
             page.keyboard.press(key)
-            hit(".drawer button:focus")
+            hit(".model-detail button:focus")
         marker = page.locator(".strip small").first
         assert marker.evaluate(
             "el=>el.scrollWidth<=el.clientWidth && el.offsetHeight<=el.parentElement.clientHeight"
@@ -493,10 +560,111 @@ def keyboard_layout(browser, url, app, root):
             errors.append(("wrapped Prompt", w))
         page.keyboard.press("Escape")
         page.keyboard.press("Escape")
-        expect(page.locator(".drawer")).to_have_count(0)
+        expect(page.locator(".model-detail")).to_have_count(0)
     page.close()
     assert not errors, errors
     print("PASS keyboard motion, focus hit testing, large typography")
+
+
+def detail_edges(browser, url, app, root):
+    fixture(root, "edges", 15)
+    # Heat counts are global across libraries. Keep this fixture independent
+    # of the existing sorting and card-legibility scenarios.
+    for path in list(root.rglob("*")):
+        if path.is_file():
+            path.rename(path.with_name("Edge-" + path.name))
+    Image.new("RGB", (800, 320), "teal").save(root / "A/Edge-Valley.png")
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.set_default_timeout(5000)
+    page.goto(url)
+    settle(page)
+    valley = page.locator('.card[title="A/Edge-Valley.safetensors"]')
+    # Sample in one browser task so no animation frame can run between the
+    # click and the Vue commit. Compare both the crop and the bitmap inside.
+    for change in ["density", "mode"]:
+        deltas = valley.evaluate(
+            """async (card,change)=>{
+          const rect=el=>{
+            const r=el.getBoundingClientRect()
+            return [r.left,r.top,r.width,r.height]
+          }
+          const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve()}
+          const copy=()=>document.querySelector('.image-flight')
+          const detail=()=>document.querySelector('.model-detail')
+          if(change==='density'){
+            const density=document.querySelector('[aria-label="列密度"]')
+            density.value='紧凑'
+            density.dispatchEvent(new Event('change',{bubbles:true}))
+          }else document.querySelector('[title="瀑布流"]').click()
+          await flush()
+          const crop=card.querySelector('.cover')
+          if(!crop.style.transform) throw Error('not in FLIP')
+          const start=rect(crop),pixels=rect(crop.querySelector('img'))
+          card.click()
+          await flush()
+          const delta=(a,b)=>Math.max(...a.map((n,i)=>Math.abs(n-b[i])))
+          const entry=[delta(start,rect(copy())),delta(pixels,rect(copy().firstChild)),
+            delta(start.slice(0,3),rect(detail()))]
+          await new Promise(requestAnimationFrame)
+          const midway=rect(copy()),shell=rect(detail())
+          detail().querySelector('.close-detail').click()
+          await flush()
+          return [...entry,delta(midway,rect(copy())),delta(shell,rect(detail()))]
+        }""",
+            change,
+        )
+        print("moving cover, bitmap, shell, reverse cover and shell", change, deltas)
+        assert max(deltas) < 2
+        expect(valley).to_be_focused()
+        expect(page.locator(".detail-shade,.image-flight")).to_have_count(0)
+        settle(page)
+    page.get_by_title("网格", exact=True).click()
+    page.get_by_label("列密度").select_option("标准")
+    expect(page.locator(".grid article[style*=transform]")).to_have_count(0)
+    card = page.locator('[data-card="10"]')
+    panel = page.locator(".model-detail[open]")
+    for hidden in (False, True):
+        card.click()
+        expect(panel).to_have_css("transform", "none")
+        expect(panel.locator(".hero img")).to_have_js_property("complete", True)
+        if hidden:
+            button(page, "编辑").click()
+            panel.evaluate("el=>el.scrollTop=el.scrollHeight")
+        else:
+            panel.evaluate("el=>el.scrollTop=180")
+        visible = panel.evaluate("""el=>{
+          const h=el.querySelector('.hero img').getBoundingClientRect()
+          const r=el.getBoundingClientRect()
+          window.flights=[]
+          window.probe=new MutationObserver(()=>{
+            const copy=document.querySelector('.image-flight')
+            if(!copy)return
+            const box=copy.getBoundingClientRect(),img=copy.firstChild.getBoundingClientRect()
+            flights.push([box.top,box.height,img.top+img.height/2])
+          })
+          probe.observe(document.body,{childList:true})
+          return [r.top,h.bottom-r.top,h.top+h.height/2,h.height]
+        }""")
+        page.mouse.click(8, 8)
+        expect(card).to_be_focused()
+        expect(page.locator(".detail-shade,.image-flight")).to_have_count(0)
+        flights = page.evaluate("()=>{probe.disconnect();return flights}")
+        if hidden:
+            assert visible[1] <= 0 and not flights, (visible, flights)
+        else:
+            assert 0 < visible[1] < visible[3] and flights, (visible, flights)
+            assert all(
+                abs(a - b) < 2 for a, b in zip(visible[:3], flights[0], strict=True)
+            )
+        print("hero visible height and return frames", max(0, visible[1]), flights)
+    assert not errors, errors
+    page.close()
 
 
 def run():
@@ -526,6 +694,7 @@ def run():
                     "batch offline",
                 ]:
                     recovery(browser, url, app, Path(tmp), case)
+                detail_edges(browser, url, app, Path(tmp) / "edges")
                 keyboard_layout(browser, url, app, Path(tmp) / "layout")
                 workbench(browser, url, app, Path(tmp) / "workbench")
                 card_legibility(

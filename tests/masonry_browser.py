@@ -132,7 +132,7 @@ def large_gallery(browser, url, app, root, fixture, settle):
         card = page.locator('[data-card="8"]')
         expect(card.locator("strong")).to_have_text("Dusk")
         card.click()
-        expect(page.locator(".drawer")).to_be_visible()
+        expect(page.locator(".model-detail")).to_be_visible()
         page.keyboard.press("Escape")
         expect(card).to_be_focused()
         page.set_viewport_size({"width": 820, "height": 640})
@@ -145,7 +145,7 @@ def large_gallery(browser, url, app, root, fixture, settle):
             expect(card).to_be_focused()
             expect(card).to_be_in_viewport()
         page.keyboard.press("Enter")
-        expect(page.locator(".drawer h2")).to_have_text("Dusk")
+        expect(page.locator(".model-detail h2")).to_have_text("Dusk")
         page.keyboard.press("Escape")
         expect(card).to_be_focused()
         page.set_viewport_size({"width": 1440, "height": 900})
@@ -157,11 +157,72 @@ def large_gallery(browser, url, app, root, fixture, settle):
     sample("grid")
     assert 1 < peak <= 6, peak
     print("first screen peak", peak)
+    detail_positions(page, "grid")
+    page.get_by_title("瀑布流").click()
+    changes = page.evaluate("""async()=>{
+      const grid=document.querySelector('.grid')
+      const moving=()=>[...grid.querySelectorAll('article')].filter(el=>el.style.transform)
+      const first=moving()
+      const top=document.querySelector('header').getBoundingClientRect().bottom
+      for(const el of first){
+        if(el.offsetTop+grid.getBoundingClientRect().top>=innerHeight ||
+          el.getBoundingClientRect().bottom<=top) throw Error('animated buffer')
+      }
+      const pixels=el=>{
+        const img=el.querySelector('img'), f=img.parentElement.getBoundingClientRect()
+        const r=img.getBoundingClientRect()
+        if(Math.abs(r.width/r.height-img.naturalWidth/img.naturalHeight)>.002 ||
+          r.width+2<f.width || r.height+2<f.height) throw Error('cropped before transform')
+        return r
+      }
+      const images=new Map(first.map(el=>[el,pixels(el)]))
+      const rects=new Map(first.map(el=>[el,el.querySelector('.cover').getBoundingClientRect()]))
+      document.querySelector('[title="网格"]').click()
+      for(let i=0;i<6;i++) await Promise.resolve()
+      const reversed=moving().filter(el=>rects.has(el))
+      for(const el of reversed){
+        const old=images.get(el), now=pixels(el)
+        if(Math.abs(old.width-now.width)>1 || Math.abs(old.height-now.height)>1)
+          throw Error('image jumped during reversal')
+      }
+      const jump=Math.max(...reversed.map(el=>Math.abs(
+        rects.get(el).top-el.querySelector('.cover').getBoundingClientRect().top)))
+      document.querySelector('.scroll').scrollTop+=80
+      await new Promise(requestAnimationFrame)
+      return [first.length,reversed.length,jump,moving().length]
+    }""")
+    print("FLIP visible, reversed, jump, remaining", changes)
+    assert changes[0] and changes[1] and changes[2] < 8 and not changes[3]
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
+    # The old origin is recycled before restore brings the card back.
+    card = page.locator('[data-card="0"]')
+    card.click()
+    settle(page)
+    page.locator(".scroll").evaluate("el=>el.scrollTop=el.scrollHeight/2")
+    expect(card).to_have_count(0)
+    page.locator(".close-detail").click()
+    expect(card).to_be_focused()
+    assert not page.locator("[popover], .image-flight").count()
+    page.locator(".sort button").focus()
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
     resize_return("grid")
     page.get_by_title("瀑布流").click()
     sample("masonry")
+    detail_positions(page, "masonry")
     resize_return("masonry")
     expect(page.get_by_text("预览无法读取", exact=False).first).to_be_visible()
+    broken = page.locator(".card", has_text="预览无法读取").first
+    broken.locator("strong").click()
+    expect(page.locator(".model-detail[open]")).to_be_visible()
+    assert not page.locator(".image-flight").count()
+    page.locator(".close-detail").click()
+    expect(broken).to_be_focused()
+    assert not page.locator("[popover], .image-flight").count()
+    page.locator(".sort button").focus()
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
     mist = page.locator('[title="A/Mist Temple.safetensors"]').locator("..")
     mist.hover()
     mist.get_by_title("下一张").click()
@@ -180,11 +241,13 @@ def large_gallery(browser, url, app, root, fixture, settle):
     before = sample("scroll")
     assert int(before[2]) > 500
     page.get_by_label("列密度").select_option("紧凑")
+    assert page.locator(".grid article[style*=transform]").count() > 0
     sample("compact")
     anchor = page.locator(f'[data-card="{before[2]}"]')
     expect(anchor).to_be_in_viewport()
     page.set_viewport_size({"width": 1280, "height": 800})
     sample("resize")
+    assert not page.locator(".grid article[style*=transform]").count()
     page.get_by_title("折叠侧栏").click()
     sidebar = sample("sidebar")
     page.get_by_title("网格", exact=True).click()
@@ -199,11 +262,20 @@ def large_gallery(browser, url, app, root, fixture, settle):
     title = focused.get_attribute("title")
     y = focused.bounding_box()["y"]
     page.keyboard.press("Enter")
-    expect(page.locator(".drawer")).to_be_visible()
+    expect(page.locator(".model-detail")).to_be_visible()
     page.keyboard.press("Escape")
     expect(focused).to_have_attribute("title", title)
     expect(focused).to_be_in_viewport()
     assert abs(focused.bounding_box()["y"] - y) < 2
+    # A masonry anchor can land halfway through the first grid row.
+    # Density must now retain the row's visible leader.
+    page.get_by_title("网格", exact=True).click()
+    leader = sample("grid before density")[2]
+    page.get_by_label("列密度").select_option("标准")
+    sample("standard after mode change")
+    expect(page.locator(f'[data-card="{leader}"]')).to_be_in_viewport()
+    page.get_by_label("列密度").select_option("紧凑")
+    page.get_by_title("瀑布流").click()
     page.get_by_label("搜索", exact=True).fill("Study 0111")
     expect(page.locator(".card")).to_have_count(1)
     sample("filtered")
@@ -424,3 +496,66 @@ def tall_preview(browser, url, settle, size, density, height):
                 )
     print("PASS delayed preview after focus moved", size)
     page.close()
+
+
+def detail_positions(page, mode):
+    dialog = page.locator(".model-detail[open]")
+    scroll = page.locator(".scroll")
+    cards = page.evaluate("""()=>{
+      const top=document.querySelector("header").getBoundingClientRect().bottom
+      return [...document.querySelectorAll('.card')].flatMap(el=>{
+        const r=el.getBoundingClientRect()
+        const y=Math.max(top,r.top), bottom=Math.min(innerHeight,r.bottom)
+        if(bottom-y<26 || !el.querySelector('img'))return []
+        return [{i:el.dataset.card,x:r.left+r.width/2,y:(y+bottom)/2}]
+      })
+    }""")
+    positions = []
+    for x, y in [(830, 470), (0, 0), (1440, 0), (0, 900), (1440, 900)]:
+        c = min(cards, key=lambda a: (a["x"] - x) ** 2 + (a["y"] - y) ** 2)
+        card = page.locator(f'[data-card="{c["i"]}"]')
+        before = scroll.evaluate("e=>e.scrollTop")
+        neighbor = page.locator(".grid article").first.bounding_box()
+        page.mouse.click(c["x"], c["y"])
+        expect(dialog).to_be_visible()
+        expect(dialog).to_have_css("transform", "none")
+        expect(dialog.locator(".hero img")).to_be_visible()
+        expect(page.locator(".detail-shade")).to_have_css(
+            "background-color", "rgba(0, 0, 0, 0.48)"
+        )
+        r = dialog.bounding_box()
+        assert r["width"] == 440 and r["height"] == 720, r
+        assert abs(r["x"] - min(976, max(24, c["x"] - 220))) < 1, (r, c)
+        assert abs(r["y"] - min(156, max(24, c["y"] - 360))) < 1, (r, c)
+        assert dialog.evaluate("el=>el.scrollTop") == 0
+        positions.append((round(r["x"]), round(r["y"])))
+        # Read the actual bitmap, not just its crop. A wide image used to
+        # lose both sides on the first contain -> cover return frame.
+        expect(dialog.locator(".hero img")).to_have_js_property("complete", True)
+        page.evaluate("""()=>{
+          const hero=document.querySelector('.hero img')
+          const scale=Math.min(hero.width/hero.naturalWidth,hero.height/hero.naturalHeight)
+          window.returnPixels=null
+          const observer=new MutationObserver(()=>{
+            const copy=document.querySelector('.image-flight img')
+            if(!copy)return
+            const r=copy.getBoundingClientRect()
+            window.returnPixels=[r.width-hero.naturalWidth*scale,r.height-hero.naturalHeight*scale]
+            observer.disconnect()
+          })
+          observer.observe(document.body,{childList:true})
+        }""")
+        page.mouse.move(8, 8)
+        page.mouse.wheel(0, 380)
+        page.mouse.click(1435 if x < 830 else 5, 893 if y == 0 else 6)
+        expect(card).to_be_focused()
+        expect(
+            page.locator(".detail-shade,.detail-source,.image-flight")
+        ).to_have_count(0)
+        diff = page.evaluate("window.returnPixels")
+        assert diff and max(map(abs, diff)) < 2, (c, diff)
+        assert scroll.evaluate("e=>e.scrollTop") == before
+        assert page.locator(".grid article").first.bounding_box() == neighbor
+    assert len(set(positions)) == 5
+    print(mode, "center and corners", positions)
+    page.locator(".sort button").focus()
