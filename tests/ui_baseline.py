@@ -57,9 +57,63 @@ def seed(root):
     os.utime(root / "A/Mist Temple.safetensors", (1699999999, 1699999999))
 
 
-def shot(page, out, name):
+def shot(page, out, name, panel, images=None, *, count=None, mask=None):
+    """Wait for real content and the end of entry motion without disabling it."""
     settle(page)
-    page.screenshot(path=out / f"{name}.png")
+    target = page.locator(panel)
+    expect(target).to_be_visible()
+    if images:
+        pictures = page.locator(images)
+        if count is not None:
+            expect(pictures).to_have_count(count)
+        expect(pictures.first).to_be_visible()
+        page.wait_for_function(
+            "s=>[...document.querySelectorAll(s)].every(i=>i.complete && i.naturalWidth)",
+            arg=images,
+        )
+        pictures.evaluate_all("imgs=>Promise.all(imgs.map(i=>i.decode()))")
+    # GSAP writes inline styles outside the Web Animations API. These entry
+    # tweens clear both properties on completion. Do not flatten model tilt.
+    if panel in {".fan-sheet", ".info", ".recipe-drawer"}:
+        expect(target).to_have_css("opacity", "1")
+        expect(target).to_have_css("transform", "none")
+    # Sample the panel, its layout and image ancestors over consecutive frames.
+    # Include opacity/transform because a fade can leave geometry unchanged.
+    page.evaluate(
+        """async ([panel, images])=>{
+      const start=performance.now()
+      let last, since, frames=0
+      while(performance.now()-start<5000){
+        const now=await new Promise(requestAnimationFrame)
+        const root=document.querySelector(panel)
+        const nodes=new Set([root,...root.querySelectorAll('*')])
+        if(images) for(const img of document.querySelectorAll(images)){
+          for(let e=img;e && e!==root;e=e.parentElement) nodes.add(e)
+        }
+        const state=JSON.stringify([...nodes].map(el=>{
+          const r=el.getBoundingClientRect(), s=getComputedStyle(el)
+          return [r.x,r.y,r.width,r.height,s.transform,s.opacity,s.visibility,
+                  el.currentSrc,el.naturalWidth]
+        }))
+        if(state!==last){
+          last=state
+          since=now
+          frames=0
+        }else if(++frames>=4 && now-since>=150) return
+      }
+      throw Error('Unstable screenshot target: '+panel)
+    }""",
+        [panel, images],
+    )
+    expect(target).to_be_in_viewport()
+    if count is not None:
+        expect(pictures).to_have_count(count)
+        for image in pictures.all():
+            expect(image).to_be_visible()
+            expect(image).to_be_in_viewport(ratio=0.99)
+            expect(image).to_have_js_property("complete", True)
+            expect(image).not_to_have_js_property("naturalWidth", 0)
+    page.screenshot(path=out / f"{name}.png", mask=mask, mask_color="#343944")
 
 
 def measure(page, selector, read):
@@ -155,7 +209,10 @@ def narrow(page, card, out):
         settle(page)
         card.evaluate("el=>el.scrollIntoView({block:'center'})")
         x, y = drag(page, card, 80)
-        shot(page, out, "path1-narrow-200" if height == 600 else "path1-tall-200")
+        # This evidence deliberately captures the live gesture before release.
+        settle(page)
+        name = "path1-narrow-200" if height == 600 else "path1-tall-200"
+        page.screenshot(path=out / f"{name}.png")
         results[height] = card.evaluate("""card=>{
           const box=e=>e.getBoundingClientRect()
           const text=e=>{
@@ -215,7 +272,8 @@ def path1(page, out):
     # The target has the oldest mtime so it may not be mounted yet.
     source = page.locator(SOURCE)
     card = page.locator(CENTER)
-    shot(page, out, "path1-gallery")
+    expect(page.locator(".cover", has_text="加载中")).to_have_count(0)
+    shot(page, out, "path1-gallery", ".scroll", ".cover img")
     result = {"gallery": gallery(page)}
     assert result["gallery"]["visible_cards"]
     actions = []
@@ -225,7 +283,7 @@ def path1(page, out):
     source.click()
     actions.append("open Mist Temple")
     expect(card).to_be_visible()
-    shot(page, out, "path1-model")
+    shot(page, out, "path1-model", ".model-detail", ".hero img")
     result["model"] = measure(
         page,
         ".model-detail :is(h1,h2,h3,strong,button,pre,small,code,.badge)",
@@ -284,7 +342,13 @@ def path1(page, out):
         .last
     )
     expect(full).to_be_visible()
-    shot(page, out, "path1-costume")
+    if dialog.locator(".fan-sheet").count():
+        expect(dialog.locator("h2")).to_have_text("月白")
+        shot(
+            page, out, "path1-costume", ".fan-sheet", ".fan-sheet .outfit img", count=1
+        )
+    else:
+        shot(page, out, "path1-costume", ".model-detail", ".hero img", count=1)
     result["costume_dialogs"] = page.locator("dialog[open]").count()
     full.click()
     read("explicit")
@@ -475,7 +539,7 @@ def explore(page, out, delay):
     button(page, "基模型").click()
     page.locator(".menu").get_by_text("Flux", exact=True).click()
     expect(page.locator(".card")).to_have_count(1)
-    shot(page, out, "path2-sidebar-toolbar")
+    shot(page, out, "path2-sidebar-toolbar", ".menu", ".card .cover img", count=1)
     page.keyboard.press("Escape")
     delay.holding = True
     page.locator(SOURCE).click()
@@ -493,7 +557,7 @@ def explore(page, out, delay):
     page.locator(".hero").click()
     button(page, "生成参数").click()
     expect(page.locator(".info")).to_contain_text("dawn")
-    shot(page, out, "path2-inspector")
+    shot(page, out, "path2-inspector", ".info", ".canvas img", count=1)
     page.keyboard.press("Escape")
     expect(page.locator(".stage")).to_have_count(0)
     page.keyboard.press("Escape")
@@ -501,18 +565,21 @@ def explore(page, out, delay):
     button(page, "组合配方").click()
     page.locator(".recipe-card").click()
     expect(page.get_by_label("配方名称")).to_be_visible()
-    shot(page, out, "path3-recipes")
+    expect(button(page, "对比 A / B")).to_be_visible()
+    expect(button(page, "对比 A / B")).to_be_in_viewport(ratio=0.99)
+    shot(page, out, "path3-recipes", ".recipe-drawer", ".effects-grid img", count=3)
     page.get_by_title("关闭配方").click()
     button(page, "库体检").click()
     expect(page.locator(".report")).to_be_visible()
-    shot(page, out, "path4-diagnostics")
+    shot(page, out, "path4-diagnostics", ".report")
     button(page, "设置").click()
     expect(page.locator(".setup")).to_be_visible()
-    settle(page)
-    page.screenshot(
-        path=out / "path4-settings.png",
+    shot(
+        page,
+        out,
+        "path4-settings",
+        ".setup",
         mask=[page.locator(".setup code,.setup input")],
-        mask_color="#343944",
     )
     return {
         "folder": geometry,
