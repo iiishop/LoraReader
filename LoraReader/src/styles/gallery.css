@@ -275,6 +275,9 @@ header {
   padding-bottom: 16px;
   z-index: 2;
 }
+header.scroll-away {
+  position: relative;
+}
 .title {
   min-height: 64px;
   gap: 16px;
@@ -1136,4 +1139,123 @@ aside button:not([aria-current]) {
 }
 .model-detail .close-detail + * {
   clear: both;
+}
+
+.tree .row > :is(.indent, button[aria-expanded]) {
+  flex: 0 0 36px;
+}
+.tree .folder small {
+  flex: none;
+}
+.tree button:focus-visible {
+  outline-offset: -2px;
+}
+.folder.nested:focus-visible {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.folder.nested:focus-visible .folder-path {
+  order: 1;
+  flex: 0 0 100%;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+.folder-path,
+.folder:focus-visible .cut {
+  display: none;
+}
+.folder:focus-visible .folder-path {
+  display: block;
+  text-align: left;
+}
+.conditions > button.wide:not(.on, :focus-visible, [aria-expanded='true']) {
+  color: var(--muted);
+  background: transparent;
+}
+.conditions > button.wide:focus-visible {
+  background: var(--control);
+}
+@media (pointer: coarse) {
+  .tree .row > :is(.indent, button[aria-expanded]) {
+    flex-basis: 44px;
+  }
+  .conditions label {
+    min-height: 44px;
+  }
+}
+
+/* Keep the intrinsic image ratio inside the pinned slot. During FLIP the
+   motion helper temporarily sizes the bitmap from the full frame. */
+.masonry .cover img:not([style*='object-fit']) {
+  height: auto;
+}
+.masonry .cover img.tall:not([style*='object-fit']) {
+  height: 100%;
+  width: auto;
+}
+.cover[aria-busy='true'] img {
+  visibility: hidden;
+}
+.cover small {
+  position: absolute;
+  top: calc(50% + 1.25em);
+}
+.cover small svg {
+  width: 1.25em;
+  height: 1.25em;
+}
+@media (hover: hover) and (pointer: fine) {
+  article:not(:hover, :focus-within) .cover small {
+    visibility: hidden;
+  }
+}
+.retry-cover {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--cover-height) / 2 + 1em);
+  translate: -50%;
+}
+.viewer .tools {
+  gap: 16px;
+  max-height: 45%;
+  overflow: auto;
+}
+.tools > .row {
+  gap: 8px;
+}
+.info h2 {
+  margin-top: 0;
+  font-size: 1.0625rem;
+  line-height: 1.5rem;
+}
+.main-action {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.main-action > *,
+.main-action::before {
+  grid-area: 1 / 1;
+}
+.main-action::before {
+  content: '设为主图';
+  visibility: hidden;
+  padding: 6px 11px;
+}
+.edit-status {
+  color: var(--accent);
+}
+.model-detail .edit-previews .hero {
+  height: auto;
+  padding: 6px;
+  margin: 0;
+  background: var(--control);
+  box-shadow: none;
+  rotate: none;
+}
+.edit-previews .hero img {
+  display: none;
+}
+.model-detail .secondary-field {
+  margin-top: 24px;
 }

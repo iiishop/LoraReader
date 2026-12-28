@@ -62,6 +62,13 @@ function showName(e: FocusEvent, a: Asset) {
   const name = (e.currentTarget as HTMLElement).querySelector('strong')!
   fullName.value = name.scrollWidth > name.clientWidth ? a.rel_path : ''
 }
+function retry(event: Event, url: string) {
+  const button = event.currentTarget as HTMLButtonElement
+  button.parentElement
+    ?.querySelector<HTMLElement>('.card')
+    ?.focus({ preventScroll: true })
+  bad.delete(url)
+}
 function needsReview(a: Asset) {
   return a.config.error || a.metadata.error || a.config.preferred_weight === 0
 }
@@ -160,16 +167,42 @@ const width = ref(0),
 const top = ref(0),
   viewport = ref(0),
   inset = ref(0)
-const ratios = shallowRef(new Map<string, number>())
+// Measure independently from placement. A preview change (even to a cached
+// image) must not invalidate the layout underneath the current interaction.
+const ratios = new Map<string, number>()
+const slots = shallowRef<number[]>([])
+const layoutInputs = computed(() => [
+  library.value,
+  masonry.value,
+  density.value,
+  width.value,
+  rem.value,
+])
+watch(
+  [results, layoutInputs, revision],
+  ([rows, inputs, version], [previous, oldInputs, oldVersion]) => {
+    // A same-library rescan invalidates image URLs. Preserve only the slots
+    // when the layout and model order are unchanged, and reload the pixels.
+    if (
+      masonry.value &&
+      version !== oldVersion &&
+      inputs === oldInputs &&
+      rows.length === previous?.length &&
+      rows.every((a, i) => a.rel_path === previous[i].rel_path)
+    )
+      return
+    slots.value = rows.map((a) =>
+      masonry.value && a.covers.length ? (ratios.get(src(a)) ?? 1.25) : 1.25,
+    )
+  },
+  { immediate: true },
+)
 const plan = computed(() => {
-  const natural = masonry.value
   const extraLine =
     filters.sort === 'global_clicks' ||
     (density.value === '紧凑' && results.value.some(needsReview))
   return layout(
-    results.value.map((a) =>
-      natural && a.covers.length ? (ratios.value.get(src(a)) ?? 1.25) : 1.25,
-    ),
+    slots.value,
     width.value,
     minimum.value * densities[density.value],
     gap.value,
@@ -255,17 +288,28 @@ const admitted = computed(() => {
   return new Set(queue.slice(0, 6).map((c) => c.url))
 })
 let frame = 0
-// Resolve pending thumbnails without moving neighboring cards under a modal.
-let deferred = false
-watch(
-  () => props.covered,
-  (covered) => {
-    if (!covered && deferred) {
-      deferred = false
-      triggerRef(ratios)
-    }
-  },
-)
+// Shortest-column packing is prefix-stable. Only the unexposed suffix
+// can adopt measured heights without changing any visible target.
+function packAhead() {
+  frame = 0
+  const s = scroller.value
+  if (!s || !masonry.value || props.covered || pinned) return
+  const focused = grid.value?.contains(document.activeElement)
+    ? plan.value.items[current.value]?.bottom
+    : 0
+  const edge = Math.max(
+    s.scrollTop - inset.value + viewport.value,
+    focused ?? 0,
+  )
+  let changed = false
+  for (const { tile, url } of cards.value) {
+    const ratio = ratios.get(url)
+    if (tile.y < edge || !ratio || ratio === slots.value[tile.i]) continue
+    slots.value[tile.i] = ratio
+    changed = true
+  }
+  if (changed) triggerRef(slots)
+}
 function settled(e: Event, url: string) {
   const img = e.currentTarget as HTMLImageElement
   if (!grid.value?.contains(img) || img.getAttribute('src') !== url) return
@@ -275,14 +319,8 @@ function settled(e: Event, url: string) {
   }
   loaded.add(url)
   const ratio = img.naturalHeight / img.naturalWidth
-  if (ratios.value.get(url) === ratio) return
-  ratios.value.set(url, ratio)
-  if (!frame)
-    frame = requestAnimationFrame(() => {
-      frame = 0
-      if (props.covered) deferred = true
-      else triggerRef(ratios)
-    })
+  ratios.set(url, ratio)
+  if (masonry.value && !frame) frame = requestAnimationFrame(packAhead)
 }
 
 let pinned:
@@ -300,6 +338,11 @@ function measure() {
   const style = getComputedStyle(el)
   rem.value = parseFloat(getComputedStyle(document.documentElement).fontSize)
   const header = s.querySelector('header')!
+  // Leave room for at least the card caption and a usable image target.
+  header.classList.toggle(
+    'scroll-away',
+    s.clientHeight - header.offsetHeight < 6 * rem.value,
+  )
   const sticky =
     getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0
   s.style.setProperty('--sticky-height', sticky + 'px')
@@ -348,6 +391,15 @@ watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
       old.items.find((t) => intersects(t, oldTop, oldTop + oldHeight))
   const target = anchor && next.items[anchor.i]
   if (!anchor || !target) return
+  // Packing the buffer must not scroll a partially visible focused card.
+  if (
+    oldHeight === viewport.value &&
+    oldInset === inset.value &&
+    old.size === next.size &&
+    anchor.y === target.y &&
+    anchor.bottom === target.bottom
+  )
+    return
   const original = pinned?.i === anchor.i ? pinned.offset : oldTop - anchor.y
   const offset = Math.min(original, Math.max(0, target.bottom - target.y - 48))
   // Clamp the focused tile before the virtual window can unmount it.
@@ -360,7 +412,7 @@ watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
     : Math.max(0, y)
   nextTick(() => {
     s.scrollTop = top.value + inset.value
-    // Changing cover ratios moves the button without firing focusin.
+    // A layout change moves the button without firing focusin.
     // Recheck ownership after Vue has placed it and restored the card.
     if (action && action === document.activeElement) revealQuickAction(action)
     pinned = {
@@ -377,10 +429,9 @@ watch(revision, () => {
   stopFlight()
   cancelFlip()
   position.clear()
-  ratios.value.clear()
+  ratios.clear()
   loaded.clear()
   bad.clear()
-  triggerRef(ratios)
 })
 watch(filters, () => {
   stopFlight()
@@ -432,10 +483,7 @@ defineExpose({
       ) {
         const url = src(results.value[i])
         const ratio = shot.image.naturalHeight / shot.image.naturalWidth
-        if (ratios.value.get(url) !== ratio) {
-          ratios.value.set(url, ratio)
-          triggerRef(ratios)
-        }
+        ratios.set(url, ratio)
       }
     }
     await focus(i >= 0 ? i : current.value, true)
@@ -532,10 +580,18 @@ function enterEmpty(el: Element) {
           @focus="showName($event, a)"
           @blur="fullName = ''"
         >
-          <span class="cover">
+          <span
+            class="cover"
+            :aria-busy="!!url && !loaded.has(url) && !bad.has(url)"
+          >
             <img
               v-if="loaded.has(url) || admitted.has(url)"
               :key="url"
+              :class="{
+                tall:
+                  loaded.has(url) &&
+                  (ratios.get(url) ?? 0) * plan.size > tile.cover,
+              }"
               :src="url"
               alt=""
               :fetchpriority="visible(tile) ? 'high' : 'low'"
@@ -543,14 +599,10 @@ function enterEmpty(el: Element) {
               @load="settled($event, url)"
               @error="settled($event, url)"
             />
-            <span v-else-if="bad.has(url)" @click.stop="bad.delete(url)">
-              预览无法读取 · 重试
-            </span>
-            <span v-else-if="url">加载中…</span>
-            <template v-else>
-              <ImagePlus />
+            <span v-else-if="bad.has(url)">预览无法读取</span>
+            <template v-else-if="!url">
               暂无预览
-              <small>添加预览</small>
+              <small><ImagePlus /> 添加预览</small>
             </template>
           </span>
           <span
@@ -583,6 +635,14 @@ function enterEmpty(el: Element) {
               >
             </small>
           </span>
+        </button>
+        <button
+          v-if="bad.has(url)"
+          class="retry-cover"
+          :tabindex="entry === tile.i ? 0 : -1"
+          @click="retry($event, url)"
+        >
+          重试
         </button>
         <div
           class="quick"

@@ -135,7 +135,18 @@ def parity(page, url, app, root):
     expect(count).to_have_text("3")
     branch = page.locator('.folder[title="B"]')
     expect(branch.locator("small")).to_have_text("0")
-    branch.click()
+    arrow = button(page, "展开 B")
+    assert arrow.bounding_box()["width"] == 36
+    assert branch.evaluate("""e=>{
+      const row=e.parentElement.getBoundingClientRect(),r=e.getBoundingClientRect()
+      return r.height>=36 && r.x===row.x+36 && r.right===row.right &&
+        [r.left+1,r.right-1].every(x=>e.contains(document.elementFromPoint(x,r.y+r.height/2)))
+    }""")
+    arrow.click()
+    expect(count).to_have_text("3")
+    expect(arrow).to_have_attribute("aria-expanded", "true")
+    branch.click(position={"x": branch.bounding_box()["width"] - 2, "y": 18})
+    expect(arrow).to_have_attribute("aria-expanded", "true")
     expect(count).to_have_text("0")
     scope.select_option(label="包含子目录")
     expect(branch.locator("small")).to_have_text("1")
@@ -144,6 +155,17 @@ def parity(page, url, app, root):
     mist(page)
     expect(page.get_by_text(original["description"])).to_be_visible()
     button(page, "编辑").click()
+    expect(page.locator(".hero img")).to_be_hidden()
+    expect(page.locator(".thumbnails")).to_be_hidden()
+    expect(page.get_by_label("触发词", exact=True)).to_be_in_viewport(ratio=1)
+    weight = page.get_by_label("推荐权重")
+    original_weight = weight.input_value()
+    weight.fill("invalid")
+    expect(page.locator(".edit-status")).to_have_text("未保存")
+    button(page, "保存").click()
+    expect(weight).to_be_focused()
+    expect(weight).to_have_value("invalid")
+    weight.fill(original_weight)
     expect(page.get_by_label("基模型修正")).to_have_value(original["base_model"])
     assert side.read_bytes() == untouched
     check = page.get_by_label("可用于 Illustrious")
@@ -163,11 +185,21 @@ def parity(page, url, app, root):
     capture(page, "detail")
     page.get_by_title("关闭详情").click()
     filter_layout(page)
+    page.mouse.move(0, 0)
+    expect(button(page, "基模型")).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     button(page, "基模型").click()
-    page.get_by_label("Illustrious", exact=True).check()
+    option = page.get_by_label("Illustrious", exact=True)
+    row = option.locator("..")
+    row.click(position={"x": row.bounding_box()["width"] - 2, "y": 18})
+    expect(option).to_be_checked()
+    option.click()
+    expect(option).not_to_be_checked()
+    option.click()
+    expect(option).to_be_checked()
     expect(count).to_have_text("1")
     page.get_by_label("MOSS", exact=True).check()
     expect(count).to_have_text("2")
+    expect(page.locator("button.wide").first).to_contain_text("Illustrious +1")
     button(page, "完成").click()
     capture(page, "gallery")
     print("PASS directory counts, remembered scope, legacy fields and family union")
@@ -321,7 +353,12 @@ def motion_feedback(page, root):
     page.set_viewport_size({"width": 1440, "height": 900})
     expect(branch).to_be_visible()
     search = page.get_by_role("searchbox")
-    search.click()
+    branch.focus()
+    assert branch.evaluate("""e=>e.dispatchEvent(new KeyboardEvent('keydown',
+      {key:'k',ctrlKey:true,isComposing:true,cancelable:true,bubbles:true}))""")
+    expect(branch).to_be_focused()
+    page.keyboard.press("Control+k")
+    expect(search).to_be_focused()
     expect(page.locator("kbd")).to_have_css("opacity", "0")
     search.fill("missing item")
     page.keyboard.press("Enter")
@@ -396,11 +433,20 @@ def motion_feedback(page, root):
     button(page, "2 · two").click()
     expect(copy).not_to_contain_text("已复制", timeout=500)
     page.evaluate("()=>{navigator.clipboard.writeText=async()=>{throw Error()}}")
-    copy.click()
-    expect(page.locator("dialog textarea[readonly]")).to_be_focused()
-    assert page.evaluate("document.activeElement.selectionEnd===4")
-    button(page.get_by_role("dialog", name="手动复制"), "关闭").click()
-    expect(copy).to_be_focused()
+    for action, text in [
+        (copy, "mist, silk"),
+        (page.locator(".costumes .copy").last, "silk"),
+    ]:
+        action.click()
+        fallback = page.locator("dialog textarea[readonly]")
+        expect(fallback).to_be_focused()
+        expect(fallback).to_have_value(text)
+        assert fallback.evaluate("e=>[e.selectionStart,e.selectionEnd]") == [
+            0,
+            len(text),
+        ]
+        button(page.get_by_role("dialog", name="手动复制"), "关闭").click()
+        expect(action).to_be_focused()
     page.keyboard.press("Escape")
     print("PASS same-text selection reset and denied clipboard focus (mock clipboard)")
 
@@ -753,6 +799,93 @@ def competing_switch(page, url, client, original, destination, latest, mode):
         second.close()
 
 
+def deep_folder(browser, url, app, root):
+    path = "B/Illustrious-XL/Character-Costumes-2026"
+    fixture(root, "mist", 15)
+    (root / path).mkdir(parents=True)
+    for file in (root / "A").glob("Mist Temple*"):
+        file.rename(root / path / file.name)
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+
+    def shot(name):
+        if folder := os.getenv("FILTER_SHOTS"):
+            page.screenshot(path=Path(folder) / f"{name}.png")
+
+    for width, height in [(1280, 760), (390, 600)]:
+        page = browser.new_page(
+            viewport={"width": width, "height": height}, reduced_motion="reduce"
+        )
+        page.set_default_timeout(5000)
+        page.goto(url)
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        expect(page.locator(".title b")).to_have_text("15")
+        if width == 390:
+            page.locator("main > .mobile").click()
+        page.locator('.folder[title="B"]').focus()
+        for key in ["ArrowRight", "ArrowDown", "ArrowRight", "ArrowDown"]:
+            page.keyboard.press(key)
+        folder = page.locator(f'.folder[title="{path}"]')
+        expect(folder).to_be_focused()
+        expect(folder.locator(".folder-path")).to_have_text(path)
+        expect(folder.locator("small")).to_have_text("1")
+        if width == 1280:
+            shot("focused")
+            assert folder.evaluate("""e=>{
+              const t=e.closest('.tree'),r=t.getBoundingClientRect(),b=e.getBoundingClientRect()
+              const css=getComputedStyle(e),edge=parseFloat(css.outlineWidth)+parseFloat(css.outlineOffset)
+              return t.scrollWidth===t.clientWidth && t.scrollLeft===0 &&
+                parseFloat(css.outlineWidth)>=2 && b.right+edge<=r.right && b.left-edge>=r.left &&
+                [...e.querySelectorAll('.folder-path,small')].every(n=>{
+                  const a=n.getBoundingClientRect()
+                  return n.scrollWidth<=n.clientWidth && a.left>=r.left && a.right<=r.right &&
+                    a.top>=r.top && a.bottom<=r.bottom
+                })
+            }""")
+            print(
+                "tree",
+                page.locator(".tree").evaluate("e=>[e.clientWidth,e.scrollWidth]"),
+            )
+            page.close()
+            continue
+        page.keyboard.press("Enter")
+        expect(page.locator("main > .mobile")).to_be_focused()
+        trigger = page.locator(".conditions .mobile")
+        trigger.click()
+        page.locator(".menu").get_by_label("Flux", exact=True).check()
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+        expect(trigger).to_have_text("筛选 · 1")
+        expect(page.locator(".title b")).to_have_text("1")
+        scroll = page.locator(".scroll")
+        settle(page)
+        shot("filtered")
+        scroll.evaluate("e=>e.scrollTop=e.scrollHeight")
+        settle(page)
+        shot("scrolled")
+        print(
+            "filtered",
+            scroll.evaluate(
+                "e=>[e.clientHeight,e.querySelector('header').offsetHeight,e.querySelectorAll('.card').length]"
+            ),
+        )
+        card = page.locator(".card")
+        expect(page.locator("header")).to_have_css("position", "relative")
+        expect(card).to_be_in_viewport(ratio=0.75)
+        card.click()
+        expect(page.locator(".model-detail h2")).to_have_text("Mist Temple")
+        page.keyboard.press("Escape")
+        expect(card).to_be_focused()
+        expect(card).to_be_in_viewport()
+        expect(page.locator("h1")).to_have_text(path)
+        expect(trigger).to_have_text("筛选 · 1")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        expect(page.locator("header")).to_have_css("position", "sticky")
+        page.close()
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -786,6 +919,12 @@ def run():
                     Path(tmp) / "switch",
                 )
                 assert not errors, errors
+                deep_folder(
+                    browser,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "deep",
+                )
                 browser.close()
             finally:
                 server.shutdown()
