@@ -267,6 +267,15 @@ def large_gallery(browser, url, app, root, fixture, settle):
     expect(focused).to_have_attribute("title", title)
     expect(focused).to_be_in_viewport()
     assert abs(focused.bounding_box()["y"] - y) < 2
+    # A masonry anchor can land halfway through the first grid row.
+    # Density must now retain the row's visible leader.
+    page.get_by_title("网格", exact=True).click()
+    leader = sample("grid before density")[2]
+    page.get_by_label("列密度").select_option("标准")
+    sample("standard after mode change")
+    expect(page.locator(f'[data-card="{leader}"]')).to_be_in_viewport()
+    page.get_by_label("列密度").select_option("紧凑")
+    page.get_by_title("瀑布流").click()
     page.get_by_label("搜索", exact=True).fill("Study 0111")
     expect(page.locator(".card")).to_have_count(1)
     sample("filtered")

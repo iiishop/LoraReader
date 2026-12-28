@@ -115,6 +115,28 @@ watch([masonry, density], ([mode], [oldMode]) => {
   if (el && s) {
     stopFlight()
     const token = ++epoch
+    // A mode round trip can retain a masonry anchor in the middle of a
+    // grid row. A density change starts a new sequence at the visible edge.
+    if (mode === oldMode) {
+      const leading = [...el.querySelectorAll<HTMLElement>('.card')].find(
+        (card) => inView(card, s),
+      )
+      const i = Number(leading?.dataset.card)
+      const path = leading?.title
+      pinned =
+        leading && path
+          ? {
+              i,
+              path,
+              scroll: s.scrollTop,
+              offset:
+                s.getBoundingClientRect().top +
+                s.clientHeight -
+                viewport.value -
+                leading.getBoundingClientRect().top,
+            }
+          : undefined
+    }
     const play = flipVisible(el, s, mode === oldMode ? 0.18 : 0.24)
     // The plan watcher restores scroll on the first tick.
     nextTick(async () => {
