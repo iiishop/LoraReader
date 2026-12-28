@@ -16,6 +16,7 @@ import {
   Trash2,
   ImageOff,
 } from 'lucide-vue-next'
+import { exitAt, motion, useSelection, vReflow } from '../composables/motion'
 import Layer from '../components/Layer.vue'
 import Weight from '../components/Weight.vue'
 import Copy from '../components/Copy.vue'
@@ -49,6 +50,41 @@ const original = ref(!!saved.value && saved.value.prompt_mode !== 'separate')
 const rows = ref<Member[]>(
   saved.value?.loras.map((m) => resolve(m, index)) || [],
 )
+// Missing and repeated legacy paths still represent distinct draft rows.
+const keys = new WeakMap<Member, number>()
+let serial = 0
+function rowKey(row: Member) {
+  if (!keys.has(row)) keys.set(row, ++serial)
+  return keys.get(row)!
+}
+const order = computed(() => rows.value.map(rowKey).join(','))
+const join = ref<HTMLButtonElement>()
+const pickerOrigin = shallowRef<HTMLElement>()
+const members = ref<HTMLElement>()
+function focusRow(i: number) {
+  nextTick(() => {
+    const row = members.value?.querySelectorAll<HTMLElement>('.member')[i]
+    ;(row ?? join.value)?.focus()
+  })
+}
+const vFormat = useSelection('[aria-pressed="true"]')
+function alignFormat(event: MouseEvent) {
+  const root = event.currentTarget as HTMLElement
+  const [web, list] = root.querySelectorAll('button')
+  root.toggleAttribute('data-snap', web.offsetTop !== list.offsetTop)
+}
+const hidePicker = exitAt(-4, 0.12)
+const hideConfirm = exitAt(0, 0.15, 0.97)
+function reveal(el: Element) {
+  motion(el, { y: -4, opacity: 0 }, 0.16)
+}
+function showRisk(el: Element) {
+  motion(el, { y: -4, opacity: 0 }, 0.12)
+}
+function enterMember(el: Element) {
+  const rect = el.getBoundingClientRect()
+  if (rect.top < innerHeight && rect.bottom > 0) reveal(el)
+}
 const removed = ref<{ row: Member; i: number }>()
 const search = ref(''),
   picker = ref(!rows.value.length),
@@ -68,6 +104,7 @@ const results = computed(() =>
 )
 watch(search, () => (limit.value = 40))
 function choose(m?: Member) {
+  pickerOrigin.value = document.activeElement as HTMLElement
   relink.value = m
   picker.value = true
   search.value = ''
@@ -76,6 +113,8 @@ function choose(m?: Member) {
 function donePicking() {
   picker.value = false
   relink.value = undefined
+  const origin = pickerOrigin.value
+  nextTick(() => (origin?.isConnected ? origin : join.value)?.focus())
 }
 function conflictOnImage() {
   changed.value = true
@@ -85,6 +124,7 @@ function conflictOnImage() {
 function add(a: Asset) {
   if (selected.value.has(a.rel_path)) return
   if (relink.value) {
+    focusRow(rows.value.indexOf(relink.value))
     relink.value.asset = a
     relink.value = undefined
     picker.value = false
@@ -94,14 +134,19 @@ function remove(i: number) {
   const row = rows.value.splice(i, 1)[0]
   if (row === relink.value) relink.value = undefined
   removed.value = { row, i }
+  focusRow(Math.min(i, rows.value.length - 1))
 }
 function undo() {
-  const item = removed.value!
+  const item = removed.value
+  if (!item || (item.row.asset && selected.value.has(item.row.asset.rel_path)))
+    return
   rows.value.splice(item.i, 0, item.row)
   removed.value = undefined
+  focusRow(rows.value.indexOf(item.row))
 }
 function move(i: number, d: number) {
   rows.value.splice(i + d, 0, rows.value.splice(i, 1)[0])
+  focusRow(i + d)
 }
 const comfy = ref(false),
   output = computed(() =>
@@ -194,6 +239,20 @@ function unload(e: BeforeUnloadEvent) {
 }
 window.addEventListener('beforeunload', unload)
 onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
+function accept(result: Recipe) {
+  // Reconcile by library path so a save doesn't replay every row's entrance.
+  const prior = new Map(rows.value.map((row) => [row.asset?.rel_path, row]))
+  saved.value = result
+  rows.value = result.loras.map((source) => {
+    const next = resolve(source, index)
+    const current = next.asset && prior.get(next.asset.rel_path)
+    if (!current) return next
+    prior.delete(current.asset?.rel_path)
+    return Object.assign(current, next)
+  })
+  baseline.value = signature.value
+  removed.value = undefined
+}
 async function save() {
   if (!canSave.value) return
   writing.value = true
@@ -228,11 +287,8 @@ async function save() {
       prior ? 'PUT' : 'POST',
     )
     if (scope !== library.value) return
-    saved.value = result
-    rows.value = result.loras.map((m) => resolve(m, index))
-    baseline.value = signature.value
+    accept(result)
     changed.value = true
-    removed.value = undefined
   } catch (e) {
     issue.value = message(e)
     conflict.value = e instanceof Failure && e.status === 409
@@ -243,9 +299,8 @@ async function save() {
         const all = await request<Recipe[]>('lora-combinations', scope)
         const recovered = all.find((r) => r.client_id === clientId)
         if (recovered) {
-          saved.value = recovered
-          rows.value = recovered.loras.map((m) => resolve(m, index))
-          baseline.value = signature.value
+          if (scope !== library.value) return
+          accept(recovered)
           conflict.value = false
           issue.value = ''
         } else conflict.value = false
@@ -276,6 +331,7 @@ const top = ref<HTMLElement>(),
       </small>
       <button
         class="primary"
+        :aria-busy="writing"
         :title="!name.trim() ? '请填写配方名称' : undefined"
         :disabled="!canSave"
         @click="save"
@@ -303,109 +359,124 @@ const top = ref<HTMLElement>(),
         <div class="line">
           <h2 ref="top" tabindex="-1">配方成员 · {{ rows.length }}</h2>
           <button class="jump" @click="bottom?.focus()">跳到复制预览</button>
-          <button class="push" @click="choose()">
+          <button
+            ref="join"
+            class="push"
+            :aria-expanded="picker"
+            @click="choose()"
+          >
             <Plus />
             加入 LoRA
           </button>
         </div>
-        <div class="picker" v-if="picker">
-          <div class="line">
-            <input
-              type="search"
-              ref="searchField"
-              v-model="search"
-              :placeholder="
-                relink ? '重新关联 ' + title(relink) : '搜索名称、触发词或路径'
-              "
-              aria-label="搜索 LoRA"
-            />
-            <button @click="donePicking">完成</button>
-          </div>
-          <div class="matches">
-            <button
-              v-for="a in results.slice(0, limit)"
-              :key="a.rel_path"
-              :disabled="selected.has(a.rel_path)"
-              @click="add(a)"
-            >
-              <span>{{ a.rel_path }}</span>
-              <Badge :name="a.metadata.base_model" />
-              <small class="push">
-                {{
-                  selected.has(a.rel_path)
-                    ? '已加入'
-                    : relink
-                      ? '重新关联'
-                      : '加入'
-                }}
-              </small>
-            </button>
-            <button v-if="results.length > limit" @click="limit += 40">
-              显示更多
-            </button>
-            <p v-if="!results.length">
-              {{
-                assets.length
-                  ? '没有匹配的 LoRA'
-                  : '请先在设置中选择有模型的目录'
-              }}
-            </p>
-          </div>
-        </div>
-        <article
-          v-for="(m, i) in rows"
-          :key="m.asset?.rel_path || 'missing' + i"
-          class="member"
-        >
-          <div class="line">
-            <img
-              v-if="m.asset?.covers.length"
-              :src="photo(m.asset.covers[0], scope, revision)"
-              alt=""
-            />
-            <ImageOff v-else />
-            <div class="grow">
-              <strong>{{ title(m) }}</strong>
-              <Badge v-if="m.asset" :name="m.asset.metadata.base_model" />
-              <small v-if="m.asset && duplicate.has(m.asset.name)">
-                {{ m.asset.rel_path }}
-              </small>
-              <small>
-                {{
-                  words(m.asset?.config.activation_text).join(', ') ||
-                  '未设触发词'
-                }}
-              </small>
-              <button v-if="!m.asset" @click="choose(m)">重新关联</button>
-            </div>
+        <Transition :css="false" @enter="reveal" @leave="hidePicker">
+          <div class="picker" v-if="picker">
             <div class="line">
+              <input
+                type="search"
+                ref="searchField"
+                v-model="search"
+                :placeholder="
+                  relink
+                    ? '重新关联 ' + title(relink)
+                    : '搜索名称、触发词或路径'
+                "
+                aria-label="搜索 LoRA"
+              />
+              <button @click="donePicking">完成</button>
+            </div>
+            <div class="matches">
               <button
-                :title="'上移 ' + title(m)"
-                :disabled="!i"
-                @click="move(i, -1)"
+                v-for="a in results.slice(0, limit)"
+                :key="a.rel_path"
+                :disabled="selected.has(a.rel_path)"
+                @click="add(a)"
               >
-                <ChevronUp />
+                <span>{{ a.rel_path }}</span>
+                <Badge :name="a.metadata.base_model" />
+                <small class="push">
+                  {{
+                    selected.has(a.rel_path)
+                      ? '已加入'
+                      : relink
+                        ? '重新关联'
+                        : '加入'
+                  }}
+                </small>
               </button>
-              <button
-                :title="'下移 ' + title(m)"
-                :disabled="i === rows.length - 1"
-                @click="move(i, 1)"
-              >
-                <ChevronDown />
+              <button v-if="results.length > limit" @click="limit += 40">
+                显示更多
               </button>
-              <button :aria-label="'移除 ' + title(m)" @click="remove(i)">
-                移除
-              </button>
+              <p v-if="!results.length">
+                {{
+                  assets.length
+                    ? '没有匹配的 LoRA'
+                    : '请先在设置中选择有模型的目录'
+                }}
+              </p>
             </div>
           </div>
-          <small
-            v-if="m.source && !valid(String(m.source.weight ?? ''))"
-            class="risk"
-          >
-            旧权重 · {{ m.source.weight ?? '未设置' }}，请明确调整
-          </small>
-          <Weight v-model="m.value" :name="title(m)" />
-        </article>
+        </Transition>
+        <div ref="members" v-reflow="order">
+          <TransitionGroup :css="false" @enter="enterMember">
+            <article
+              v-for="(m, i) in rows"
+              :key="rowKey(m)"
+              data-shift
+              tabindex="-1"
+              class="member"
+            >
+              <div class="line">
+                <img
+                  v-if="m.asset?.covers.length"
+                  :src="photo(m.asset.covers[0], scope, revision)"
+                  alt=""
+                />
+                <ImageOff v-else />
+                <div class="grow">
+                  <strong>{{ title(m) }}</strong>
+                  <Badge v-if="m.asset" :name="m.asset.metadata.base_model" />
+                  <small v-if="m.asset && duplicate.has(m.asset.name)">
+                    {{ m.asset.rel_path }}
+                  </small>
+                  <small>
+                    {{
+                      words(m.asset?.config.activation_text).join(', ') ||
+                      '未设触发词'
+                    }}
+                  </small>
+                  <button v-if="!m.asset" @click="choose(m)">重新关联</button>
+                </div>
+                <div class="line">
+                  <button
+                    :title="'上移 ' + title(m)"
+                    :disabled="!i"
+                    @click="move(i, -1)"
+                  >
+                    <ChevronUp />
+                  </button>
+                  <button
+                    :title="'下移 ' + title(m)"
+                    :disabled="i === rows.length - 1"
+                    @click="move(i, 1)"
+                  >
+                    <ChevronDown />
+                  </button>
+                  <button :aria-label="'移除 ' + title(m)" @click="remove(i)">
+                    移除
+                  </button>
+                </div>
+              </div>
+              <small
+                v-if="m.source && !valid(String(m.source.weight ?? ''))"
+                class="risk"
+              >
+                旧权重 · {{ m.source.weight ?? '未设置' }}，请明确调整
+              </small>
+              <Weight v-model="m.value" :name="title(m)" />
+            </article>
+          </TransitionGroup>
+        </div>
         <button
           v-if="removed"
           :disabled="
@@ -447,15 +518,25 @@ const top = ref<HTMLElement>(),
           <button class="jump" @click="top?.focus()">返回配方成员</button>
         </div>
         <div class="output">
-          <div class="line">
+          <div
+            class="line formats"
+            v-format="comfy"
+            @click.capture="alignFormat"
+          >
+            <span class="plate" aria-hidden="true"></span>
             <button :aria-pressed="!comfy" @click="comfy = false">WebUI</button>
             <button :aria-pressed="comfy" @click="comfy = true">
               ComfyUI 清单
             </button>
           </div>
           <p v-if="comfy" class="muted">供手动填写节点，无法直接导入工作流</p>
-          <p :class="/核对/.test(risk) ? 'risk' : 'muted'">{{ risk }}</p>
-          <p class="risk" v-if="ambiguous">标签不含目录，请核对同名文件</p>
+          <Transition :css="false" @enter="showRisk">
+            <p v-if="/核对/.test(risk)" :key="risk" class="risk">{{ risk }}</p>
+            <p v-else class="muted">{{ risk }}</p>
+          </Transition>
+          <Transition :css="false" @enter="showRisk">
+            <p class="risk" v-if="ambiguous">标签不含目录，请核对同名文件</p>
+          </Transition>
           <pre v-if="prompt">{{ prompt }}</pre>
           <p v-else>
             {{
@@ -467,6 +548,7 @@ const top = ref<HTMLElement>(),
           <div class="line">
             <Copy
               class="primary"
+              :aria-busy="writing"
               :key="String(comfy)"
               :disabled="!prompt"
               :label="comfy ? '复制清单' : '复制 WebUI'"
@@ -488,30 +570,34 @@ const top = ref<HTMLElement>(),
         <p v-else class="muted">保存配方后添加效果图</p>
       </section>
     </div>
-    <Layer
-      v-if="confirming && saved"
-      label="确认删除配方"
-      @close="!deleting && (confirming = false)"
-    >
-      <h2>删除「{{ saved.name || '未命名配方' }}」？</h2>
-      <p>配方和配方目录内的效果图将永久删除。LoRA 模型和模型预览图会保留。</p>
-      <p v-if="dirty" class="danger">未保存的修改也会丢失。</p>
-      <div class="line">
-        <button autofocus :disabled="deleting" @click="confirming = false">
-          取消
-        </button>
-        <button class="danger" :disabled="deleting" @click="deleteRecipe">
-          {{ deleting ? '删除中' : '确认删除' }}
-        </button>
-      </div>
-    </Layer>
-    <Layer v-if="discard" label="未保存的配方" @close="discard = false">
-      <h2>放弃未保存的修改？</h2>
-      <p>已上传或删除的效果图不会还原。</p>
-      <div class="line">
-        <button @click="discard = false">继续编辑</button>
-        <button class="danger" @click="finish">放弃修改</button>
-      </div>
-    </Layer>
+    <Transition :css="false" @leave="hideConfirm">
+      <Layer
+        v-if="confirming && saved"
+        label="确认删除配方"
+        @close="!deleting && (confirming = false)"
+      >
+        <h2>删除「{{ saved.name || '未命名配方' }}」？</h2>
+        <p>配方和配方目录内的效果图将永久删除。LoRA 模型和模型预览图会保留。</p>
+        <p v-if="dirty" class="danger">未保存的修改也会丢失。</p>
+        <div class="line">
+          <button autofocus :disabled="deleting" @click="confirming = false">
+            取消
+          </button>
+          <button class="danger" :disabled="deleting" @click="deleteRecipe">
+            {{ deleting ? '删除中' : '确认删除' }}
+          </button>
+        </div>
+      </Layer>
+    </Transition>
+    <Transition :css="false" @leave="hideConfirm">
+      <Layer v-if="discard" label="未保存的配方" @close="discard = false">
+        <h2>放弃未保存的修改？</h2>
+        <p>已上传或删除的效果图不会还原。</p>
+        <div class="line">
+          <button autofocus @click="discard = false">继续编辑</button>
+          <button class="danger" @click="finish">放弃修改</button>
+        </div>
+      </Layer>
+    </Transition>
   </Layer>
 </template>

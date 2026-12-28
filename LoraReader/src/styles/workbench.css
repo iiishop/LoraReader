@@ -436,3 +436,29 @@
 .compare label {
   max-width: 100%;
 }
+
+.recipe-card[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+.recipe-title .primary {
+  min-width: 6em;
+}
+.formats {
+  position: relative;
+  isolation: isolate;
+}
+.formats button[aria-pressed='true'] {
+  background: transparent;
+}
+.recipe-drawer dialog[inert]:not([open]) {
+  display: block;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  z-index: 2;
+  pointer-events: none;
+}
+.compare-trigger:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

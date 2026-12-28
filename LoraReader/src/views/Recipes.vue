@@ -11,6 +11,7 @@ import {
   preview,
   type Recipe,
 } from '../stores/recipe'
+import { leave } from '../composables/motion'
 import RecipeDrawer from './RecipeDrawer.vue'
 
 const { data, loading, error, load } = useLatest<Recipe[]>()
@@ -34,15 +35,18 @@ function refresh() {
   return load(() => request<Recipe[]>('lora-combinations', library.value))
 }
 watch(revision, refresh, { immediate: true })
+let session = 0
 function open(recipe: Recipe | null, e: MouseEvent) {
+  session++
   origin.value = e.currentTarget as HTMLButtonElement
   edit.value = recipe
 }
 async function close(changed: boolean, id?: string) {
+  const closing = session
   edit.value = undefined
   if (changed) await refresh()
   await nextTick()
-  if (edit.value !== undefined) return
+  if (closing !== session || !create.value || edit.value !== undefined) return
   const card = [
     ...document.querySelectorAll<HTMLButtonElement>('.recipe-card'),
   ].find((el) => el.dataset.id === id)
@@ -81,6 +85,8 @@ async function close(changed: boolean, id?: string) {
         :key="recipe.id"
         :data-id="recipe.id"
         class="recipe-card"
+        aria-haspopup="dialog"
+        :aria-expanded="edit?.id === recipe.id"
         @click="open(recipe, $event)"
       >
         <span class="recipe-cover">
@@ -100,6 +106,8 @@ async function close(changed: boolean, id?: string) {
         <small :class="{ risk: /核对/.test(risk) }">{{ risk }}</small>
       </button>
     </div>
-    <RecipeDrawer v-if="edit !== undefined" :recipe="edit" @close="close" />
+    <Transition :css="false" @leave="leave">
+      <RecipeDrawer v-if="edit !== undefined" :recipe="edit" @close="close" />
+    </Transition>
   </section>
 </template>

@@ -1,27 +1,64 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { valid } from '../stores/recipe'
 const value = defineModel<string>({ required: true })
 defineProps<{ name: string }>()
-const previous = ref<string>()
-let cancelled = false
-function start() {
-  cancelled = false
-  previous.value = value.value
+const range = ref<HTMLInputElement>()
+let drag: { pointerId: number; previous: string; cancelled: boolean } | undefined
+
+function finishDrag() {
+  if (!drag) return
+  drag = undefined
+  window.removeEventListener('keydown', onKeydown, true)
+  window.removeEventListener('pointerup', onPointerUp, true)
+  window.removeEventListener('pointercancel', onPointerCancel, true)
+  window.removeEventListener('blur', onWindowBlur)
 }
-function cancel(e: Event) {
-  if (previous.value === undefined) return
+onBeforeUnmount(finishDrag)
+
+function start(e: PointerEvent) {
+  if (!e.isPrimary || e.button !== 0) return
+  finishDrag()
+  range.value!.setPointerCapture(e.pointerId)
+  drag = { pointerId: e.pointerId, previous: value.value, cancelled: false }
+  // Tab can move focus away while the native range keeps emitting input.
+  window.addEventListener('keydown', onKeydown, true)
+  window.addEventListener('pointerup', onPointerUp, true)
+  window.addEventListener('pointercancel', onPointerCancel, true)
+  window.addEventListener('blur', onWindowBlur)
+}
+function restore() {
+  if (!drag) return
+  drag.cancelled = true
+  value.value = drag.previous
+  if (range.value)
+    range.value.value = valid(drag.previous) ? drag.previous : '0.8'
+}
+function onKeydown(e: KeyboardEvent) {
+  if (!drag || e.key !== 'Escape') return
   e.preventDefault()
-  cancelled = true
-  value.value = previous.value
-  previous.value = undefined
-  const input = e.currentTarget as HTMLInputElement
-  input.value = value.value
-  input.blur()
+  e.stopPropagation()
+  restore()
+}
+function onPointerUp(e: PointerEvent) {
+  if (drag && (e.pointerId === drag.pointerId || e.pointerId === 0))
+    finishDrag()
+}
+function onPointerCancel(e: PointerEvent) {
+  if (!drag || (e.pointerId > 0 && e.pointerId !== drag.pointerId)) return
+  e.preventDefault()
+  e.stopPropagation()
+  restore()
+  finishDrag()
+}
+function onWindowBlur(e: FocusEvent) {
+  if (e.target !== window) return
+  restore()
+  finishDrag()
 }
 function slide(e: Event) {
   const input = e.target as HTMLInputElement
-  if (cancelled) input.value = value.value
+  if (drag?.cancelled) input.value = valid(value.value) ? value.value : '0.8'
   else value.value = Number(input.value).toFixed(2)
 }
 function adjust(delta: number) {
@@ -50,7 +87,7 @@ function key(e: KeyboardEvent) {
   }
 }
 function wheel(e: WheelEvent) {
-  if (e.target !== document.activeElement || !e.deltaY) return
+  if (drag || e.target !== document.activeElement || !e.deltaY) return
   e.preventDefault()
   adjust(-Math.sign(e.deltaY))
 }
@@ -58,6 +95,7 @@ function wheel(e: WheelEvent) {
 <template>
   <div class="weight line">
     <input
+      ref="range"
       type="range"
       :style="{
         '--progress': valid(value)
@@ -71,10 +109,9 @@ function wheel(e: WheelEvent) {
       :aria-valuetext="valid(value) ? value : '待调整'"
       :value="valid(value) ? value : 0.8"
       @pointerdown="start"
-      @keydown="cancelled = false"
-      @pointercancel="cancel"
-      @pointerup="previous = undefined"
-      @keydown.esc="cancel"
+      @wheel="wheel"
+      @pointercancel="onPointerCancel"
+      @lostpointercapture="finishDrag"
       @input="slide"
     />
     <input
