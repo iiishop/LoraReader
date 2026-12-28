@@ -61,7 +61,15 @@ export type Settings = {
   lora_path: string
   desktop?: boolean
 }
+export type UsedLora = {
+  name: string
+  weight: number | null
+  clip_weight: number | null
+  hash: string | null
+  source: 'a1111_prompt' | 'a1111_hashes' | 'comfyui'
+}
 export type Info = {
+  loras?: UsedLora[]
   positive: string
   negative: string
   seed: string

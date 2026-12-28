@@ -41,7 +41,10 @@ const props = defineProps<{
   initial: number
   origin: HTMLImageElement | null
 }>()
-const emit = defineEmits<{ close: [index: number] }>()
+const emit = defineEmits<{
+  lookup: [target: Asset | string]
+  close: [index: number]
+}>()
 const id = library.value,
   model = props.asset
 const target = { path: model.relative_path, lora_name: model.base_name }
@@ -145,14 +148,28 @@ function guard(action: () => void) {
     confirm.value = true
   } else action()
 }
+function lookup(target: Asset | string) {
+  if (typeof target !== 'string' && target.rel_path === model.rel_path) {
+    viewer.value = false
+    return
+  }
+  // Keep the viewer mounted under the confirmation. Closing it while
+  // mounting another dialog would send its history back event to that dialog.
+  guard(() => {
+    viewer.value = false
+    emit('lookup', target)
+  })
+}
 function close() {
   guard(() => emit('close', index.value))
 }
 function keepEditing() {
+  viewer.value = false
   confirm.value = false
   pending = undefined
 }
 function proceed(save = false) {
+  viewer.value = false
   confirm.value = false
   const action = pending
   pending = undefined
@@ -414,9 +431,10 @@ onMounted(async () => {
     )
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
+defineExpose({ close, key })
 </script>
 <template>
-  <Layer kind="drawer" :label="model.base_name" @close="close" @keydown="key">
+  <div>
     <button class="close-detail" autofocus title="关闭详情" @click="close">
       <X />
     </button>
@@ -620,8 +638,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
       :origin="hero || null"
       :index="index"
       :total="items.length"
+      @lookup="lookup"
       @step="step"
       @close="returnFromViewer"
     />
-  </Layer>
+  </div>
 </template>

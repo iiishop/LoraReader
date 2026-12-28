@@ -6,6 +6,7 @@ import Diagnostics from './views/Diagnostics.vue'
 import Recipes from './views/Recipes.vue'
 import Gallery from './views/Gallery.vue'
 import Detail from './views/Detail.vue'
+import Layer from './components/Layer.vue'
 import Sidebar from './components/Sidebar.vue'
 import Toast from './components/Toast.vue'
 import {
@@ -17,9 +18,13 @@ import {
   notices,
   page,
   filters,
+  query,
+  reset,
+  notify,
   scan,
 } from './stores/library'
 import { request, type Asset } from './api'
+const detail = ref<InstanceType<typeof Detail>>()
 const selection = shallowRef<{
   asset: Asset
   repair?: string
@@ -85,6 +90,28 @@ function open(a: Asset, i: number, origin: HTMLImageElement | null) {
           item.global_clicks = Math.max(item.global_clicks, global_clicks)
     })
     .catch(() => {})
+}
+async function lookup(target: Asset | string) {
+  if (typeof target !== 'string') {
+    const asset = assets.value.find((a) => a.rel_path === target.rel_path)
+    if (!asset || busy.value) {
+      notify('模型列表已变化，请重新查找')
+      return
+    }
+    selection.value = undefined
+    open(asset, 0, null)
+    await nextTick()
+    const drawer = document.querySelector<HTMLElement>('.drawer[open]')
+    drawer?.scrollTo(0, 0)
+    drawer?.querySelector<HTMLButtonElement>('.close-detail')?.focus()
+    return
+  }
+  selection.value = undefined
+  reset()
+  navigate('全部 LoRA')
+  query.value = filters.q = target
+  await nextTick()
+  document.querySelector<HTMLInputElement>('input[type=search]')?.focus()
 }
 async function close(index: number) {
   const asset = selection.value!.asset
@@ -202,7 +229,21 @@ scan()
       />
     </main>
     <Transition :css="false" @leave="leave">
-      <Detail v-if="selection" v-bind="selection" @close="close" />
+      <Layer
+        v-if="selection"
+        kind="drawer"
+        :label="selection.asset.base_name"
+        @close="detail?.close()"
+        @keydown="detail?.key($event)"
+      >
+        <Detail
+          ref="detail"
+          :key="selection.asset.rel_path"
+          @lookup="lookup"
+          v-bind="selection"
+          @close="close"
+        />
+      </Layer>
     </Transition>
     <div class="notices" role="status">
       <TransitionGroup :css="false" @leave="leave">
