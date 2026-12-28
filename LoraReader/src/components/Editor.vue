@@ -23,7 +23,9 @@ const emit = defineEmits<{
     versions?: Record<string, string>,
   ]
 }>()
-const costumes = computed(() => readCostumes(props.asset.config.costumes))
+const costumes = computed(() =>
+  readCostumes(props.asset.config.costumes, props.pictures),
+)
 const expanded = ref(false)
 const selected = ref(0)
 const managing = ref<number>()

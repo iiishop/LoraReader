@@ -7,26 +7,30 @@ from werkzeug.exceptions import Conflict, Forbidden, UnprocessableEntity
 from .files import images, inside, leaf, load, safe_names
 
 
-def _filename(ref):
+def _candidates(ref):
+    """Legacy gallery URLs used literal +, form URLs used + for spaces."""
     if not isinstance(ref, str):
-        return None
-    if ref.startswith("/preview?"):
-        try:
-            names = parse_qs(
-                ref.partition("?")[2],
-                keep_blank_values=True,
-                errors="strict",
-                max_num_fields=8,
-            ).get("file", [])
-        except ValueError:
-            return None
-        if len(names) != 1:
-            return None
-        ref = names[0]
+        return set()
     try:
-        return leaf(ref)
-    except Forbidden:
-        return None
+        if not ref.startswith("/preview?"):
+            return {leaf(ref)}
+        query = ref.partition("?")[2]
+        names = set()
+        for encoded in {query, query.replace("+", "%2B")}:
+            files = parse_qs(
+                encoded, keep_blank_values=True, errors="strict", max_num_fields=8
+            ).get("file", [])
+            if len(files) != 1:
+                return set()
+            names.add(leaf(files[0]))
+        return names
+    except (Forbidden, ValueError):
+        return set()
+
+
+def _filename(ref, owned):
+    matches = _candidates(ref) & owned
+    return matches.pop() if len(matches) == 1 else None
 
 
 def reserved_previews(model):
@@ -40,7 +44,7 @@ def reserved_previews(model):
         for row in rows
         if isinstance(row, dict) and isinstance(row.get("previews"), list)
         for ref in row["previews"]
-        if (name := _filename(ref))
+        for name in _candidates(ref)
     }
 
 
@@ -76,21 +80,22 @@ def validate(model, entries):
             or not 0 <= cover < max(1, len(refs))
         ):
             raise UnprocessableEntity("Invalid costume previews or cover")
-        names = [_filename(ref) for ref in refs]
-        if not owned.issuperset(names):
+        names = [_filename(ref, owned) for ref in refs]
+        if None in names:
             raise UnprocessableEntity("Preview does not belong to this model")
         entry["previews"] = names
         entry["main_preview_index"] = cover
     return entries
 
 
-def updates(root, model, mapping, destination=None):
+def updates(root, model, pictures, mapping, destination=None):
     """Return journal updates. A None target removes every occurrence."""
     side = inside(model.parent, model.stem + ".json")
     record = load(side, {})
     entries = record.get("costumes")
     if not isinstance(entries, list):
         return {}
+    owned = set(pictures)
     changed = False
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("previews"), list):
@@ -102,7 +107,7 @@ def updates(root, model, mapping, destination=None):
         kept = []
         removed_before = 0
         for i, ref in enumerate(refs):
-            name = _filename(ref)
+            name = _filename(ref, owned)
             if name not in mapping:
                 kept.append(ref)
             elif mapping[name] is None:

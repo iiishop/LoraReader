@@ -1,4 +1,4 @@
-import type { Config } from '../api'
+import type { Config, Picture } from '../api'
 import { words } from '../stores/catalog'
 
 export type Costume = {
@@ -9,22 +9,33 @@ export type Costume = {
   [field: string]: unknown
 }
 
-function filename(ref: unknown) {
+function filename(ref: unknown, owned: Set<string>) {
   if (typeof ref !== 'string') return ''
-  let name = ref
+  const candidates = new Set<string>()
   if (ref.startsWith('/preview?')) {
     const query = ref.slice(9)
-    const files = new URLSearchParams(query).getAll('file')
-    if (query.split('&').length > 8 || files.length !== 1) return ''
-    name = files[0]
-  }
-  return /[/\\:\0]/.test(name) ? '' : name
+    if (query.split('&').length > 8) return ''
+    // Legacy gallery links used literal +, form encoding used it for spaces.
+    for (const encoded of new Set([query, query.replaceAll('+', '%2B')])) {
+      const files = new URLSearchParams(encoded).getAll('file')
+      if (files.length !== 1) return ''
+      candidates.add(files[0])
+    }
+  } else candidates.add(ref)
+  const matches = [...candidates].filter(
+    (name) => !/[/\\:\0]/.test(name) && owned.has(name),
+  )
+  return matches.length === 1 ? matches[0] : ''
 }
 
 // Keep invalid slots until explicitly detached, so cover positions stay stable.
-export function readCostumes(raw: unknown): Costume[] | null {
+export function readCostumes(
+  raw: unknown,
+  pictures: Pick<Picture, 'filename'>[],
+): Costume[] | null {
   if (raw == null) return []
   if (!Array.isArray(raw)) return null
+  const owned = new Set(pictures.map((p) => p.filename))
   const rows: Costume[] = []
   for (const row of raw) {
     if (
@@ -33,7 +44,9 @@ export function readCostumes(raw: unknown): Costume[] | null {
       (row.previews !== undefined && !Array.isArray(row.previews))
     )
       return null
-    const previews = (row.previews ?? []).map(filename)
+    const previews = (row.previews ?? []).map((ref: unknown) =>
+      filename(ref, owned),
+    )
     const cover = row.main_preview_index
     rows.push({
       ...row,

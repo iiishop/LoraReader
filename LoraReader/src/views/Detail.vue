@@ -444,8 +444,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     >
       <button
         class="hero"
-        :disabled="locked || uncertain"
-        :title="picture ? '查看大图' : '添加预览'"
+        :disabled="locked || uncertain || !data"
+        :title="picture ? '查看大图' : data ? '添加预览' : undefined"
         @click="picture ? (viewer = true) : file?.click()"
       >
         <img
@@ -456,7 +456,13 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
           :alt="picture.filename"
         />
         <template v-else>
-          {{ loading ? '正在读取预览' : '暂无预览 · 点击添加' }}
+          {{
+            loading
+              ? '正在读取预览'
+              : error
+                ? '预览未读取，请重试'
+                : '暂无预览 · 点击添加'
+          }}
         </template>
       </button>
       <div class="row" v-if="picture">

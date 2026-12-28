@@ -44,13 +44,13 @@ it('retains invalid slots, unknown fields and raw optimistic baseline', () => {
       ],
     },
   ]
-  const [row] = readCostumes(raw)!
+  const [row] = readCostumes(raw, [{ filename: 'A B.png' }])!
   expect(row.previews).toEqual(['', '', '', 'A B.png'])
   detach(row, 0)
   expect(row.main_preview_index).toBe(2)
   expect(row.custom).toBe(1)
   expect(raw[0].previews).toHaveLength(4)
-  expect(readCostumes([null])).toBeNull()
+  expect(readCostumes([null], [])).toBeNull()
 })
 it('indexes names and prompts without leaking preview URLs', () => {
   const [entry] = indexAssets([
@@ -91,4 +91,28 @@ it('distinguishes a missing reference from a file already on disk', () => {
   expect(message(new Failure(409, 'Destination exists'))).toContain(
     '已有同名文件',
   )
+})
+
+it('resolves raw and encoded plus only against an unambiguous owned filename', () => {
+  const read = (file: string, ...names: string[]) =>
+    readCostumes(
+      [
+        {
+          name: 'A',
+          prompt: 'silk',
+          previews: ['/preview?path=A&file=' + file],
+        },
+      ],
+      names.map((filename) => ({ filename })),
+    )![0].previews[0]
+  const plus = 'Mist+Temple.png',
+    space = 'Mist Temple.png'
+  expect(read(plus, plus)).toBe(plus)
+  expect(read(plus, space)).toBe(space)
+  expect(read(plus, space, plus)).toBe('')
+  expect(read('Mist%2BTemple.png', space, plus)).toBe(plus)
+  expect(read('Mist%2BTemple.png', space)).toBe('')
+  expect(read('Mist+Temple.png&file=Mist%2BTemple.png', plus)).toBe('')
+  expect(read('..%2FMist+Temple.png', plus)).toBe('')
+  expect(read('A%2BB+C.png', 'A+B C.png')).toBe('A+B C.png')
 })

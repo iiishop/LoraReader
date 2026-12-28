@@ -401,6 +401,8 @@ def check_detail_snapshot(browser, root, state):
         expect(button(a, "取消修改")).to_be_enabled()
         expect(button(a, "保存服装")).to_be_disabled()
         expect(a.locator(".costumes")).not_to_contain_text("缺图")
+        expect(a.locator(".hero")).to_have_text("预览未读取，请重试")
+        expect(a.locator(".hero")).to_be_disabled()
         button(a, "重试").click()
         expect(button(a, "保存服装")).to_be_enabled()
         expect(field).to_have_value("winter")
@@ -432,6 +434,64 @@ def check_detail_snapshot(browser, root, state):
         a.close()
 
 
+def check_numbered_cover_and_plus(browser, root, state):
+    fixture(root, "Cloud", 3)
+    folder = root / "A"
+    for p in folder.glob("Mist Temple*"):
+        p.rename(folder / p.name.replace("Mist Temple", "Mist+Temple"))
+    cover = folder / "Mist+Temple_4.png"
+    (folder / "Mist+Temple_1.png").rename(cover)
+    (folder / "Mist+Temple_9.png").write_bytes((root / "Night Street.png").read_bytes())
+    digest = sha256(cover.read_bytes()).hexdigest()
+    side = folder / "Mist+Temple.json"
+    rows = [
+        {"name": str(i), "prompt": "coat", "previews": ["/preview?path=A&file=" + name]}
+        for i, name in enumerate(["Mist%2BTemple_4.png", cover.name])
+    ]
+    side.write_text(json.dumps({"costumes": rows}))
+    original = side.read_bytes()
+    with serve(state) as url:
+        page = browser.new_page()
+        page.set_default_timeout(6000)
+        page.goto(url)
+        choose(page, root)
+        card = page.locator('button.card[title="A/Mist+Temple.safetensors"]')
+        card.click()
+        main = page.locator(".drawer .strip button[title]").filter(has_text="主图")
+        expect(main).to_have_attribute("title", "Mist+Temple.png")
+        page.get_by_title("删除预览").click()
+        button(page, "确认删除").click()
+        image = page.get_by_alt_text("服装预览")
+        for save in (False, True):
+            expect(main).to_have_attribute("title", cover.name)
+            expect(image).to_have_attribute("src", re.compile(digest))
+            button(page, "2 · 1").click()
+            expect(image).to_have_attribute("src", re.compile(digest))
+            assert side.read_bytes() == original
+            button(page, "管理服装").click()
+            upload = folder / "Iris.png"
+            with page.expect_response("**/upload-preview") as result:
+                page.locator(".costumes input[type=file]").set_input_files(upload)
+            name = result.value.json()["filename"]
+            expect(button(page, "解绑")).to_have_count(2)
+            button(page, "保存服装" if save else "取消修改").click()
+            expect(button(page, "管理服装")).to_be_enabled()
+            assert (folder / name).read_bytes() == upload.read_bytes()
+            if save:
+                saved = json.loads(side.read_text())["costumes"]
+                assert [row["previews"] for row in saved] == [
+                    [cover.name],
+                    [cover.name, name],
+                ]
+            else:
+                assert side.read_bytes() == original
+            page.reload()
+            card.click()
+            expect(main).to_have_attribute("title", cover.name)
+            expect(main.locator("img")).to_have_attribute("src", re.compile(digest))
+        page.close()
+
+
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -445,5 +505,9 @@ if __name__ == "__main__":
             browser, Path(tmp) / "snapshot", Path(tmp) / "snapshot-state"
         )
         print("PASS swap slots, atomic reopen, delayed reads, refresh retries")
+        check_numbered_cover_and_plus(
+            browser, Path(tmp) / "numbered", Path(tmp) / "numbered-state"
+        )
+        print("PASS numbered cover after cancel and save, legacy + and %2B")
         browser.close()
         print("PASS legacy costumes, uploads, restart, conflict")

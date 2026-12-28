@@ -29,7 +29,7 @@ const emit = defineEmits<{
   upload: [files: FileList, bind: (binding: PreviewBinding) => void]
 }>()
 const original = props.config.costumes ?? null
-const rows = ref(readCostumes(original)!)
+const rows = ref(readCostumes(original, props.pictures)!)
 const baseline = JSON.stringify(rows.value)
 const dirty = computed(() => JSON.stringify(rows.value) !== baseline)
 const selected = ref(Math.max(0, props.initial))

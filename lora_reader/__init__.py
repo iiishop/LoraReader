@@ -106,7 +106,7 @@ def preview_snapshot(model, pics):
     }
 
 
-def upload(folder, base, reserved=()):
+def upload(folder, base, reserved=(), *, cover=None):
     file = request.files["file"]
     try:
         with Image.open(file.stream, formats=["PNG", "WEBP"]) as image:
@@ -122,7 +122,12 @@ def upload(folder, base, reserved=()):
     ):
         raise BadRequest("Invalid image")
     reserved_ci = {name.casefold() for name in reserved}
+    # The first image in images() is the cover. Never fill a hole before it,
+    # even when a numbered image became the cover after a deletion.
     n = 0
+    if cover:
+        stem = Path(cover).stem
+        n = 1 if stem == base else int(stem.rsplit("_", 1)[1]) + 1
     while True:
         name = base + (f"_{n}" if n else "")
         suffixes = IMAGES | {".safetensors"} if n else IMAGES
@@ -436,7 +441,7 @@ def create_app(state=None):
         if item["confirmation"] != token:
             raise Conflict("Preview changed. Refresh and confirm again.")
         path = picture(model.parent, name)
-        updates = costumes.updates(g.root, model, {name: None})
+        updates = costumes.updates(g.root, model, pics, {name: None})
         if updates:
             save(
                 state / "pending.json",
@@ -467,16 +472,21 @@ def create_app(state=None):
         rel = data.get("path", "")
         folder = directory(g.root, rel)
         model = model_path(folder, data.get("name") or data.get("lora_name"))
+        files = safe_names(folder)
+        pics = images(files).get(model.stem, [])
         if request.path == "/upload-preview":
-            name = upload(folder, model.stem, costumes.reserved_previews(model))
+            name = upload(
+                folder,
+                model.stem,
+                costumes.reserved_previews(model),
+                cover=pics[0] if pics else None,
+            )
             return {
                 "status": "success",
                 "filename": name,
                 "image_id": image_id(picture(folder, name)),
                 "path": rel,
             }
-        files = safe_names(folder)
-        pics = images(files).get(model.stem, [])
         if request.method in ("GET", "HEAD"):
             # Config and image identities must describe the same locked revision.
             side_name = model.stem + ".json"
@@ -507,7 +517,7 @@ def create_app(state=None):
             other = inside(folder, b.with_suffix(a.suffix).name)
             costumes.check_swap(model, a, b, main, other)
             updates = costumes.updates(
-                g.root, model, {a.name: other.name, b.name: main.name}
+                g.root, model, pics, {a.name: other.name, b.name: main.name}
             )
             move_batch(g.root, state, [(a, temp), (b, main), (temp, other)], updates)
         return {"status": "success"}
@@ -529,7 +539,7 @@ def create_app(state=None):
             raise Conflict("Moving would change preview ownership")
         updates = recipes.relocated(g.root, model, dst / model.name, pics)
         updates.update(
-            costumes.updates(g.root, model, {name: name for name in pics}, dst)
+            costumes.updates(g.root, model, pics, {name: name for name in pics}, dst)
         )
         move_batch(g.root, state, pairs, updates)
         return {"status": "success", "moved_files": names}

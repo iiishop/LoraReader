@@ -345,3 +345,90 @@ def test_detail_snapshot(library):
     ignored = snapshot()
     assert not ignored["has_config"] and "error" not in ignored["config"]
     assert "activation_text" in ignored["config"]
+
+
+@pytest.mark.parametrize("cover", ["fox_1.png", "fox_005.webp", "fox_0.png"])
+def test_upload_keeps_numbered_cover(library, cover):
+    root, _, c = library
+    (root / cover).write_bytes(b"cover")
+    (root / "fox_9.png").write_bytes(b"later")
+    before = c.get("/previews?name=fox").json["items"][0]
+    assert before["filename"] == cover
+    for i in range(2):
+        result = c.post(
+            "/api/upload-preview",
+            data={
+                "lora_name": "fox",
+                "file": (image("PNG", parameters=str(i)), "new.png"),
+            },
+        )
+        assert result.status_code == 200
+        items = c.get("/previews?name=fox").json["items"]
+        assert len(items) == i + 3
+        assert (
+            items[0]["filename"] == cover and items[0]["image_id"] == before["image_id"]
+        )
+        assert (
+            items[0]["url"]
+            == scan(c)[0]["covers"][0] + "&image_id=" + before["image_id"]
+        )
+
+
+@pytest.mark.parametrize(
+    "stem,encoded",
+    [("a+b", "a+b"), ("a+b", "a%2Bb"), ("a b", "a+b"), ("a+b c", "a%2Bb+c")],
+)
+def test_legacy_plus_write_and_swap(library, stem, encoded):
+    root, _, c = library
+    model(root / (stem + ".safetensors"))
+    main = stem + ".png"
+    alt = stem + "_1.png"
+    (root / main).write_bytes(b"cover")
+    (root / alt).write_bytes(b"second")
+    side = root / (stem + ".json")
+    row = outfit(legacy(encoded + ".png"))
+    versions = {
+        p["filename"]: p["image_id"]
+        for p in c.get("/previews", query_string={"name": stem}).json["items"]
+    }
+
+    def write(entry):
+        return c.post(
+            "/api/update-config",
+            json={
+                "lora_name": stem,
+                "expected": {"costumes": None},
+                "preview_versions": versions,
+                "config": {"costumes": [entry]},
+            },
+        )
+
+    for bad in (
+        "..%2F" + encoded + ".png",
+        encoded + ".png&file=" + encoded + ".png",
+        "fox.png",
+    ):
+        assert write(outfit(legacy(bad))).status_code == 422
+    assert write(row).status_code == 200
+    assert json.loads(side.read_text())["costumes"] == [outfit(main)]
+    side.write_text(json.dumps({"costumes": [row]}))
+    assert (
+        c.post("/api/swap-preview", json={"name": stem, "preview_index": 1}).status_code
+        == 200
+    )
+    assert json.loads(side.read_text())["costumes"] == [outfit(alt)]
+    assert (root / alt).read_bytes() == b"cover"
+
+
+def test_legacy_plus_missing_slot(library):
+    root, _, c = library
+    model(root / "a+b.safetensors")
+    (root / "a+b.json").write_text(
+        json.dumps({"costumes": [outfit(legacy("a+b.png"))]})
+    )
+    result = c.post(
+        "/api/upload-preview",
+        data={"lora_name": "a+b", "file": (image("PNG", parameters="new"), "new.png")},
+    )
+    assert result.json["filename"] == "a+b_1.png"
+    assert not (root / "a+b.png").exists()
