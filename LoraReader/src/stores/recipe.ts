@@ -1,5 +1,5 @@
 import type { Asset } from '../api'
-import { words } from './catalog'
+import { words, supportsIllustrious, familyOf } from './catalog'
 
 export type Reference = {
   name?: string
@@ -61,8 +61,14 @@ export function compatibility(rows: Member[]) {
   for (const m of rows) {
     const f = m.asset?.metadata.base_model
     if (!f || f === 'Unknown') unknown.push(title(m))
-    else families.add(f)
+    else families.add(familyOf(f))
   }
+  if (
+    !unknown.length &&
+    families.size > 1 &&
+    rows.every((m) => m.asset && supportsIllustrious(m.asset))
+  )
+    return '可用于 Illustrious'
   const risk =
     families.size > 1
       ? [...families].join(' 与 ') + ' 可能不兼容，请核对目标模型'

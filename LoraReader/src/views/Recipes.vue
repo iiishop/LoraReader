@@ -15,6 +15,7 @@ import RecipeDrawer from './RecipeDrawer.vue'
 
 const { data, loading, error, load } = useLatest<Recipe[]>()
 const edit = shallowRef<Recipe | null>(),
+  create = ref<HTMLButtonElement>(),
   origin = ref<HTMLButtonElement>()
 const index = computed(() => new Map(assets.value.map((a) => [a.rel_path, a])))
 const cards = computed(() =>
@@ -45,7 +46,8 @@ async function close(changed: boolean, id?: string) {
   const card = [
     ...document.querySelectorAll<HTMLButtonElement>('.recipe-card'),
   ].find((el) => el.dataset.id === id)
-  ;(card || origin.value)?.focus()
+  const fallback = origin.value?.isConnected ? origin.value : create.value
+  ;(card || fallback)?.focus()
 }
 </script>
 <template>
@@ -54,6 +56,7 @@ async function close(changed: boolean, id?: string) {
       <h1>组合配方</h1>
       <small v-if="data">{{ data.length }} 组</small>
       <button
+        ref="create"
         class="primary push"
         :disabled="!!busy || loading"
         @click="open(null, $event)"

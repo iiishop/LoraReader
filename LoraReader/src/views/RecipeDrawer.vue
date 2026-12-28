@@ -13,6 +13,7 @@ import {
   X,
   Plus,
   Undo2,
+  Trash2,
   ImageOff,
 } from 'lucide-vue-next'
 import Layer from '../components/Layer.vue'
@@ -119,7 +120,44 @@ const writing = ref(false),
   issue = ref(''),
   conflict = ref(false),
   discard = ref(false)
-const locked = computed(() => writing.value || effectsBusy.value)
+const confirming = ref(false),
+  deleting = ref(false)
+const locked = computed(
+  () => writing.value || effectsBusy.value || deleting.value,
+)
+async function deleteRecipe() {
+  const target = saved.value
+  if (
+    !confirming.value ||
+    !target ||
+    locked.value ||
+    conflict.value ||
+    scope !== library.value
+  )
+    return
+  deleting.value = true
+  issue.value = ''
+  try {
+    await request(
+      'lora-combinations/' +
+        encodeURIComponent(target.id) +
+        '?revision=' +
+        encodeURIComponent(target.revision),
+      scope,
+      undefined,
+      'DELETE',
+    )
+    if (scope === library.value) emit('close', true)
+  } catch (e) {
+    if (scope !== library.value) return
+    changed.value = true
+    conflict.value = true
+    issue.value = '删除未确认 · ' + message(e)
+  } finally {
+    deleting.value = false
+    confirming.value = false
+  }
+}
 const signature = computed(() =>
   JSON.stringify([
     name.value,
@@ -243,6 +281,16 @@ const top = ref<HTMLElement>(),
         @click="save"
       >
         {{ writing ? '保存中' : issue && !conflict ? '重试保存' : '保存配方' }}
+      </button>
+      <button
+        v-if="saved"
+        class="danger"
+        title="删除配方"
+        aria-label="删除配方"
+        :disabled="locked || conflict"
+        @click="confirming = true"
+      >
+        <Trash2 />
       </button>
       <button title="关闭配方" :disabled="locked" @click="close"><X /></button>
     </div>
@@ -440,6 +488,23 @@ const top = ref<HTMLElement>(),
         <p v-else class="muted">保存配方后添加效果图</p>
       </section>
     </div>
+    <Layer
+      v-if="confirming && saved"
+      label="确认删除配方"
+      @close="!deleting && (confirming = false)"
+    >
+      <h2>删除「{{ saved.name || '未命名配方' }}」？</h2>
+      <p>配方和配方目录内的效果图将永久删除。LoRA 模型和模型预览图会保留。</p>
+      <p v-if="dirty" class="danger">未保存的修改也会丢失。</p>
+      <div class="line">
+        <button autofocus :disabled="deleting" @click="confirming = false">
+          取消
+        </button>
+        <button class="danger" :disabled="deleting" @click="deleteRecipe">
+          {{ deleting ? '删除中' : '确认删除' }}
+        </button>
+      </div>
+    </Layer>
     <Layer v-if="discard" label="未保存的配方" @close="discard = false">
       <h2>放弃未保存的修改？</h2>
       <p>已上传或删除的效果图不会还原。</p>

@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, reactive } from 'vue'
+import { computed, ref, shallowRef, reactive, watch } from 'vue'
 import {
   request,
   Failure,
@@ -18,6 +18,14 @@ export const busy = ref(''),
   page = ref('全部 LoRA'),
   query = ref(''),
   filters = reactive(defaults())
+watch(
+  () => filters.recursive,
+  (value) => {
+    try {
+      window.localStorage.setItem('gallery.recursive', String(value))
+    } catch {}
+  },
+)
 const index = computed(() => indexAssets(assets.value))
 export const results = computed(() => select(index.value, filters))
 export const duplicate = computed(() => {
@@ -55,6 +63,12 @@ export async function scan(force = false, path?: string, expected?: string) {
       folders.value = []
       notices.value = []
       reset()
+      if (!library.value) {
+        try {
+          filters.recursive =
+            window.localStorage.getItem('gallery.recursive') !== 'false'
+        } catch {}
+      }
       revision.value++
     }
     settings.value = config

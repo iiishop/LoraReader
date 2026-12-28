@@ -1,7 +1,15 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import { effectScope } from 'vue'
 import { useLatest } from '../composables/latest'
-import { defaults, indexAssets, select, tag, words, source } from './catalog'
+import {
+  familyOf,
+  defaults,
+  indexAssets,
+  select,
+  tag,
+  words,
+  source,
+} from './catalog'
 import { scan, assets, busy, problem } from './library'
 import type { Asset } from '../api'
 function model(folder: string, family: string, dim: string, notes: string) {
@@ -127,4 +135,39 @@ describe('latest request owns data, errors and loading', () => {
     expect(problem.value).toBe('')
     expect(busy.value).toBe('')
   })
+})
+it('limits direct matches to the selected directory, including root', () => {
+  const root = model('', 'Flux', '8', '')
+  const all = indexAssets([a, b, c, root])
+  const f = { ...defaults(), recursive: false }
+  expect(select(all, f)).toEqual([root])
+  expect(select(all, { ...f, folder: 'A' })).toEqual([a])
+})
+it('unions explicit compatibility with family choices while respecting Dim', () => {
+  const marked = { ...a, config: { works_in_illustrious: true } }
+  const all = indexAssets([marked, b, c])
+  const f = { ...defaults(), 基模型: ['Illustrious', 'MOSS'] }
+  expect(select(all, f)).toEqual([b, marked])
+  expect(select(all, { ...f, Dim: ['16'] })).toEqual([b])
+  expect(select(all, { ...f, 基模型: ['Flux'] })).toEqual([marked])
+})
+it.each([
+  ['SDXL-Illustrious', 'Illustrious'],
+  ['SDXL-AnimalPony', 'Pony'],
+  ['SDXL-Base', 'SDXL'],
+  ['SD1.5-Anything', 'SD1.5'],
+  ['Custom', 'Custom'],
+])('maps %s without rewriting the raw name', (raw, family) => {
+  expect(familyOf(raw)).toBe(family)
+})
+it('requires a boolean compatibility flag even on legacy sidecars', () => {
+  const invalid = model('A', 'Flux', '8', '')
+  Object.assign(invalid.config, { works_in_illustrious: 'false' })
+  const legacy = model('B', 'SDXL-Illustrious', '8', '')
+  expect(
+    select(indexAssets([invalid, legacy]), {
+      ...defaults(),
+      基模型: ['Illustrious'],
+    }),
+  ).toEqual([legacy])
 })

@@ -11,7 +11,13 @@ import {
   SlidersHorizontal,
 } from 'lucide-vue-next'
 import { assets, filters as f, query, page, results } from '../stores/library'
-import { facets, facet, empty, type Facet } from '../stores/catalog'
+import {
+  facets,
+  facet,
+  supportsIllustrious,
+  empty,
+  type Facet,
+} from '../stores/catalog'
 import Badge from './Badge.vue'
 import { motion, usePlate } from '../composables/motion'
 import { densities, type Density } from '../galleryLayout'
@@ -24,11 +30,14 @@ const popup = ref<Facet | '全部' | ''>(''),
   digits = ref<HTMLElement>(),
   trigger = ref<HTMLButtonElement>()
 const options = computed(() =>
-  facets.map((k) =>
-    [...new Set(assets.value.map((a) => facet(a, k)))].sort((a, b) =>
+  facets.map((k) => {
+    const values = new Set(assets.value.map((a) => facet(a, k)))
+    if (k === '基模型' && assets.value.some(supportsIllustrious))
+      values.add('Illustrious')
+    return [...values].sort((a, b) =>
       a.localeCompare(b, 'zh', { numeric: true }),
-    ),
-  ),
+    )
+  }),
 )
 const count = computed(() =>
   facets.reduce((sum, k) => sum + f[k].length, +f.missing),
@@ -103,7 +112,11 @@ watch(
 <template>
   <header @keydown.esc="popup && !$event.isComposing && finish()">
     <div class="row title">
-      <h1>{{ f.folder || page }}</h1>
+      <h1>{{ f.folder || (!f.recursive ? '根目录' : page) }}</h1>
+      <select aria-label="目录范围" v-model="f.recursive">
+        <option :value="true">包含子目录</option>
+        <option :value="false">仅当前目录</option>
+      </select>
       <span class="muted">
         匹配
         <b ref="digits">

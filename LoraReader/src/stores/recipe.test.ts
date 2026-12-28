@@ -78,3 +78,13 @@ it('blocks off-step, missing, non-decimal and out of range values', () => {
   ])
     expect(valid(v)).toBe(false)
 })
+it('accepts a shared Illustrious target without masking unrelated risks', () => {
+  const marked = asset('Sky', 'SDXL-AnimalPony', '')
+  marked.config.works_in_illustrious = true
+  const pair = [member(marked), member(asset('Lake', 'Illustrious', ''))]
+  expect(compatibility(pair)).toBe('可用于 Illustrious')
+  expect(compatibility([...pair, member(a)])).toContain('可能不兼容')
+  expect(compatibility([...pair, { value: '' }])).toContain('待核对')
+  marked.config.works_in_illustrious = false
+  expect(compatibility(pair)).toContain('可能不兼容')
+})

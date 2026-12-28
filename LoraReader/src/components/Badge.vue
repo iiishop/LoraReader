@@ -1,5 +1,5 @@
 <script lang="ts">
-import { families } from '../stores/catalog'
+import { families, familyOf } from '../stores/catalog'
 
 const colors = [
   'FFC493482F21',
@@ -18,7 +18,7 @@ const colors = [
   'CBD1DA2E353E',
 ]
 export function style(name: string) {
-  const c = colors[families.indexOf(name)] || colors.at(-1)!
+  const c = colors[families.indexOf(familyOf(name))] || colors.at(-1)!
   return { color: '#' + c.slice(0, 6), background: '#' + c.slice(6) }
 }
 </script>
