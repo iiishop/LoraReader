@@ -1,0 +1,74 @@
+.costumes {
+  margin: 18px 0;
+  border-block: 1px solid var(--line);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.costumes fieldset {
+  min-inline-size: 0;
+  margin: 8px 0;
+}
+.costumes > .row:first-child {
+  padding-right: 44px;
+}
+.costumes .strip button {
+  width: max(56px, 3.25rem);
+  height: max(56px, 3.25rem);
+  border-width: 2px;
+}
+.costumes .strip .missing {
+  flex-direction: column;
+  gap: 0;
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  justify-content: flex-end;
+}
+.costumes .strip .missing small {
+  position: static;
+}
+.costumes .strip svg {
+  position: absolute;
+  top: 0;
+  right: 0;
+  color: var(--bg);
+  background: var(--accent);
+  border-radius: 0 0 0 5px;
+  stroke-width: 3;
+  width: 14px;
+  height: 14px;
+}
+.costumes [aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: #362c20;
+}
+.costumes .outfit {
+  display: grid;
+  grid-template-columns: 36% 1fr;
+  gap: 12px;
+  align-items: center;
+  margin: 12px 0;
+}
+.costumes .outfit img,
+.costumes .swatch {
+  width: 100%;
+  height: 148px;
+  object-fit: contain;
+  background: var(--bg);
+  border-radius: 7px;
+}
+.costumes .swatch {
+  width: 56px;
+  height: 64px;
+}
+.costumes pre {
+  margin: 0;
+  min-width: 0;
+  max-height: 180px;
+  overflow: auto;
+}
+.costumes .strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

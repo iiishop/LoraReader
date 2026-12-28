@@ -1,15 +1,36 @@
 <script setup lang="ts">
 import { ref, computed, nextTick } from 'vue'
 import { ExternalLink, Pencil } from 'lucide-vue-next'
-import type { Asset, Config } from '../api'
+import CostumePanel from './CostumePanel.vue'
+import CostumeEditor from './CostumeEditor.vue'
+import { readCostumes } from '../utils/costumes'
+import type { Asset, Config, Picture, PreviewBinding } from '../api'
 import { words, families, source, tag } from '../stores/catalog'
 import { duplicate } from '../stores/library'
 import Copy from './Copy.vue'
 import Badge from './Badge.vue'
-const props = defineProps<{ asset: Asset; locked: boolean }>()
-const emit = defineEmits<{
-  save: [config: Config, expected: Record<string, unknown>]
+const props = defineProps<{
+  asset: Asset
+  locked: boolean
+  ready: boolean
+  pictures: Picture[]
 }>()
+const emit = defineEmits<{
+  upload: [files: FileList, bind: (binding: PreviewBinding) => void]
+  save: [
+    config: Config,
+    expected: Record<string, unknown>,
+    versions?: Record<string, string>,
+  ]
+}>()
+const costumes = computed(() =>
+  readCostumes(props.asset.config.costumes, props.pictures),
+)
+const expanded = ref(false)
+const selected = ref(0)
+const managing = ref<number>()
+const panel = ref<InstanceType<typeof CostumePanel>>()
+const outfits = ref<InstanceType<typeof CostumeEditor>>()
 function fields() {
   const c = props.asset.config
   return {
@@ -30,23 +51,29 @@ const draft = ref({ ...baseline.value }),
   form = ref<HTMLFormElement>()
 const dirty = computed(
   () =>
-    editing.value &&
-    JSON.stringify(draft.value) !== JSON.stringify(baseline.value),
+    outfits.value?.dirty ||
+    (editing.value &&
+      JSON.stringify(draft.value) !== JSON.stringify(baseline.value)),
 )
 const tokens = computed(() => words(props.asset.config.activation_text))
 const conflict = ref(false)
 const warning = ref<HTMLElement>()
 function showConflict() {
+  if (outfits.value) return outfits.value.showConflict()
   conflict.value = true
   nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
 }
 function cancel() {
+  if (outfits.value && !outfits.value.dirty)
+    selected.value = outfits.value.selected
+  managing.value = undefined
+  if (outfits.value) nextTick(() => panel.value?.focusManage())
   conflict.value = false
   editing.value = false
   draft.value = fields()
 }
 function edit(field?: string | Event) {
-  if (props.asset.config.error) return
+  if (!props.ready || props.locked || props.asset.config.error) return
   original = props.asset.config
   baseline.value = fields()
   draft.value = { ...baseline.value }
@@ -59,6 +86,8 @@ function edit(field?: string | Event) {
   })
 }
 function save() {
+  if (!props.ready || props.locked) return
+  if (outfits.value) return outfits.value.save()
   if (!form.value?.reportValidity()) return
   const patch: Record<string, string | number> = {}
   const old = baseline.value
@@ -73,16 +102,20 @@ function save() {
   conflict.value = false
   emit('save', patch, expected)
 }
-defineExpose({ dirty, save, cancel, edit, showConflict })
+function saved() {
+  if (outfits.value) selected.value = outfits.value.selected
+  cancel()
+}
+defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
 </script>
 <template>
   <div class="row wrap">
     <Badge :name="asset.metadata.base_model" />
     <span v-if="!asset.metadata.confidence">待核对</span>
-    <Copy :value="tag(asset)" label="复制标签" />
+    <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
     <button
-      v-if="!editing"
-      :disabled="locked || !!asset.config.error"
+      v-if="!editing && managing === undefined"
+      :disabled="!ready || locked || !!asset.config.error"
       @click="edit"
     >
       <Pencil />
@@ -92,7 +125,21 @@ defineExpose({ dirty, save, cancel, edit, showConflict })
   <p v-if="duplicate.has(asset.name)">标签不含目录，请核对目标文件</p>
   <p class="danger" v-if="asset.config.error">侧车无法读取，请修复后重扫</p>
   <p class="danger" v-if="asset.metadata.error">模型头无法读取</p>
-  <form v-if="editing" @submit.prevent="save" ref="form">
+  <CostumeEditor
+    v-if="managing !== undefined"
+    ref="outfits"
+    :config="asset.config"
+    :initial="managing"
+    :ready="ready"
+    :pictures="pictures"
+    :locked="locked"
+    @cancel="cancel"
+    @save="
+      (patch, expected, versions) => emit('save', patch, expected, versions)
+    "
+    @upload="(files, bind) => emit('upload', files, bind)"
+  />
+  <form v-else-if="editing" @submit.prevent="save" ref="form">
     <fieldset :disabled="locked">
       <strong>{{ dirty ? '未保存' : '编辑信息' }}</strong>
       <label>
@@ -133,12 +180,12 @@ defineExpose({ dirty, save, cancel, edit, showConflict })
       <p v-if="conflict" role="alert" class="danger" ref="warning">
         其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
       </p>
-      <button class="primary">保存</button>
+      <button class="primary" :disabled="!ready">保存</button>
       <button type="button" @click="cancel">取消修改</button>
     </fieldset>
   </form>
   <template v-else>
-    <p>
+    <p v-if="ready">
       推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
       <small v-if="String(asset.config.preferred_weight) === '0'">
         请核对权重
@@ -147,15 +194,40 @@ defineExpose({ dirty, save, cancel, edit, showConflict })
     <div class="row wrap">
       <strong>触发词</strong>
       <Copy v-if="tokens.length" label="全部复制" :value="tokens.join(', ')" />
-      <button v-else :disabled="locked || !!asset.config.error" @click="edit">
+      <button
+        v-else
+        :disabled="!ready || locked || !!asset.config.error"
+        @click="edit"
+      >
         添加触发词
       </button>
     </div>
     <div class="row wrap">
       <Copy v-for="(word, i) in tokens" :key="i" :label="word" :value="word" />
     </div>
-    <h3>备注</h3>
-    <pre>{{ asset.config.notes || '未提供' }}</pre>
+    <CostumePanel
+      ref="panel"
+      v-if="costumes"
+      :rows="costumes"
+      :ready="ready"
+      v-model:selected="selected"
+      :pictures="pictures"
+      :trigger="asset.config.activation_text"
+      :locked="!ready || locked || !!asset.config.error"
+      @manage="managing = $event"
+    />
+    <p v-else class="danger">服装格式异常，请先核对侧车文件。</p>
+    <button
+      v-if="costumes?.length"
+      :aria-expanded="expanded"
+      @click="expanded = !expanded"
+    >
+      {{ expanded ? '收起' : '展开' }}原始备注
+    </button>
+    <h3 v-else>备注</h3>
+    <pre v-if="!costumes?.length || expanded">{{
+      asset.config.notes || '未提供'
+    }}</pre>
     <a
       v-if="source(asset.config.civitai_link)"
       :href="source(asset.config.civitai_link)"
@@ -165,7 +237,11 @@ defineExpose({ dirty, save, cancel, edit, showConflict })
       civitai.com
       <ExternalLink />
     </a>
-    <button v-else :disabled="locked || !!asset.config.error" @click="edit">
+    <button
+      v-else
+      :disabled="!ready || locked || !!asset.config.error"
+      @click="edit"
+    >
       {{ asset.config.civitai_link ? '修改无效链接' : '补充链接' }}
     </button>
     <Copy

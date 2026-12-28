@@ -1,4 +1,5 @@
 export type Config = {
+  costumes?: unknown
   activation_text?: string | string[]
   preferred_weight?: number | string
   notes?: string
@@ -32,10 +33,23 @@ export type Picture = {
   image_id: string
   confirmation: string
 }
+export type PreviewBinding = Pick<Picture, 'filename' | 'image_id'>
 export type Snapshot = {
   library_id: string
   rel_path: string
   items: Picture[]
+  config: Config
+  has_config: boolean
+}
+
+// Catalog metadata can refresh independently. Never pair its sidecar with
+// images from a different revision, even temporarily during a retry.
+export function detailAsset(asset: Asset, snapshot?: Snapshot): Asset {
+  return {
+    ...asset,
+    config: snapshot?.config ?? {},
+    has_config: snapshot?.has_config ?? false,
+  }
 }
 export type Scan = {
   library_id: string
@@ -98,6 +112,8 @@ export function message(e: unknown) {
   if (!(e instanceof Failure) || e.status >= 500)
     return '尚未确认，请刷新核对。检查连接和目录权限'
   if (e.message === 'Library changed') return '其他窗口已切换目录，请刷新核对'
+  if (e.message === 'Costume preview name conflict')
+    return '目标文件名仍被缺失的服装预览引用，已取消设为主图。请先在管理服装中解绑缺图'
   if (e.message === 'Destination exists') return '目标已有同名文件，请换个目录'
   if (e.status === 409) return '内容已变化或库正忙，请刷新核对'
   if (e.status === 404) return '文件或目录已不存在，请重新扫描'

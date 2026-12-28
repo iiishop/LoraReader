@@ -10,12 +10,14 @@ import {
 } from 'lucide-vue-next'
 import {
   request,
+  detailAsset,
   message,
   photo,
   Failure,
   type Asset,
   type Config,
   type Snapshot,
+  type PreviewBinding,
   type Picture,
 } from '../api'
 import {
@@ -42,11 +44,14 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [index: number] }>()
 const id = library.value,
   model = props.asset
-const current = computed(
-  () => assets.value.find((a) => a.rel_path === model.rel_path) ?? model,
-)
 const target = { path: model.relative_path, lora_name: model.base_name }
 const { data, load, error, loading } = useLatest<Snapshot>()
+const current = computed(() =>
+  detailAsset(
+    assets.value.find((a) => a.rel_path === model.rel_path) ?? model,
+    data.value,
+  ),
+)
 const items = computed(() => data.value?.items || []),
   index = ref(props.initial),
   picture = computed(() => items.value[index.value])
@@ -55,6 +60,7 @@ const writing = ref(false),
   issue = ref(''),
   viewer = ref(false),
   dragging = ref(false)
+const alertBox = ref<HTMLElement>()
 const editor = ref<InstanceType<typeof Editor>>(),
   hero = ref<HTMLImageElement>(),
   strip = ref<HTMLElement>(),
@@ -66,6 +72,7 @@ const deletion = ref<Picture>(),
   confirm = ref(false)
 type Upload = {
   file: File
+  bind?: (binding: PreviewBinding) => void
   phase: 'waiting' | 'sending' | 'unknown' | 'failed' | 'done' | 'skipped'
   status: string
 }
@@ -114,6 +121,7 @@ async function verifySnapshot() {
         const found = items.value.findIndex((p) => p.image_id === hash)
         if (found >= 0) {
           index.value = found
+          lost.bind?.(items.value[found])
           lost.phase = 'done'
           lost.status = '已核对 · 图集中已有相同内容'
         } else {
@@ -184,9 +192,19 @@ async function write(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
-    const conflict = e instanceof Failure && e.message === 'Config field changed'
+    const conflict =
+      e instanceof Failure && e.message === 'Config field changed'
     issue.value = conflict ? '' : message(e)
     if (!(e instanceof Failure) || e.status >= 500) uncertain.value = true
+    if (editor.value?.managing !== undefined && issue.value) {
+      if (e instanceof Failure && e.message === 'Costume preview changed')
+        issue.value = '服装图已变化，草稿已保留。请解绑后重新选图'
+      if (e instanceof Failure && e.status === 422) {
+        issue.value = '操作失败，草稿已保留。请核对图集与服装信息'
+        await refresh()
+      }
+      nextTick(() => alertBox.value?.scrollIntoView({ block: 'center' }))
+    }
     if (e instanceof Failure && [409, 404].includes(e.status)) {
       if (
         e.message.startsWith('Preview changed') ||
@@ -197,6 +215,8 @@ async function write(action: () => Promise<void>) {
       await refresh()
       if (!error.value) await scan(false, undefined, id)
       if (conflict) editor.value?.showConflict()
+      if (e.message === 'Costume preview name conflict')
+        alertBox.value?.scrollIntoView({ block: 'center' })
     }
   } finally {
     writing.value = false
@@ -238,12 +258,14 @@ function swap() {
 function upload(
   files?: FileList | null,
   phase: 'waiting' | 'failed' = 'waiting',
+  bind?: (binding: PreviewBinding) => void,
 ) {
   dragging.value = false
   if (locked.value || uncertain.value) return
   if (files)
     queue.value = Array.from(files, (f) => ({
       file: f,
+      bind,
       status: '等待',
       phase: 'waiting',
     }))
@@ -259,8 +281,13 @@ function upload(
       item.status = '上传中'
       item.phase = 'sending'
       try {
-        last = (await request<{ filename: string }>('upload-preview', id, form))
-          .filename
+        const uploaded = await request<PreviewBinding>(
+          'upload-preview',
+          id,
+          form,
+        )
+        last = uploaded.filename
+        item.bind?.(uploaded)
         item.phase = 'done'
         item.status = '完成'
       } catch (e) {
@@ -277,17 +304,26 @@ function upload(
     if (last) await reloadPictures(undefined, last)
   })
 }
-function save(config: Config, expected: Record<string, unknown>) {
+function save(
+  config: Config,
+  expected: Record<string, unknown>,
+  preview_versions?: Record<string, string>,
+) {
   const action = pending
   pending = undefined
   write(async () => {
-    await request('update-config', id, { ...target, config, expected })
+    await request('update-config', id, {
+      ...target,
+      config,
+      expected,
+      preview_versions,
+    })
+    await refresh()
+    if (!data.value) uncertain.value = true
     await scan(false, undefined, id)
-    if (problem.value) {
-      issue.value = problem.value
-      return
-    }
-    editor.value?.cancel()
+    if (problem.value) issue.value = problem.value
+    if (!data.value || problem.value) return
+    editor.value?.saved()
     if (action) action()
   })
 }
@@ -346,14 +382,22 @@ watch(picture, () => {
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
   )
 })
+// The first successful snapshot may arrive through Retry. Subsequent
+// refreshes must never restart an active diagnostics draft.
+watch(
+  data,
+  (snapshot) => {
+    if (snapshot && (props.repair === 'trigger' || props.repair === 'note'))
+      editor.value?.edit(props.repair)
+  },
+  { once: true, flush: 'post' },
+)
 onMounted(async () => {
   window.addEventListener('beforeunload', unload)
   const animateOpen = canAnimate()
   await refresh()
   await nextTick()
   if (props.repair === 'preview') addPreview.value?.focus()
-  if (props.repair === 'trigger' || props.repair === 'note')
-    editor.value?.edit(props.repair)
   if (
     animateOpen &&
     hero.value &&
@@ -383,12 +427,14 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
       刷新核对
     </button>
-    <div v-if="issue && !moving" class="danger" role="alert">
+    <div v-if="issue && !moving" ref="alertBox" class="danger" role="alert">
       {{ issue }}
     </div>
     <div v-if="error" class="danger">
       {{ error }}
-      <button @click="refresh()">重试</button>
+      <button :disabled="locked" @click="uncertain ? reconcile() : refresh()">
+        重试
+      </button>
     </div>
     <div
       :class="{ drop: dragging }"
@@ -398,8 +444,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     >
       <button
         class="hero"
-        :disabled="locked || uncertain"
-        :title="picture ? '查看大图' : '添加预览'"
+        :disabled="locked || uncertain || !data"
+        :title="picture ? '查看大图' : data ? '添加预览' : undefined"
         @click="picture ? (viewer = true) : file?.click()"
       >
         <img
@@ -410,7 +456,13 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
           :alt="picture.filename"
         />
         <template v-else>
-          {{ loading ? '正在读取预览' : '暂无预览 · 点击添加' }}
+          {{
+            loading
+              ? '正在读取预览'
+              : error
+                ? '预览未读取，请重试'
+                : '暂无预览 · 点击添加'
+          }}
         </template>
       </button>
       <div class="row" v-if="picture">
@@ -457,13 +509,17 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
         />
         <template v-if="picture">
           {{ index + 1 }} / {{ items.length }}
-          <button v-if="index" :disabled="locked || uncertain" @click="swap">
+          <button
+            v-if="index"
+            :disabled="locked || uncertain || editor?.managing !== undefined"
+            @click="swap"
+          >
             设为主图
           </button>
           <small v-else>主图</small>
           <button
             title="删除预览"
-            :disabled="locked || uncertain"
+            :disabled="locked || uncertain || editor?.managing !== undefined"
             @click="deletion = { ...picture }"
           >
             <Trash2 />
@@ -492,11 +548,14 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <Editor
       ref="editor"
       :asset="current"
-      :locked="locked || uncertain"
+      :ready="!!data"
+      :pictures="items"
+      @upload="(files, bind) => upload(files, 'waiting', bind)"
+      :locked="locked || (uncertain && !!data)"
       @save="save"
     />
     <button
-      :disabled="locked || uncertain"
+      :disabled="!data || locked || uncertain"
       @click="
         guard(() => {
           issue = ''
@@ -526,7 +585,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <Layer v-if="confirm" label="未保存" @close="keepEditing">
       <h2>有未保存的修改</h2>
       <button autofocus @click="keepEditing">继续编辑</button>
-      <button @click="proceed(true)">保存并继续</button>
+      <button :disabled="!data || locked || uncertain" @click="proceed(true)">
+        保存并继续
+      </button>
       <button @click="proceed()">放弃修改</button>
     </Layer>
     <Layer v-if="moving" label="移动到" @close="!locked && (moving = false)">

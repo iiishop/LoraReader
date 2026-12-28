@@ -93,7 +93,15 @@ export function indexAssets(items: Asset[]) {
       a.rel_path,
       a.metadata.base_model,
       a.metadata.ss_training_comment,
-      ...Object.values(a.config),
+      ...Object.entries(a.config).flatMap(([key, value]) => {
+        if (key === 'costumes' && Array.isArray(value))
+          return value.flatMap((c) =>
+            [c?.name, c?.prompt].filter((v) => typeof v === 'string'),
+          )
+        return (Array.isArray(value) ? value : [value]).filter(
+          (v) => typeof v !== 'object',
+        )
+      }),
     ]
       .join(' ')
       .toLowerCase(),
