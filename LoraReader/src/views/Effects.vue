@@ -88,7 +88,7 @@ async function closeCompare() {
   const top = Math.max(0, column.top, header.getBoundingClientRect().bottom)
   const bottom = Math.min(innerHeight, column.bottom)
   if (box.top < top + 4 || box.bottom > bottom - 4)
-    button.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    button.scrollIntoView({ block: 'center', behavior: 'instant' })
 }
 function current(path: string) {
   return path + '?revision=' + encodeURIComponent(version.value)
@@ -196,10 +196,25 @@ function filename(path: string) {
     @dragover.prevent
     @drop.prevent="change($event.dataTransfer?.files)"
   >
-    <button class="drop-zone" :disabled="locked" @click="input?.click()">
-      <Images />
-      {{ writing ? '正在更新' : '添加效果图 · 拖放 PNG / WebP' }}
-    </button>
+    <div class="line effects-title">
+      <h2>效果图</h2>
+      <button class="drop-zone push" :disabled="locked" @click="input?.click()">
+        <Images />
+        {{ writing ? '正在更新' : '添加效果图' }}
+      </button>
+      <button
+        ref="compareButton"
+        class="compare-trigger"
+        v-if="pictures.length >= 2"
+        :disabled="locked || selection.length !== 2"
+        @click="comparing = true"
+      >
+        对比 A / B
+      </button>
+    </div>
+    <p v-if="!pictures.length && !loading && !error" class="muted">
+      点击添加或拖放 PNG / WebP 到这里
+    </p>
     <input
       ref="input"
       type="file"
@@ -231,27 +246,19 @@ function filename(path: string) {
           </Transition>
         </button>
         <button
+          class="tile-delete"
+          :aria-label="'删除 ' + filename(p)"
           :title="'删除 ' + filename(p)"
           :disabled="locked || pictures.length === 1"
           @click="pending = p"
         >
           <Trash2 />
-          删除
         </button>
       </div>
     </div>
     <p v-if="pictures.length === 1" class="muted">
       保留最后一张，再添加一张即可对比
     </p>
-    <button
-      ref="compareButton"
-      class="compare-trigger"
-      v-if="pictures.length >= 2"
-      :disabled="locked || selection.length !== 2"
-      @click="comparing = true"
-    >
-      对比 A / B
-    </button>
     <div role="status">
       <p v-for="(text, i) in feedback" :key="i">{{ text }}</p>
     </div>

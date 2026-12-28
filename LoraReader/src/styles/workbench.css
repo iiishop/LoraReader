@@ -140,6 +140,14 @@
   position: sticky;
   top: 0;
   z-index: 1;
+  gap: 8px;
+}
+.recipe-actions {
+  gap: 8px;
+  margin-left: auto;
+}
+.recipe-title small {
+  white-space: nowrap;
 }
 .picker input {
   flex: 1 1 9rem;
@@ -164,14 +172,29 @@
   margin: 18px 0;
 }
 .picker,
-.member,
-.output,
-.effects {
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 14px;
-  margin-bottom: 12px;
+.member {
+  margin-bottom: 16px;
+}
+.member:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.member-actions button {
+  background: transparent;
+  color: var(--muted);
+}
+.member:is(:hover, :focus-within) .member-actions button {
+  background: var(--control);
+  color: inherit;
+}
+.output {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.output p,
+.effects-title h2 {
+  margin: 0;
 }
 .matches {
   max-height: 12rem;
@@ -189,18 +212,25 @@
 .matches button:hover {
   background: var(--control);
 }
-.member img {
+.member img,
+.member > .line > svg {
+  flex: none;
+  background: var(--control);
   width: 56px;
   height: 74px;
   object-fit: cover;
   border-radius: 5px;
+}
+.member > .line > svg {
+  padding: 16px;
+  color: var(--muted);
 }
 .member small {
   display: block;
   margin-top: 4px;
 }
 .member .line {
-  gap: 6px;
+  gap: 8px;
 }
 .weight {
   margin-top: 8px;
@@ -214,6 +244,7 @@
   min-height: 32px;
 }
 .weight input[inputmode] {
+  flex: none;
   width: 5.5em;
   text-align: center;
 }
@@ -225,14 +256,18 @@
 .texts textarea {
   min-height: 4em;
 }
+.output > .line {
+  width: 100%;
+}
 .output pre {
   padding: 14px;
-  background: var(--panel);
+  width: 100%;
+  background: var(--bg);
   border-radius: 8px;
   max-height: 30vh;
   overflow: auto;
   user-select: all;
-  margin-bottom: 24px;
+  margin: 0;
 }
 .output .copy {
   min-width: min(8.5em, 100%);
@@ -250,23 +285,57 @@
   display: grid;
   place-content: center;
 }
-.drop-zone {
-  width: 100%;
-  min-height: 68px;
-  background: none;
-  border: 1px dashed #7d8996;
+.effects-title {
+  gap: 8px;
+  margin-top: 24px;
 }
 .effects-grid {
   margin: 12px 0;
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 92px), 1fr));
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, var(--tile-min, 92px)), 1fr)
+  );
 }
-.effects-grid button {
-  width: 100%;
-  margin-bottom: 4px;
+.effects-grid > div {
+  position: relative;
+  display: grid;
+}
+.tile-delete {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 32px;
+  min-height: 32px;
+  background: #121416ed;
+  color: #ffa5a5;
+}
+@media (hover: hover) and (pointer: fine) {
+  .effects-grid > div:not(:hover, :focus-within) .tile-delete {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+@media (pointer: coarse) {
+  .effects-grid {
+    /* Keep the image center clear of the 44px delete target and 4px inset. */
+    --tile-min: 120px;
+  }
+  .recipe-drawer button,
+  .compare button,
+  .compare-tools button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .member-actions button {
+    background: var(--control);
+    color: inherit;
+  }
 }
 .effects-grid button:first-child {
+  width: 100%;
+  border: 2px solid transparent;
   position: relative;
   padding: 0;
   aspect-ratio: 3/2;
@@ -281,8 +350,8 @@
   padding: 1px 6px;
   border-radius: 4px;
 }
-.effects-grid [aria-pressed='true'] {
-  border: 2px solid var(--accent);
+.effects-grid button[aria-pressed='true'] {
+  border-color: var(--accent);
 }
 .compare-tools {
   padding: 12px;
@@ -290,16 +359,25 @@
 .compare {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto minmax(10rem, 1fr);
   gap: 12px;
   flex: 1;
   min-height: 0;
   padding: 0 12px 12px;
 }
 .compare section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  grid-row: span 2;
+  display: grid;
+  grid-template-rows: subgrid;
+  row-gap: 8px;
   min-height: 0;
+}
+.compare select {
+  field-sizing: content;
+}
+.compare label {
+  max-width: 100%;
+  white-space: nowrap;
 }
 .pair,
 .pair img {
@@ -348,10 +426,23 @@
   .compare {
     grid-template-columns: 1fr;
     grid-template-rows: 1fr 1fr;
-    min-height: 32rem;
+    min-height: 36rem;
+  }
+  .compare section {
+    grid-row: auto;
+    grid-template-rows: auto minmax(8rem, 1fr);
+  }
+  .compare label {
+    width: 100%;
+  }
+  .compare select {
+    flex: 1;
   }
 }
-@container (max-width:799px) or (max-width:46rem) {
+@container (width < 800px) or (max-width: 46rem) {
+  .recipe-title {
+    position: static;
+  }
   .recipe-columns {
     grid-template-columns: 1fr;
   }
@@ -375,7 +466,7 @@
     padding: 0 4px;
   }
 }
-@container (max-width:799px) or (max-width:46rem) {
+@container (width < 800px) or (max-width: 46rem) {
   .recipe-columns > section {
     position: static;
     max-height: none;
@@ -387,7 +478,7 @@
   transform: none;
 }
 .recipe-card strong {
-  font-size: 1rem;
+  font-size: 0.9375rem;
 }
 .recipe-card small {
   display: block;
@@ -432,9 +523,6 @@
 }
 .weight input[aria-invalid='true'] {
   border-color: #ffa5a5;
-}
-.compare label {
-  max-width: 100%;
 }
 
 .recipe-card[aria-expanded='true'] {

@@ -27,7 +27,7 @@ const cards = computed(() =>
       summary:
         rows.slice(0, 2).map(title).join('、') +
         (rows.length > 2 ? ' · 另 ' + (rows.length - 2) + ' 枚' : ''),
-      risk: compatibility(rows),
+      risk: (rows.some((m) => !m.asset) ? '失联 · ' : '') + compatibility(rows),
     }
   }),
 )
@@ -102,8 +102,9 @@ async function close(changed: boolean, id?: string) {
           <strong>{{ recipe.name || '未命名配方' }}</strong>
           <small class="push">{{ recipe.loras.length }} 枚</small>
         </div>
+        <small v-if="/核对/.test(risk)" class="risk">{{ risk }}</small>
         <small>{{ summary }}</small>
-        <small :class="{ risk: /核对/.test(risk) }">{{ risk }}</small>
+        <small v-if="!/核对/.test(risk)">{{ risk }}</small>
       </button>
     </div>
     <Transition :css="false" @leave="leave">

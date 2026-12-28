@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 
 from gallery_browser import button, fixture, settle
@@ -103,12 +104,87 @@ def check_members(page):
     )
 
 
+def check_layout(page):
+    expect(page.locator(".recipe-actions button")).to_have_count(2)
+    close = page.get_by_title("关闭配方").bounding_box()
+    delete = button(page, "删除配方").bounding_box()
+    assert abs(delete["y"] - close["y"]) > 72
+    for selector in (".member", ".output", ".effects"):
+        block = page.locator(selector).first
+        expect(block).to_have_css("border-top-width", "0px")
+        expect(block).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    expect(page.locator(".output pre")).to_have_count(1)
+    expect(page.locator(".output pre")).to_have_css(
+        "background-color", "rgb(18, 20, 22)"
+    )
+    assert page.get_by_label("Night Street 精调").evaluate(
+        "e=>e.offsetWidth >= 5.5 * parseFloat(getComputedStyle(e).fontSize)"
+    )
+    page.set_viewport_size({"width": 780, "height": 760})
+    expect(button(page, "跳到复制预览")).to_be_visible()
+    assert page.locator(".recipe-columns").evaluate(
+        "e=>e.lastElementChild.offsetTop >= e.firstElementChild.offsetTop + e.firstElementChild.offsetHeight"
+    )
+    button(page, "跳到复制预览").click()
+    expect(page.get_by_role("heading", name="复制预览")).to_be_focused()
+    button(page, "返回配方成员").click()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(page.locator(".effects-title button")).to_have_count(2)
+    button(page, "ComfyUI 清单").click()
+    page.locator(".output .primary").click()
+    expect(page.locator(".output .primary")).to_contain_text("已复制")
+    button(page, "WebUI").click()
+    expect(page.locator(".recipe-title small")).to_have_text("已保存")
+
+
+def check_touch_selection(browser, url):
+    page = browser.new_page(has_touch=True, reduced_motion="reduce")
+    page.goto(url)
+    button(page, "组合配方").click()
+    page.locator(".recipe-card", has_text="Blue Hour").click()
+    tiles = page.locator(".effects-grid button:first-child")
+    image = tiles.last.locator("img")
+    delete = page.locator(".tile-delete").last
+    confirm = page.get_by_role("dialog", name="删除效果图")
+    expect(tiles).to_have_text(["A", "B", ""])
+    for width, height, font in (
+        (640, 800, 100),
+        (640, 800, 200),
+        (540, 340, 100),
+        (1440, 900, 100),
+    ):
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate(
+            "size => document.documentElement.style.fontSize = size", f"{font}%"
+        )
+        image.scroll_into_view_if_needed()
+        box = image.bounding_box()
+        expect(delete).to_have_css("opacity", "1")
+        target = delete.bounding_box()
+        assert min(target["width"], target["height"]) >= 44
+        # A locator tap checks for interception before dispatching the touch.
+        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        expect(confirm).to_have_count(0)
+        expect(tiles).to_have_text(["A", "", "B"])
+        delete.tap()
+        expect(confirm).to_be_visible()
+        button(page, "取消").tap()
+        expect(confirm).to_have_count(0)
+        expect(tiles).to_have_text(["A", "", "B"])
+        assert image.bounding_box()["height"] == box["height"]
+        tiles.nth(1).tap()
+        expect(tiles).to_have_text(["A", "B", ""])
+        print("PASS touch selection and delete cancel", width, height, font)
+    page.close()
+
+
 def check_selection(page):
     tiles = page.locator(".effects-grid button:first-child")
     watch_motion(page, ".effects-grid strong")
     tiles.last.click()
     moved(page, 2)
     expect(tiles.last).to_contain_text("B")
+    expect(tiles.last).to_have_css("border-top-color", "rgb(255, 197, 107)")
     expect(tiles.first).to_contain_text("A")
     tiles.last.click()
     expect(button(page, "对比 A / B")).to_be_disabled()
@@ -274,6 +350,20 @@ def check_compare(page):
         page.mouse.move(x + box["width"] * 0.4, y + box["height"] * 0.4, steps=4)
         page.mouse.up()
 
+    # Force asymmetric control wrapping with one long selected filename.
+    page.locator(".compare select").last.evaluate(
+        "e=>e.selectedOptions[0].textContent='mist-temple-'.repeat(16)+'.png'"
+    )
+    assert page.locator(".compare section").last.evaluate(
+        "e=>e.querySelector('button').offsetTop > e.querySelector('select').offsetTop + 20"
+    )
+    left, right = [frame.bounding_box() for frame in frames.all()]
+    assert abs(left["y"] - right["y"]) <= 1
+    assert left["height"] == right["height"]
+    assert right["x"] - left["x"] - left["width"] == 12
+    images.first.evaluate("img=>img.src='data:image/png,broken'")
+    frames.first.get_by_role("button", name="重试").click()
+    expect(frames.first.locator("img")).to_have_attribute("src", re.compile("retry=1"))
     check_fit()
     drag()
     check_fit()
@@ -307,6 +397,9 @@ def check_compare(page):
     check_fit()
     page.set_viewport_size({"width": 640, "height": 380})
     check_fit()
+    upper, lower = [frame.bounding_box() for frame in frames.all()]
+    assert upper["x"] == lower["x"] and upper["height"] == lower["height"]
+    assert lower["y"] > upper["y"] + upper["height"]
     frames.first.hover()
     page.mouse.wheel(0, 500)
     expect(frames.last).to_be_in_viewport(ratio=0.95)
@@ -441,6 +534,12 @@ def workbench(browser, url, app, root):
     button(page, "新建配方").click()
     moved(page, 0)
     drawer = page.locator(".recipe-drawer")
+    search = page.get_by_label("搜索 LoRA")
+    expect(search).to_be_in_viewport()
+    search.fill("no-such-model")
+    expect(page.locator(".matches")).to_contain_text("没有匹配")
+    expect(search).to_have_value("no-such-model")
+    search.clear()
     page.get_by_label("配方名称").fill("Blue Hour · 暮色街景")
     watch_motion(page, ".member")
     for name in ["A/Mist Temple", "Night Street"]:
@@ -503,6 +602,9 @@ def workbench(browser, url, app, root):
     expect(weight).to_have_value("0.611")
     expect(page.locator(".output pre")).to_have_count(0)
     expect(button(page, "保存配方")).to_be_disabled()
+    button(page, "定位第 2 项 · 权重无效").click()
+    expect(page.locator(".member").last).to_be_focused()
+    expect(weight).to_have_value("0.611")
     weight.fill("0.60")
     page.get_by_label("公共场景").fill("blue hour")
     page.get_by_label("负向提示词").fill("blur")
@@ -558,6 +660,8 @@ def workbench(browser, url, app, root):
     expect(button(page, "对比 A / B")).to_be_enabled()
     page.get_by_label("配方名称").focus()
     expect(button(page, "撤销移除 Night Street")).to_have_count(0)
+    check_layout(page)
+    check_touch_selection(browser, url)
     check_selection(page)
     check_compare_return(page)
     capture(page, "recipe")
@@ -569,7 +673,21 @@ def workbench(browser, url, app, root):
     page.keyboard.press("Escape")
     expect(button(page, "对比 A / B")).to_be_focused()
     expect(page.locator(".effects-grid strong").last).to_have_text("A")
-    delete = page.locator(".effects-grid button", has_text="删除").first
+    expect(page.locator(".recipe-title small")).to_have_text("已保存")
+    tile = page.locator(".effects-grid > div").first
+    delete = tile.get_by_role("button", name="删除")
+    marks = page.locator(".effects-grid button:first-child")
+    before = marks.all_text_contents()
+    page.mouse.move(0, 0)
+    expect(delete).to_have_css("opacity", "0")
+    height = tile.locator("img").bounding_box()["height"]
+    tile.hover()
+    expect(delete).to_have_css("opacity", "1")
+    assert tile.locator("img").bounding_box()["height"] == height
+    page.mouse.move(0, 0)
+    delete.focus()
+    expect(delete).to_have_css("opacity", "1")
+    assert tile.locator("img").bounding_box()["height"] == height
     watch_motion(page, 'dialog[aria-label="删除效果图"][open]')
     delete.click()
     moved(page, 2)
@@ -577,6 +695,7 @@ def workbench(browser, url, app, root):
     watch_motion(page, 'dialog[aria-label="删除效果图"][inert]')
     button(page, "取消").click()
     moved(page, 2)
+    assert marks.all_text_contents() == before
     delete.click()
     watch_motion(page, ".effects-grid > div")
     button(page, "确认删除").click()
