@@ -100,18 +100,18 @@ def _name(value):
     if not isinstance(value, str):
         return ""
     base = value.replace("\\", "/").rsplit("/", 1)[-1].strip()
-    base = re.sub(r"\.(?:safetensors|pt|ckpt)$", "", base, flags=re.I).strip()
+    base = re.sub(r"\.(?:safetensors|pt|ckpt)$", "", base, flags=re.IGNORECASE).strip()
     return "" if base.casefold() in ("none", ".", "..") else base
 
 
 def _entry(name, model=None, clip=None, source="comfyui"):
-    return dict(
-        name=name,
-        weight=_weight(model),
-        clip_weight=_weight(clip),
-        hash=None,
-        source=source,
-    )
+    return {
+        "name": name,
+        "weight": _weight(model),
+        "clip_weight": _weight(clip),
+        "hash": None,
+        "source": source,
+    }
 
 
 def _a1111_loras(raw):
@@ -119,13 +119,13 @@ def _a1111_loras(raw):
     for tag in re.finditer(
         r"<lora:((?:[a-z]:[/\\])?[^:<>\r\n]+):([^:<>\r\n]*)(?::([^:<>\r\n]*))?>",
         raw,
-        re.I,
+        re.IGNORECASE,
     ):
         path, model, clip = tag.groups()
         if name := _name(path):
             found.setdefault(name.casefold(), _entry(name, model, clip, "a1111_prompt"))
     for hashes in re.finditer(
-        r'(?:^|,)\s*Lora hashes:\s*"([^"\r\n]*)"', raw, re.I | re.M
+        r'(?:^|,)\s*Lora hashes:\s*"([^"\r\n]*)"', raw, re.IGNORECASE | re.MULTILINE
     ):
         for pair in hashes[1].split(","):
             path, _, digest = pair.rpartition(":")
@@ -231,9 +231,8 @@ def _comfy_loras(nodes):
                 isinstance(value, dict)
                 and "strength" in value
                 and not _off(value.get("on"))
-            ):
-                if name := _name(value.get("lora")):
-                    yield _entry(name, value["strength"], value.get("strengthTwo"))
+            ) and (name := _name(value.get("lora"))):
+                yield _entry(name, value["strength"], value.get("strengthTwo"))
 
 
 def info(path):

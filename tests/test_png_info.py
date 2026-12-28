@@ -15,7 +15,13 @@ def png(tmp_path, **fields):
 
 
 def entry(name, weight=None, clip=None, digest=None, source="comfyui"):
-    return dict(name=name, weight=weight, clip_weight=clip, hash=digest, source=source)
+    return {
+        "name": name,
+        "weight": weight,
+        "clip_weight": clip,
+        "hash": digest,
+        "source": source,
+    }
 
 
 def test_empty(tmp_path):
