@@ -10,6 +10,7 @@ import {
 } from 'lucide-vue-next'
 import {
   request,
+  detailAsset,
   message,
   photo,
   Failure,
@@ -43,11 +44,14 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [index: number] }>()
 const id = library.value,
   model = props.asset
-const current = computed(
-  () => assets.value.find((a) => a.rel_path === model.rel_path) ?? model,
-)
 const target = { path: model.relative_path, lora_name: model.base_name }
 const { data, load, error, loading } = useLatest<Snapshot>()
+const current = computed(() =>
+  detailAsset(
+    assets.value.find((a) => a.rel_path === model.rel_path) ?? model,
+    data.value,
+  ),
+)
 const items = computed(() => data.value?.items || []),
   index = ref(props.initial),
   picture = computed(() => items.value[index.value])
@@ -211,6 +215,8 @@ async function write(action: () => Promise<void>) {
       await refresh()
       if (!error.value) await scan(false, undefined, id)
       if (conflict) editor.value?.showConflict()
+      if (e.message === 'Costume preview name conflict')
+        alertBox.value?.scrollIntoView({ block: 'center' })
     }
   } finally {
     writing.value = false
@@ -312,11 +318,11 @@ function save(
       expected,
       preview_versions,
     })
+    await refresh()
+    if (!data.value) uncertain.value = true
     await scan(false, undefined, id)
-    if (problem.value) {
-      issue.value = problem.value
-      return
-    }
+    if (problem.value) issue.value = problem.value
+    if (!data.value || problem.value) return
     editor.value?.saved()
     if (action) action()
   })
@@ -376,14 +382,22 @@ watch(picture, () => {
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
   )
 })
+// The first successful snapshot may arrive through Retry. Subsequent
+// refreshes must never restart an active diagnostics draft.
+watch(
+  data,
+  (snapshot) => {
+    if (snapshot && (props.repair === 'trigger' || props.repair === 'note'))
+      editor.value?.edit(props.repair)
+  },
+  { once: true, flush: 'post' },
+)
 onMounted(async () => {
   window.addEventListener('beforeunload', unload)
   const animateOpen = canAnimate()
   await refresh()
   await nextTick()
   if (props.repair === 'preview') addPreview.value?.focus()
-  if (props.repair === 'trigger' || props.repair === 'note')
-    editor.value?.edit(props.repair)
   if (
     animateOpen &&
     hero.value &&
@@ -418,7 +432,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     </div>
     <div v-if="error" class="danger">
       {{ error }}
-      <button @click="refresh()">重试</button>
+      <button :disabled="locked" @click="uncertain ? reconcile() : refresh()">
+        重试
+      </button>
     </div>
     <div
       :class="{ drop: dragging }"
@@ -526,13 +542,14 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <Editor
       ref="editor"
       :asset="current"
+      :ready="!!data"
       :pictures="items"
       @upload="(files, bind) => upload(files, 'waiting', bind)"
-      :locked="locked || uncertain"
+      :locked="locked || (uncertain && !!data)"
       @save="save"
     />
     <button
-      :disabled="locked || uncertain"
+      :disabled="!data || locked || uncertain"
       @click="
         guard(() => {
           issue = ''
@@ -562,7 +579,9 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <Layer v-if="confirm" label="未保存" @close="keepEditing">
       <h2>有未保存的修改</h2>
       <button autofocus @click="keepEditing">继续编辑</button>
-      <button @click="proceed(true)">保存并继续</button>
+      <button :disabled="!data || locked || uncertain" @click="proceed(true)">
+        保存并继续
+      </button>
       <button @click="proceed()">放弃修改</button>
     </Layer>
     <Layer v-if="moving" label="移动到" @close="!locked && (moving = false)">

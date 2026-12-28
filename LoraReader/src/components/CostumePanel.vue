@@ -12,6 +12,7 @@ const props = defineProps<{
   pictures: Picture[]
   trigger: Config['activation_text']
   locked: boolean
+  ready: boolean
 }>()
 defineEmits<{ manage: [index: number] }>()
 const manage = ref<HTMLButtonElement>()
@@ -30,7 +31,8 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
 })
 </script>
 <template>
-  <section class="costumes" aria-label="服装">
+  <button v-if="!ready" disabled>管理服装</button>
+  <section v-else class="costumes" aria-label="服装">
     <div class="row wrap">
       <Shirt /><strong>服装 · {{ rows.length }}</strong>
       <button

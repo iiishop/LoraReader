@@ -12,6 +12,7 @@ import Badge from './Badge.vue'
 const props = defineProps<{
   asset: Asset
   locked: boolean
+  ready: boolean
   pictures: Picture[]
 }>()
 const emit = defineEmits<{
@@ -70,7 +71,7 @@ function cancel() {
   draft.value = fields()
 }
 function edit(field?: string | Event) {
-  if (props.asset.config.error) return
+  if (!props.ready || props.locked || props.asset.config.error) return
   original = props.asset.config
   baseline.value = fields()
   draft.value = { ...baseline.value }
@@ -83,6 +84,7 @@ function edit(field?: string | Event) {
   })
 }
 function save() {
+  if (!props.ready || props.locked) return
   if (outfits.value) return outfits.value.save()
   if (!form.value?.reportValidity()) return
   const patch: Record<string, string | number> = {}
@@ -108,10 +110,10 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
   <div class="row wrap">
     <Badge :name="asset.metadata.base_model" />
     <span v-if="!asset.metadata.confidence">待核对</span>
-    <Copy :value="tag(asset)" label="复制标签" />
+    <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
     <button
       v-if="!editing && managing === undefined"
-      :disabled="locked || !!asset.config.error"
+      :disabled="!ready || locked || !!asset.config.error"
       @click="edit"
     >
       <Pencil />
@@ -126,6 +128,7 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     ref="outfits"
     :config="asset.config"
     :initial="managing"
+    :ready="ready"
     :pictures="pictures"
     :locked="locked"
     @cancel="cancel"
@@ -175,12 +178,12 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       <p v-if="conflict" role="alert" class="danger" ref="warning">
         其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
       </p>
-      <button class="primary">保存</button>
+      <button class="primary" :disabled="!ready">保存</button>
       <button type="button" @click="cancel">取消修改</button>
     </fieldset>
   </form>
   <template v-else>
-    <p>
+    <p v-if="ready">
       推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
       <small v-if="String(asset.config.preferred_weight) === '0'">
         请核对权重
@@ -189,7 +192,11 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     <div class="row wrap">
       <strong>触发词</strong>
       <Copy v-if="tokens.length" label="全部复制" :value="tokens.join(', ')" />
-      <button v-else :disabled="locked || !!asset.config.error" @click="edit">
+      <button
+        v-else
+        :disabled="!ready || locked || !!asset.config.error"
+        @click="edit"
+      >
         添加触发词
       </button>
     </div>
@@ -200,10 +207,11 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       ref="panel"
       v-if="costumes"
       :rows="costumes"
+      :ready="ready"
       v-model:selected="selected"
       :pictures="pictures"
       :trigger="asset.config.activation_text"
-      :locked="locked || !!asset.config.error"
+      :locked="!ready || locked || !!asset.config.error"
       @manage="managing = $event"
     />
     <p v-else class="danger">服装格式异常，请先核对侧车文件。</p>
@@ -227,7 +235,11 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       civitai.com
       <ExternalLink />
     </a>
-    <button v-else :disabled="locked || !!asset.config.error" @click="edit">
+    <button
+      v-else
+      :disabled="!ready || locked || !!asset.config.error"
+      @click="edit"
+    >
       {{ asset.config.civitai_link ? '修改无效链接' : '补充链接' }}
     </button>
     <Copy

@@ -16,6 +16,7 @@ const props = defineProps<{
   config: Config
   pictures: Picture[]
   locked: boolean
+  ready: boolean
   initial: number
 }>()
 const emit = defineEmits<{
@@ -115,6 +116,7 @@ function showConflict() {
   nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
 }
 function save() {
+  if (!props.ready) return
   if (missing.value >= 0) {
     selected.value = missing.value
     return
@@ -192,7 +194,11 @@ defineExpose({ dirty, save, showConflict, selected })
         </div>
         <label>服装名称<input ref="input" v-model="row.name" /></label>
         <label>服装词<textarea v-model="row.prompt" /></label>
-        <div class="row wrap" v-for="(name, i) in row.previews" :key="i">
+        <div
+          class="row wrap"
+          v-for="(name, i) in ready ? row.previews : []"
+          :key="i"
+        >
           <img
             v-if="matches(row, name)"
             class="swatch"
@@ -225,7 +231,7 @@ defineExpose({ dirty, save, showConflict, selected })
           </button>
         </div>
         <div class="row wrap">
-          <button type="button" @click="files?.click()">
+          <button type="button" :disabled="!ready" @click="files?.click()">
             <ImagePlus />上传服装图
           </button>
           <input
@@ -239,7 +245,7 @@ defineExpose({ dirty, save, showConflict, selected })
           <small>上传即加入模型图集，取消或解绑保留原图。</small>
         </div>
       </template>
-      <p v-if="missing >= 0 && !locked" class="danger" role="alert">
+      <p v-if="ready && missing >= 0 && !locked" class="danger" role="alert">
         第
         {{ missing + 1 }} 套有缺图或图片已变化，草稿已保留。请解绑后重新选图。
       </p>
@@ -247,7 +253,10 @@ defineExpose({ dirty, save, showConflict, selected })
         其他窗口已修改服装，草稿已保留。请先复制草稿，再取消修改核对最新值。
       </p>
       <div class="row wrap">
-        <button class="primary" :disabled="!dirty || conflict || missing >= 0">
+        <button
+          class="primary"
+          :disabled="!ready || !dirty || conflict || missing >= 0"
+        >
           保存服装
         </button>
         <button type="button" @click="$emit('cancel')">取消修改</button>

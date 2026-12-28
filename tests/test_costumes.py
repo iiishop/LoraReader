@@ -209,9 +209,10 @@ def test_recovery_does_not_delete_replacement(library, monkeypatch):
     assert (state / "pending.json").exists()
 
 
-def test_reserved_upload(library):
+@pytest.mark.parametrize("suffix", ["png", "PNG"])
+def test_reserved_upload(library, suffix):
     root, _, c = library
-    side = seed(root, [outfit("fox.png", legacy("fox_1%2Epng")), outfit()])
+    side = seed(root, [outfit("fox.png", legacy("fox_1%2E" + suffix)), outfit()])
     before = side.read_bytes()
     data = image("PNG", parameters="new")
     original = data.getvalue()
@@ -257,3 +258,90 @@ def test_stale_costume_selection(library):
     assert patch(c, [outfit()], new, stale).status_code == 409
     assert side.read_bytes() == before
     assert patch(c, [outfit()], new).status_code == 200
+
+
+@pytest.mark.parametrize("primary,secondary", [("png", "webp"), ("webp", "png")])
+@pytest.mark.parametrize("target", ["main", "other"])
+@pytest.mark.parametrize("spelling", ["plain", "legacy", "mixed"])
+def test_swap_reserved_slot(library, primary, secondary, target, spelling):
+    root, state, c = library
+    (root / f"fox.{primary}").write_bytes(b"A")
+    b = root / f"fox_1.{secondary}"
+    b.write_bytes(b"B")
+    missing = f"fox.{secondary}" if target == "main" else f"fox_1.{primary}"
+    if spelling == "legacy":
+        missing = legacy(missing)
+    if spelling == "mixed":
+        missing = legacy(missing.upper())
+    seed(root, [outfit(missing), outfit(b.name)])
+
+    def contents():
+        return {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}
+
+    before = contents()
+    reply = c.post("/api/swap-preview", json={"name": "fox", "preview_index": 1})
+    assert (
+        reply.status_code == 409
+        and reply.json["error"] == "Costume preview name conflict"
+    )
+    assert contents() == before
+    assert not (state / "pending.json").exists()
+
+
+@pytest.mark.parametrize("extension", ["webp", "png"])
+def test_swap_unrelated_slot(library, extension):
+    root, _, c = library
+    (root / "fox.png").write_bytes(b"A")
+    other = root / f"fox_1.{extension}"
+    other.write_bytes(b"B")
+    side = seed(root, [outfit("fox_8.webp"), outfit(other.name)])
+    assert (
+        c.post(
+            "/api/swap-preview", json={"name": "fox", "preview_index": 1}
+        ).status_code
+        == 200
+    )
+    assert (root / f"fox.{extension}").read_bytes() == b"B"
+    assert (root / "fox_1.png").read_bytes() == b"A"
+    assert json.loads(side.read_text())["costumes"] == [
+        outfit("fox_8.webp"),
+        outfit(f"fox.{extension}"),
+    ]
+
+
+def test_existing_destination_precedes_reserved_slot(library):
+    root, _, c = library
+    for name in ("fox.png", "fox.webp", "fox_1.webp"):
+        (root / name).write_bytes(name.encode())
+    seed(root, [outfit("fox.webp"), outfit("fox_1.png")])
+    reply = c.post("/api/swap-preview", json={"name": "fox", "preview_index": 2})
+    assert reply.status_code == 409 and reply.json["error"] == "Destination exists"
+    assert (root / "fox.webp").read_bytes() == b"fox.webp"
+
+
+def test_detail_snapshot(library):
+    root, _, c = library
+    rows = [outfit(legacy("fox.png"))]
+    side = seed(root, rows)
+    before = side.read_bytes()
+
+    def snapshot():
+        return c.get("/api/previews?name=fox").json
+
+    empty = snapshot()
+    assert empty["items"] == [] and empty["has_config"]
+    assert empty["config"]["costumes"] == rows
+    assert empty["config"]["activation_text"] == "old"
+    assert empty["config"]["preferred_weight"] == 0.7
+    (root / "fox.png").write_bytes(b"picture")
+    assert snapshot()["items"][0]["filename"] == "fox.png"
+    assert side.read_bytes() == before
+    side.write_text("{")
+    assert snapshot()["config"] == {"error": "invalid_sidecar"}
+    side.unlink()
+    assert not snapshot()["has_config"]
+    side.symlink_to(root / "fox.png")
+    assert c.head("/api/previews?name=fox").status_code == 200
+    ignored = snapshot()
+    assert not ignored["has_config"] and "error" not in ignored["config"]
+    assert "activation_text" in ignored["config"]

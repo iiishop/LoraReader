@@ -2,7 +2,7 @@
 
 from urllib.parse import parse_qs
 
-from werkzeug.exceptions import Forbidden, UnprocessableEntity
+from werkzeug.exceptions import Conflict, Forbidden, UnprocessableEntity
 
 from .files import images, inside, leaf, load, safe_names
 
@@ -42,6 +42,20 @@ def reserved_previews(model):
         for ref in row["previews"]
         if (name := _filename(ref))
     }
+
+
+def check_swap(model, a, b, main, other):
+    """A suffix change can create two new slots, even with no files there."""
+    if main == b:
+        raise Conflict("Ambiguous preview names")
+    if any(path not in (a, b) and path.exists() for path in (main, other)):
+        raise Conflict("Destination exists")
+    sources = {a.name, b.name}
+    created = {main.name, other.name} - sources
+    if created:
+        uninvolved = reserved_previews(model) - sources
+        if {n.casefold() for n in created} & {n.casefold() for n in uninvolved}:
+            raise Conflict("Costume preview name conflict")
 
 
 def validate(model, entries):

@@ -5,12 +5,14 @@ import logging
 import os
 import re
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from gallery_browser import button, choose, fixture, mist, settle
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
@@ -298,6 +300,138 @@ def check_preview_identity(browser, root, state):
         b.close()
 
 
+def check_swap_slots(browser, root, state):
+    fixture(root, "Cloud", 3)
+    main = root / "A/Mist Temple.png"
+    alt = main.with_name("Mist Temple_1.webp")
+    main.with_name("Mist Temple_1.png").unlink()
+    with Image.open(root / "Night Street.png") as pic:
+        pic.save(alt)
+    side = main.with_suffix(".json")
+    rows = [
+        {"name": "A", "prompt": "silk", "previews": ["Mist Temple.webp"]},
+        {"name": "B", "prompt": "coat", "previews": [alt.name]},
+    ]
+    side.write_text(json.dumps({"costumes": rows}))
+    before = [p.read_bytes() for p in (side, main, alt)]
+    with serve(state) as url:
+        a = browser.new_page()
+        a.goto(url)
+        choose(a, root)
+        mist(a)
+        expect(a.locator(".costumes")).to_contain_text("预览缺失")
+        a.locator(".drawer").get_by_title("下一张").click()
+        with a.expect_response("**/swap-preview") as response:
+            button(a, "设为主图").click()
+        assert response.value.status == 409
+        expect(a.locator(".drawer [role=alert]")).to_contain_text("解绑缺图")
+        expect(button(a, "管理服装")).to_be_enabled()
+        expect(a.locator(".drawer [role=alert]")).to_be_in_viewport()
+        assert before == [p.read_bytes() for p in (side, main, alt)]
+        assert not main.with_suffix(".webp").exists()
+        expect(a.locator(".costumes")).to_contain_text("预览缺失")
+        a.close()
+
+
+def check_detail_snapshot(browser, root, state):
+    fixture(root, "Cloud", 3)
+    main = root / "A/Mist Temple.png"
+    alt = main.with_name("Mist Temple_1.png")
+    alt.write_bytes((root / "Night Street.png").read_bytes())
+    digest = sha256(alt.read_bytes()).hexdigest()
+    side = main.with_suffix(".json")
+    side.write_text(
+        json.dumps(
+            {"costumes": [{"name": "A", "prompt": "silk", "previews": [alt.name]}]}
+        )
+    )
+    with serve(state) as url:
+        a, b = browser.new_page(), browser.new_page()
+        a.set_default_timeout(6000)
+        a.goto(url)
+        choose(a, root)
+        mist(a)
+        image = a.get_by_alt_text("服装预览")
+        expect(image).to_have_attribute("src", re.compile(digest))
+        a.get_by_title("关闭详情").click()
+        stale = a.request.get(url + "/api/scan-all-loras")
+        assert stale.ok
+        b.goto(url)
+        mist(b)
+        b.locator(".drawer").get_by_title("下一张").click()
+        button(b, "设为主图").click()
+        expect(b.locator(".strip .on[title]")).to_contain_text("主图")
+        assert sha256(main.read_bytes()).hexdigest() == digest
+        b.close()
+
+        held = []
+
+        def release():
+            held.pop().continue_()
+
+        a.route("**/previews?*", held.append, times=1)
+        mist(a)
+        expect(a.get_by_text("正在读取预览")).to_be_visible()
+        for name in ["编辑", "管理服装", "添加触发词", "补充链接"]:
+            expect(button(a, name)).to_be_disabled()
+        expect(image).to_have_count(0)
+        expect(a.locator(".drawer")).not_to_contain_text("缺失")
+        release()
+        expect(image).to_have_attribute("src", re.compile(digest))
+        button(a, "管理服装").click()
+        field = a.get_by_label("服装词", exact=True)
+        field.fill("winter")
+        # A real upload refreshes pictures before its catalog response arrives.
+        a.route("**/scan-all-loras", held.append, times=1)
+        with a.expect_request("**/scan-all-loras"):
+            a.locator(".costumes input[type=file]").set_input_files(root / "A/Iris.png")
+        expect(a.locator(".costumes .swatch")).to_have_count(2)
+        expect(field).to_have_value("winter")
+        release()
+        expect(field).to_be_enabled()
+        expect(field).to_have_value("winter")
+        # Fail only the read after a successful write. The editor must stay mounted.
+        a.route("**/previews?*", lambda r: r.abort(), times=1)
+        with a.expect_response("**/update-config") as saved:
+            button(a, "保存服装").click()
+        assert saved.value.ok
+        expect(button(a, "刷新核对")).to_be_enabled()
+        expect(field).to_be_enabled()
+        expect(field).to_have_value("winter")
+        expect(button(a, "取消修改")).to_be_enabled()
+        expect(button(a, "保存服装")).to_be_disabled()
+        expect(a.locator(".costumes")).not_to_contain_text("缺图")
+        button(a, "重试").click()
+        expect(button(a, "保存服装")).to_be_enabled()
+        expect(field).to_have_value("winter")
+        expect(a.locator(".costumes .swatch")).to_have_count(2)
+        # A failed catalog refresh also keeps the original draft and CAS baseline.
+        a.route("**/scan-all-loras", lambda r: r.abort(), times=1)
+        button(a, "保存服装").click()
+        expect(a.locator(".drawer [role=alert]")).to_contain_text("核对")
+        expect(field).to_have_value("winter")
+        # Deliver the real pre-swap catalog last. The saved detail must not regress.
+        a.route("**/scan-all-loras", lambda r: r.fulfill(response=stale), times=1)
+        button(a, "保存服装").click()
+        expect(a.locator(".costumes pre")).to_have_text("winter")
+        expect(image).to_have_attribute("src", re.compile(digest))
+        button(a, "编辑").click()
+        notes = a.get_by_label("备注", exact=True)
+        notes.fill("regular draft")
+        a.route("**/previews?*", lambda r: r.abort(), times=1)
+        button(a, "保存").click()
+        expect(button(a, "刷新核对")).to_be_enabled()
+        expect(button(a, "保存")).to_be_disabled()
+        expect(notes).to_have_value("regular draft")
+        button(a, "刷新核对").click()
+        expect(button(a, "保存")).to_be_enabled()
+        expect(notes).to_have_value("regular draft")
+        button(a, "取消修改").click()
+        button(a, "展开原始备注").click()
+        expect(a.locator(".drawer")).to_contain_text("regular draft")
+        a.close()
+
+
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -306,5 +440,10 @@ if __name__ == "__main__":
         check_preview_identity(
             browser, Path(tmp) / "identity", Path(tmp) / "identity-state"
         )
+        check_swap_slots(browser, Path(tmp) / "slots", Path(tmp) / "slots-state")
+        check_detail_snapshot(
+            browser, Path(tmp) / "snapshot", Path(tmp) / "snapshot-state"
+        )
+        print("PASS swap slots, atomic reopen, delayed reads, refresh retries")
         browser.close()
         print("PASS legacy costumes, uploads, restart, conflict")

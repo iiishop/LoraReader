@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import type { Asset } from '../api'
+import {
+  detailAsset,
+  Failure,
+  message,
+  type Asset,
+  type Snapshot,
+} from '../api'
 import { indexAssets } from '../stores/catalog'
 import { readCostumes, fromNotes, mergePrompt, detach } from './costumes'
 
@@ -57,4 +63,32 @@ it('indexes names and prompts without leaking preview URLs', () => {
   ])
   expect(entry.body).toContain('秋 cape')
   expect(entry.body).not.toMatch(/hidden|object/)
+})
+
+it('uses only the locked detail sidecar before and after late catalog updates', () => {
+  const stale = {
+    config: { costumes: [{ name: 'old' }] },
+    has_config: true,
+  } as Asset
+  const snapshot = {
+    config: { activation_text: 'fresh' },
+    has_config: false,
+    items: [],
+    library_id: 'L',
+    rel_path: 'X',
+  } satisfies Snapshot
+  expect(detailAsset(stale).config).toEqual({})
+  expect(detailAsset(stale, snapshot).config).toBe(snapshot.config)
+  expect(detailAsset(stale, snapshot).has_config).toBe(false)
+  expect(
+    detailAsset({ ...stale, config: { notes: 'late' } }, snapshot).config,
+  ).toEqual({ activation_text: 'fresh' })
+})
+it('distinguishes a missing reference from a file already on disk', () => {
+  expect(message(new Failure(409, 'Costume preview name conflict'))).toContain(
+    '解绑缺图',
+  )
+  expect(message(new Failure(409, 'Destination exists'))).toContain(
+    '已有同名文件',
+  )
 })

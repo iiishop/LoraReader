@@ -121,12 +121,14 @@ def upload(folder, base, reserved=()):
         ValueError,
     ):
         raise BadRequest("Invalid image")
+    reserved_ci = {name.casefold() for name in reserved}
     n = 0
     while True:
         name = base + (f"_{n}" if n else "")
         suffixes = IMAGES | {".safetensors"} if n else IMAGES
         if not any(
-            name + suffix in reserved or inside(folder, name + suffix).exists()
+            (name + suffix).casefold() in reserved_ci
+            or inside(folder, name + suffix).exists()
             for suffix in suffixes
         ):
             break
@@ -473,9 +475,18 @@ def create_app(state=None):
                 "image_id": image_id(picture(folder, name)),
                 "path": rel,
             }
-        pics = images(safe_names(folder)).get(model.stem, [])
+        files = safe_names(folder)
+        pics = images(files).get(model.stem, [])
         if request.method in ("GET", "HEAD"):
-            return preview_snapshot(model, pics)
+            # Config and image identities must describe the same locked revision.
+            side_name = model.stem + ".json"
+            side = inside(folder, side_name) if side_name in files else None
+            meta, _ = index.parse(model)
+            return {
+                **preview_snapshot(model, pics),
+                "config": index.sidecar(side, meta),
+                "has_config": side is not None,
+            }
         i = data.get("preview_index")
         if type(i) != int or i < 0:
             raise BadRequest()
@@ -494,8 +505,7 @@ def create_app(state=None):
             temp = inside(folder, uuid4().hex + ".tmp")
             main = inside(folder, a.with_suffix(b.suffix).name)
             other = inside(folder, b.with_suffix(a.suffix).name)
-            if main == b:
-                raise Conflict("Ambiguous preview names")
+            costumes.check_swap(model, a, b, main, other)
             updates = costumes.updates(
                 g.root, model, {a.name: other.name, b.name: main.name}
             )
