@@ -890,6 +890,92 @@ def deep_folder(browser, url, app, root):
         page.close()
 
 
+def report_keyboard(page):
+    scan = button(page, "重新扫描")
+    groups = page.locator(".issues [aria-pressed]")
+    repairs = page.locator(".preview-repair")
+    family = page.locator(".bar").first
+    scan.focus()
+    page.keyboard.press("Tab")
+    expect(family).to_be_focused()
+    for width, height, size in [(760, 820, 100), (390, 600, 200)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("size=>document.documentElement.style.fontSize=size+'%'", size)
+        with page.expect_response("**/health"):
+            scan.click()
+        expect(scan).to_be_enabled()
+        expect(page.locator(".desk [role=status]")).to_contain_text("体检完成")
+        expect(page.locator(".toast")).to_have_count(0)
+        scan.focus()
+        tabs, rows = groups.all(), repairs.all()
+        assert len(tabs) == 3 and len(rows) == 2
+        order = [scan, *tabs, *rows, family]
+        for target in order[1:]:
+            page.keyboard.press("Tab")
+            expect(target).to_be_focused()
+            if target is tabs[0]:
+                assert page.locator(".desk").evaluate("el=>el.scrollTop") == 0
+            if target is rows[0]:
+                assert target.locator(".push").evaluate("""el=>{
+                    const r=el.getBoundingClientRect()
+                    return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el
+                }""")
+        for target in reversed(order[:-1]):
+            page.keyboard.press("Shift+Tab")
+            expect(target).to_be_focused()
+        assert page.locator(".desk").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def health_scope(page, url, app, root, empty):
+    other = page.context.browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        for existing in (False, True):
+            assert (
+                app.test_client()
+                .post("/config", json={"lora_path": str(root)})
+                .status_code
+                == 200
+            )
+            for window in (page, other):
+                window.goto(url)
+                expect(window.locator(".title b")).to_have_text("4")
+            if existing:
+                button(page, "库体检").click()
+                expect(page.locator(".report")).to_be_visible()
+            held = []
+            page.route("**/health", held.append, times=1)
+            with page.expect_request("**/health"):
+                button(page, "重新扫描" if existing else "库体检").click()
+            button(other, "设置").click()
+            other.locator(".setup input").fill(str(empty))
+            button(other, "切换目录").click()
+            expect(other.locator(".empty")).to_be_visible()
+            with page.expect_response("**/health") as conflict:
+                held.pop().continue_()
+            assert conflict.value.status == 409
+            assert conflict.value.json()["error"] == "Library changed"
+            expect(page.get_by_role("alert")).to_contain_text("其他窗口")
+            expect(page.locator(".report,.card,.toast,.title b")).to_have_count(0)
+            button(page, "全部 LoRA").click()
+            expect(page.locator(".card,.empty")).to_have_count(0)
+            with page.expect_response("**/config") as retry:
+                button(page, "重试").click()
+            assert retry.value.request.method == "GET"
+            assert (
+                retry.value.json()["library_id"]
+                == app.test_client().get("/config").json["library_id"]
+            )
+            expect(page.locator(".title b")).to_have_text("0")
+            expect(page.locator(".empty")).to_be_visible()
+    finally:
+        other.close()
+    print(
+        "PASS first and refreshed health 409 clear previous results and retry current library"
+    )
+
+
 def scan_feedback(page, url, app, root):
     fixture(root, "", 4)
     for name in ("Night Street", "Frost"):
@@ -941,6 +1027,7 @@ def scan_feedback(page, url, app, root):
     expect(page.locator(".toast")).to_have_count(1)
     button(page, "关闭提示").click()
 
+    report_keyboard(page)
     rows = page.locator(".finding")
     expect(rows).to_have_count(2)
     original = rows.first.locator("code").inner_text()
@@ -989,8 +1076,18 @@ def scan_feedback(page, url, app, root):
     expect(page.locator(".desk")).to_contain_text("扫描失败")
     expect(page.locator(".report")).to_have_count(0)
     expect(page.get_by_text("本次扫描未发现这类问题")).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
     button(page, "重试").click()
-    expect(page.get_by_text("本次扫描未发现这类问题")).to_be_visible()
+    result = page.get_by_text("本次扫描未发现这类问题")
+    expect(result).to_be_visible()
+    expect(page.locator(".toast")).to_have_count(0)
+    assert result.evaluate("""el=>{
+        const r=el.getBoundingClientRect()
+        return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el
+    }""")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    health_scope(page, url, app, root, empty)
     page.emulate_media(reduced_motion="no-preference")
     print("PASS scan feedback, recovery, repair focus, narrow report and notices")
 

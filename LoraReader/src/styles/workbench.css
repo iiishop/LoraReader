@@ -17,7 +17,12 @@
 .push {
   margin-left: auto;
 }
+.desk.diagnostics {
+  scroll-padding-block: 8px;
+}
 .report {
+  /* Follow the visual grid order when either breakpoint promotes issues. */
+  reading-flow: grid-rows;
   display: grid;
   grid-template-columns: minmax(15rem, 30%) 1fr;
   gap: 24px;

@@ -6,13 +6,14 @@ import {
   scanned,
   problem,
   busy,
-  library,
+  readHealth,
+  type Health,
   filters,
   reset,
   revision,
   scan,
 } from '../stores/library'
-import { request, type Asset } from '../api'
+import type { Asset } from '../api'
 import {
   useSelection,
   rollDigits,
@@ -22,15 +23,14 @@ import {
 import { useLatest } from '../composables/latest'
 import Badge, { style } from '../components/Badge.vue'
 
-type Health = {
-  base_models: Record<string, number>
-  missing_preview: string[]
-  missing_trigger: string[]
-  missing_note: string[]
-  duplicates: string[][]
-}
 const emit = defineEmits<{ repair: [asset: Asset, field: string] }>()
-const { data: snapshot, load, clear, error, loading } = useLatest<Health>()
+const {
+  data: snapshot,
+  load,
+  clear,
+  error,
+  loading,
+} = useLatest<Health | undefined>()
 // The parent keys this component by library. Keep the last successful
 // snapshot mounted across same-library refreshes for focus and reflow.
 const data = shallowRef<Health>()
@@ -113,7 +113,7 @@ watch(
 )
 defineExpose({ restore })
 function refresh() {
-  load(() => request<Health>('health', library.value))
+  load(readHealth)
 }
 watch(
   snapshot,
@@ -157,7 +157,7 @@ function filter(name: string) {
 }
 </script>
 <template>
-  <section class="desk">
+  <section class="desk diagnostics">
     <div class="line">
       <h1>库体检</h1>
       <span class="muted" role="status">

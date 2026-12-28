@@ -778,6 +778,20 @@ summary {
     --pad: 12px;
     --minimum: 12.5;
   }
+  /* Let the scrollport end above the actual toast, including wrapped text. */
+  .shell:has(.diagnostics) {
+    flex-direction: column;
+  }
+  main:has(.diagnostics) {
+    min-height: 0;
+  }
+  .shell:has(.diagnostics) .notices:not(:empty) {
+    position: relative;
+    inset: auto;
+    flex: none;
+    align-self: end;
+    margin: 8px var(--pad);
+  }
   .wide,
   .notices > [data-shift]:not(:last-child) {
     display: none;

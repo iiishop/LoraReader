@@ -82,6 +82,38 @@ function adopt(config: Settings) {
   settings.value = config
 }
 let generation = 0
+
+export type Health = {
+  base_models: Record<string, number>
+  missing_preview: string[]
+  missing_trigger: string[]
+  missing_note: string[]
+  duplicates: string[][]
+}
+
+function libraryChanged(error: unknown) {
+  return (
+    error instanceof Failure &&
+    error.status === 409 &&
+    error.message === 'Library changed'
+  )
+}
+
+export async function readHealth() {
+  const turn = generation
+  try {
+    return await request<Health>('health', library.value)
+  } catch (e) {
+    if (!libraryChanged(e)) throw e
+    // A late response from a previous scan must not invalidate its successor.
+    if (turn !== generation) return
+    scopeUncertain.value = true
+    discardResults()
+    retryArgs = { force: false }
+    problem.value = message(e)
+  }
+}
+
 export async function scan(
   force = false,
   path?: string,
@@ -133,19 +165,13 @@ export async function scan(
         if (
           !(error instanceof Failure) ||
           error.status >= 500 ||
-          error.message === 'Library changed'
+          libraryChanged(error)
         ) {
           scopeUncertain.value = true
           discardResults()
           page.value = '设置'
         }
-        if (
-          !retrySwitch ||
-          !(error instanceof Failure) ||
-          error.status !== 409 ||
-          error.message !== 'Library changed'
-        )
-          throw error
+        if (!retrySwitch || !libraryChanged(error)) throw error
       }
       if (turn !== generation) return
     }
@@ -170,11 +196,14 @@ export async function scan(
     revision.value++
     if (path || force || action === 'retry') {
       if (path || (force && page.value !== '库体检')) page.value = '全部 LoRA'
-      notify('扫描完成 · ' + assets.value.length + ' 枚')
+      // On small screens the report's live header is the completion receipt.
+      if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
+        notices.value = []
+      else notify('扫描完成 · ' + assets.value.length + ' 枚')
     }
   } catch (e) {
     if (turn === generation) {
-      const changed = e instanceof Failure && e.message === 'Library changed'
+      const changed = libraryChanged(e)
       if (changed) {
         scopeUncertain.value = true
         // Preserve an open editor until the user has dealt with its draft.

@@ -448,7 +448,7 @@ scan()
     <div
       class="notices"
       :inert="overlay"
-      :key="library"
+      :key="scopeUncertain ? undefined : library"
       v-reflow="notices"
       role="status"
     >
