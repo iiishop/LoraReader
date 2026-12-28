@@ -50,7 +50,9 @@ export function notify(text: string) {
 export const scanAction = ref('')
 // expected belongs to the originating write. A manual refresh must adopt
 // the current configuration, even if another window switched libraries.
-let retryArgs: { force: boolean; path?: string } = { force: false }
+let retryArgs: { force: boolean; path?: string; baseLibrary?: string } = {
+  force: false,
+}
 export function retryScan() {
   if (!busy.value)
     return scan(retryArgs.force, retryArgs.path, undefined, 'retry')
@@ -63,8 +65,9 @@ export async function scan(
   action = path ? 'path' : force ? 'force' : '',
 ) {
   scanAction.value = action
-  const verifySwitch = path && path === retryArgs.path
-  retryArgs = { force, path }
+  const retrySwitch = action === 'retry' && !!path
+  const baseLibrary = retrySwitch ? retryArgs.baseLibrary ?? '' : library.value
+  retryArgs = { force, path, baseLibrary }
   const turn = ++generation
   busy.value = path ? '正在切换目录' : '正在扫描'
   problem.value = ''
@@ -73,17 +76,32 @@ export async function scan(
     // After a lost response, only replay if the original library is still
     // current. A changed ID also covers canonical paths and another window.
     let config: Settings | undefined
-    if (verifySwitch) {
+    if (retrySwitch) {
       const current = await request<Settings>('config')
       if (turn !== generation) return
       if (
         current.lora_path === path ||
-        (current.library_id ?? '') !== library.value
+        (current.library_id ?? '') !== baseLibrary
       )
         config = current
     }
     if (path && !config) {
-      await request('config', '', { lora_path: path })
+      // A different window can switch after the GET but before this write.
+      // Only a failed selection precondition consumes the retry intent.
+      try {
+        await request('config', '', {
+          lora_path: path,
+          expected_library_id: retrySwitch ? baseLibrary : undefined,
+        })
+      } catch (error) {
+        if (
+          !retrySwitch ||
+          !(error instanceof Failure) ||
+          error.status !== 409 ||
+          error.message !== 'Library changed'
+        )
+          throw error
+      }
       if (turn !== generation) return
     }
     retryArgs = { force }

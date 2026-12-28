@@ -619,6 +619,137 @@ def retry_directory_switch(page, url, app, root):
 
     attempt(True)
     attempt(False)
+    latest = root / "latest"
+    fixture(latest, "latest", 4)
+    retry_switch_conflicts(page, url, client, original, destination)
+    for mode in ("delayed", "offline", "committed"):
+        competing_switch(page, url, client, original, destination, latest, mode)
+
+
+def retry_switch_conflicts(page, url, client, original, destination):
+    initial = client.post("/config", json={"lora_path": str(original)}).json[
+        "library_id"
+    ]
+    page.goto(url)
+    expect(page.locator(".title b")).to_have_text("6")
+    button(page, "设置").click()
+    page.locator(".setup input").fill(str(destination))
+    posts = []
+    errors = ["Library busy", "Restore previous library first"]
+
+    def intercept(route):
+        if route.request.method == "POST":
+            posts.append(route.request.post_data_json)
+            if len(posts) == 1:
+                return route.abort()
+            if errors:
+                return route.fulfill(status=409, json={"error": errors.pop(0)})
+        route.continue_()
+
+    page.route("**/config", intercept)
+    try:
+        submit = button(page, "切换目录")
+        submit.click()
+        alert = page.locator(".banner.danger")
+        for _ in range(2):
+            with page.expect_response(lambda r: r.status == 409):
+                button(alert, "重试").click()
+            expect(alert).to_contain_text("库正忙")
+            expect(button(alert, "重试")).to_be_enabled()
+            assert client.get("/config").json["library_id"] == initial
+        # The user explicitly selects the same path again. This is a fresh write.
+        submit.click()
+        expect(page.locator(".title b")).to_have_text("2")
+        fresh = {"lora_path": str(destination)}
+        conditional = {**fresh, "expected_library_id": initial}
+        assert posts == [fresh, conditional, conditional, fresh]
+        print(
+            "PASS busy and recovery conflicts retain the retry, explicit selection starts fresh"
+        )
+    finally:
+        page.unroute("**/config", intercept)
+
+
+def competing_switch(page, url, client, original, destination, latest, mode):
+    """A stale retry must not replace the second window's newer selection."""
+    initial = client.post("/config", json={"lora_path": str(original)}).json[
+        "library_id"
+    ]
+    second = page.context.browser.new_page(viewport={"width": 1440, "height": 900})
+    requests = []
+    held = []
+
+    def intercept(route):
+        requests.append(route.request)
+        if len(requests) == 1:
+            if mode == "committed":
+                assert route.fetch().status == 200
+            route.abort()
+        elif mode == "delayed" and len(requests) == 2:
+            # Read A under the real server lock, then withhold just the response.
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+
+    try:
+        for window, target in ((page, destination), (second, latest)):
+            window.goto(url)
+            expect(window.locator(".title b")).to_have_text("6")
+            button(window, "设置").click()
+            window.locator(".setup input").fill(str(target))
+        page.route("**/config", intercept)
+        button(page, "切换目录").click()
+        alert = page.locator(".banner.danger")
+        retry = button(alert, "重试")
+        expect(retry).to_be_visible()
+        if mode == "delayed":
+            with page.expect_request("**/config"):
+                retry.click()
+        button(second, "切换目录").click()
+        expect(second.locator(".title b")).to_have_text("4")
+        current = client.get("/config").json
+        assert current["lora_path"] == str(latest)
+        if mode == "delayed":
+            route, response = held.pop()
+            assert response.json()["library_id"] == initial
+            with page.expect_response(
+                lambda r: r.url.endswith("/config") and r.request.method == "POST"
+            ) as rejected:
+                route.fulfill(response=response)
+            assert rejected.value.status == 409
+            assert rejected.value.json() == {"error": "Library changed"}
+            assert rejected.value.request.post_data_json == {
+                "lora_path": str(destination),
+                "expected_library_id": initial,
+            }
+        else:
+            retry.evaluate("e=>{e.click();e.click()}")
+        expect(page.locator(".title b")).to_have_text("4")
+        expect(alert).to_have_count(0)
+        assert requests[0].post_data_json == {"lora_path": str(destination)}
+        methods = [r.method for r in requests]
+        assert methods == (
+            ["POST", "GET", "POST", "GET"] if mode == "delayed" else ["POST", "GET"]
+        )
+        assert client.get("/config").json == current
+        conflicts = []
+        second.on(
+            "response",
+            lambda r: conflicts.append(r.status) if r.status == 409 else None,
+        )
+        mist(second)
+        expect(button(second, "编辑")).to_be_enabled()
+        settle(second)
+        assert not conflicts
+        print(
+            "PASS competing switch",
+            mode,
+            methods,
+            "both windows 4, second window 0 conflicts",
+        )
+    finally:
+        page.unroute("**/config", intercept)
+        second.close()
 
 
 def run():
