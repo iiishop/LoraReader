@@ -500,6 +500,7 @@ def keyboard_layout(browser, url, app, root):
 
 
 def run():
+    from masonry_browser import large_gallery
     from workbench_browser import workbench
 
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -527,6 +528,7 @@ def run():
                     recovery(browser, url, app, Path(tmp), case)
                 keyboard_layout(browser, url, app, Path(tmp) / "layout")
                 workbench(browser, url, app, Path(tmp) / "workbench")
+                large_gallery(browser, url, app, Path(tmp) / "large", fixture, settle)
                 browser.close()
             finally:
                 server.shutdown()

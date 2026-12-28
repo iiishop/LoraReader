@@ -156,7 +156,7 @@ hr {
   flex-wrap: wrap;
 }
 .last,
-.sort,
+.views,
 .folder small {
   margin-left: auto;
 }
@@ -362,12 +362,35 @@ dialog,
   padding: 4px;
 }
 .grid {
-  display: grid;
-  column-gap: var(--gap);
-  align-items: start;
-}
-article {
   position: relative;
+  column-gap: var(--gap);
+}
+.scroll:has(.grid) {
+  overflow-anchor: none;
+}
+.views {
+  gap: 4px;
+}
+.grid article {
+  position: absolute;
+}
+.grid .card .row {
+  white-space: nowrap;
+  overflow: hidden;
+}
+.masonry .cover img {
+  object-fit: contain;
+}
+.grid .cover:after {
+  pointer-events: none;
+}
+.quick.short > button {
+  top: 50%;
+  translate: 0 -50%;
+}
+.quick.short > .copy {
+  right: 50%;
+  translate: 50% -50%;
 }
 .card {
   display: block;
@@ -383,7 +406,7 @@ article {
   justify-content: center;
   flex-direction: column;
   gap: 8px;
-  aspect-ratio: 4/5;
+  height: var(--cover-height);
   background: #1c2025;
   color: var(--muted);
   border-radius: 8px;
@@ -429,7 +452,7 @@ img {
 .quick {
   position: absolute;
   inset: 0 0 auto;
-  aspect-ratio: 4/5;
+  height: var(--cover-height);
   pointer-events: none;
 }
 .quick > button {
