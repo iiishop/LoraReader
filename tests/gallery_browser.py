@@ -350,12 +350,20 @@ def check_workflow(browser, url, root):
 
 
 def check_concurrent_edit(a, b, root, conflict):
+    def save(page):
+        # The current weight can already be visible while the draft is open.
+        with page.expect_response("**/update-config") as response:
+            button(page, "保存").click()
+        assert response.value.status == 200
+        expect(page.get_by_label("备注", exact=True)).to_have_count(0)
+        return response.value.request
+
     button(a, "编辑").click()
     expect(a.get_by_label("推荐权重")).to_have_value("0.61")
     a.get_by_label("备注", exact=True).fill("updated")
     button(b, "编辑").click()
     b.get_by_label("推荐权重").fill("0.92")
-    button(b, "保存").click()
+    save(b)
     expect(b.locator(".model-detail")).to_contain_text("0.92")
     if conflict:
         a.get_by_title("删除预览").click()
@@ -368,9 +376,7 @@ def check_concurrent_edit(a, b, root, conflict):
     else:
         a.locator("input[type=file]").set_input_files(root / "Night Street.png")
         expect(a.locator(".strip button")).to_have_count(3)
-    with a.expect_request("**/update-config") as req:
-        button(a, "保存").click()
-    patch = req.value.post_data_json["config"]
+    patch = save(a).post_data_json["config"]
     assert patch == {"notes": "updated"}, patch
     expect(a.locator(".model-detail")).to_contain_text("0.92")
     saved = json.loads((root / "A/Mist Temple.json").read_text())
