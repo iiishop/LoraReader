@@ -127,21 +127,71 @@ def races(browser, url, root, other):
     choose(page, root)
     held = []
 
-    def delay(route):
-        held.append((route, route.fetch()))
-
     settle(page)
-    page.route("**/previews?*", delay, times=1)
-    mist(page)
+    # The application can finish a flight while Playwright is checking the
+    # loading label. Count mutations in order, including same-task removals.
+    page.evaluate("""()=>{
+      const trace=window.flights={starts:[],peak:0,live:0,released:false}
+      window.flightObserver=new MutationObserver(records=>{
+        for(const record of records){
+          for(const node of record.removedNodes){
+            if(node.matches?.('.image-flight')) trace.live--
+          }
+          for(const node of record.addedNodes){
+            if(!node.matches?.('.image-flight')) continue
+            const images=node.querySelectorAll('img')
+            trace.starts.push({
+              src:images[0]?.src,
+              count:images.length,
+              hidden:node.getAttribute('aria-hidden'),
+              pointer:getComputedStyle(node).pointerEvents,
+              released:trace.released
+            })
+            trace.peak=Math.max(trace.peak,++trace.live)
+          }
+        }
+      })
+      flightObserver.observe(document.body,{childList:true})
+    }""")
+
+    def expected_flight():
+        src = page.locator('.card[title="A/Mist Temple.safetensors"] img').evaluate(
+            "async img=>{await img.decode();return img.src}"
+        )
+        return {
+            "src": src,
+            "count": 1,
+            "hidden": "true",
+            "pointer": "none",
+            "released": False,
+        }
+
+    first = expected_flight()
+    page.route("**/previews?*", held.append, times=1)
+    with page.expect_request("**/previews?*"):
+        mist(page)
     expect(page.get_by_text("正在读取预览")).to_be_visible()
-    expect(page.locator(".image-flight[aria-hidden=true] img")).to_have_count(1)
+    page.wait_for_function("flights.starts.length > 0")
+    # Fetch from the original library before switching, but only deliver the
+    # response to the browser once the second detail is displaying its hero.
+    assert len(held) == 1
+    route = held.pop()
+    response = route.fetch()
     page.keyboard.press("Escape")
-    expect(page.locator("[popover],.flight-target")).to_have_count(0)
+    trace = page.evaluate("flights")
+    assert trace["starts"] == [first] and trace["peak"] == 1 and trace["live"] == 0
+    expect(
+        page.locator(".model-detail,[popover],.image-flight,.flight-target")
+    ).to_have_count(0)
     page.get_by_title("设置", exact=True).click()
     choose(page, other)
+    # The previous gallery stays mounted until the new scan commits.
+    expect(page.locator(".title b")).to_have_text("1")
+    expect(page.locator(".card")).to_have_count(1)
+    second = expected_flight()
+    assert first["src"] != second["src"]
     mist(page)
     expect(page.locator(".hero img")).to_be_visible()
-    route, response = held.pop()
     assert (
         response.json()["items"][0]["url"]
         != page.locator(".hero img")
@@ -150,19 +200,30 @@ def races(browser, url, root, other):
         .split("&library_id")[0]
     )
     selected = page.locator(".hero img").get_attribute("src")
-    route.fulfill(response=response)
+    page.evaluate("flights.released=true")
+    with page.expect_event(
+        "requestfinished", predicate=lambda req: req == route.request
+    ):
+        route.fulfill(response=response)
     settle(page)
+    expect(page.locator("[popover],.image-flight,.flight-target")).to_have_count(0)
+    trace = page.evaluate("()=>{flightObserver.disconnect();return flights}")
+    assert trace["starts"] == [first, second]
+    assert trace["peak"] == 1 and trace["live"] == 0
+    print("PASS one flight per library, peak 1, Escape cleanup, no late replay")
     expect(page.locator(".hero img")).to_have_attribute("src", selected)
     expect(page.locator(".model-detail")).to_contain_text("second")
     expect(page.locator(".model-detail")).not_to_contain_text("first")
     print("PASS same relative path across libraries")
-    page.route("**/png-info?*", delay, times=1)
+    page.route("**/png-info?*", held.append, times=1)
     page.locator(".hero").click()
-    button(page, "生成参数").click()
+    with page.expect_request("**/png-info?*"):
+        button(page, "生成参数").click()
     expect(page.get_by_text("正在读取参数")).to_be_visible()
+    route = held.pop()
+    response = route.fetch()
     page.keyboard.press("ArrowRight")
     expect(page.locator(".info")).to_contain_text("evening")
-    route, response = held.pop()
     assert response.json()["positive"] == "second morning"
     route.fulfill(response=response)
     settle(page)
