@@ -12,13 +12,14 @@ import Layer from '../components/Layer.vue'
 import UsedLoras from '../components/UsedLoras.vue'
 import Copy from '../components/Copy.vue'
 import { useLatest } from '../composables/latest'
-import { useFlight, motion } from '../composables/motion'
+import { useFlight, motion, capture, leave } from '../composables/motion'
 import { request, photo, type Asset, type Picture, type Info } from '../api'
 import { library } from '../stores/library'
 const props = defineProps<{
   picture: Picture
   index: number
   total: number
+  flightKey: string
   origin: HTMLImageElement | null
 }>()
 const emit = defineEmits<{
@@ -72,6 +73,10 @@ watch(
   },
   { flush: 'sync' },
 )
+function imageError() {
+  flight.stop()
+  broken.value = true
+}
 function reset() {
   flight.stop()
   scale.value = 1
@@ -87,7 +92,7 @@ watch(
 )
 onMounted(() => {
   if (canvas.value)
-    flight.fly(props.origin, canvas.value, canvas.value.parentElement!, 0.26)
+    flight.fly(capture(props.origin, props.flightKey), canvas.value, 0.26)
 })
 function zoom(n: number, px = 0, py = 0) {
   flight.stop()
@@ -143,6 +148,7 @@ function key(e: KeyboardEvent) {
     y.value += e.key === 'ArrowUp' ? -32 : 32
   }
 }
+const button = ref<HTMLButtonElement>()
 const info = ref<HTMLElement>()
 const expanded = ref(new Set<string>())
 function toggle(label: string) {
@@ -159,6 +165,10 @@ watch(
 )
 watch(panel, () => {
   flight.stop()
+  if (!panel.value) {
+    button.value?.focus()
+    return
+  }
   nextTick(() => {
     if (info.value) {
       info.value.focus()
@@ -186,7 +196,12 @@ watch(panel, () => {
       <button @click="original">100%</button>
       <button title="缩小" @click="zoom(scale / 1.25)"><Minus /></button>
       <button title="放大" @click="zoom(scale * 1.25)"><Plus /></button>
-      <button class="last" :class="{ on: panel }" @click="panel = !panel">
+      <button
+        ref="button"
+        class="last"
+        :class="{ on: panel }"
+        @click="panel = !panel"
+      >
         {{ panel ? '收起参数' : '生成参数' }}
       </button>
     </div>
@@ -209,69 +224,69 @@ watch(panel, () => {
               'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')',
           }"
           draggable="false"
-          @error="broken = true"
+          @error="imageError"
         />
         <button v-else @click="broken = false">预览无法读取 · 重试</button>
       </div>
-      <section
-        v-if="panel"
-        class="info"
-        ref="info"
-        tabindex="-1"
-        :key="picture.url"
-      >
-        <h2>生成参数</h2>
-        <code>{{ picture.filename }}</code>
-        <p v-if="loading">正在读取参数</p>
-        <p v-else-if="error" class="danger">
-          {{ error }}
-          <button @click="read">重试</button>
-        </p>
-        <template v-else-if="data">
-          <p v-if="!data.raw && !all && !data.loras?.length">
-            这张图没有生成参数
+      <Transition :css="false" @leave="leave">
+        <section v-if="panel" class="info" ref="info" tabindex="-1">
+          <h2>生成参数</h2>
+          <code>{{ picture.filename }}</code>
+          <p v-if="loading">正在读取参数</p>
+          <p v-else-if="error" class="danger">
+            {{ error }}
+            <button @click="read">重试</button>
           </p>
-          <template v-else>
-            <p class="muted">
-              {{
-                data.blocks.prompt || data.blocks.workflow ? 'ComfyUI' : 'A1111'
-              }}
-              <span v-if="values.some((v) => !v.text)">· 仅识别到部分参数</span>
+          <template v-else-if="data">
+            <p v-if="!data.raw && !all && !data.loras?.length">
+              这张图没有生成参数
             </p>
-            <UsedLoras
-              v-if="data.loras?.length"
-              :items="data.loras"
-              @lookup="emit('lookup', $event)"
-            />
-            <div v-for="v in values" :key="v.label" class="field">
-              <div class="row">
-                <strong>{{ v.label }}</strong>
-                <Copy
-                  v-if="v.text"
-                  :value="v.text"
-                  :label="'复制 ' + v.label"
-                  :compact="v.label !== 'Prompt'"
-                />
+            <template v-else>
+              <p class="muted">
+                {{
+                  data.blocks.prompt || data.blocks.workflow
+                    ? 'ComfyUI'
+                    : 'A1111'
+                }}
+                <span v-if="values.some((v) => !v.text)"
+                  >· 仅识别到部分参数</span
+                >
+              </p>
+              <UsedLoras
+                v-if="data.loras?.length"
+                :items="data.loras"
+                @lookup="emit('lookup', $event)"
+              />
+              <div v-for="v in values" :key="v.label" class="field">
+                <div class="row">
+                  <strong>{{ v.label }}</strong>
+                  <Copy
+                    v-if="v.text"
+                    :value="v.text"
+                    :label="'复制 ' + v.label"
+                    :compact="v.label !== 'Prompt'"
+                  />
+                </div>
+                <pre :class="{ expanded: expanded.has(v.label) }">{{
+                  v.text || '未提供'
+                }}</pre>
+                <button
+                  v-if="v.text.length > 180 || v.text.split('\n').length > 6"
+                  @click="toggle(v.label)"
+                >
+                  {{ expanded.has(v.label) ? '收起' : '展开全文' }}
+                </button>
               </div>
-              <pre :class="{ expanded: expanded.has(v.label) }">{{
-                v.text || '未提供'
-              }}</pre>
-              <button
-                v-if="v.text.length > 180 || v.text.split('\n').length > 6"
-                @click="toggle(v.label)"
-              >
-                {{ expanded.has(v.label) ? '收起' : '展开全文' }}
-              </button>
-            </div>
-            <Copy v-if="all" :value="all" label="复制全部参数" />
-            <details v-if="data.raw">
-              <summary>原始文本</summary>
-              <Copy :value="data.raw" label="复制原文" />
-              <pre>{{ data.raw }}</pre>
-            </details>
+              <Copy v-if="all" :value="all" label="复制全部参数" />
+              <details v-if="data.raw">
+                <summary>原始文本</summary>
+                <Copy :value="data.raw" label="复制原文" />
+                <pre>{{ data.raw }}</pre>
+              </details>
+            </template>
           </template>
-        </template>
-      </section>
+        </section>
+      </Transition>
     </div>
   </Layer>
 </template>

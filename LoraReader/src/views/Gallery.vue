@@ -35,6 +35,7 @@ import {
   type Density,
   type Tile,
 } from '../galleryLayout'
+import { flipVisible, inView, stopFlight } from '../composables/motion'
 import Copy from '../components/Copy.vue'
 import Badge from '../components/Badge.vue'
 import Toolbar from '../components/Toolbar.vue'
@@ -61,6 +62,8 @@ function pic(a: Asset) {
   )
 }
 function step(a: Asset, d: number) {
+  stopFlight()
+  cancelFlip()
   position.set(a.rel_path, (pic(a) + a.covers.length + d) % a.covers.length)
 }
 function src(a: Asset) {
@@ -71,11 +74,13 @@ function open(a: Asset, i: number, e: Event) {
   const s = scroller.value!
   pinned = {
     i,
+    path: a.rel_path,
     offset: s.scrollTop - inset.value - plan.value.items[i].y,
     scroll: s.scrollTop,
   }
   const img = (e.currentTarget as HTMLElement).querySelector('img')
-  emit('open', a, pic(a), img)
+  cancelFlip()
+  emit('open', a, pic(a), img && inView(img, s) ? img : null)
 }
 const masonry = ref(false),
   density = ref<Density>('标准')
@@ -86,7 +91,25 @@ try {
 } catch {
   /* Storage may be disabled in the host. */
 }
-watch([masonry, density], () => {
+let epoch = 0
+let flip: ReturnType<ReturnType<typeof flipVisible>>
+function cancelFlip() {
+  epoch++
+  flip?.kill()
+}
+watch([masonry, density], ([mode], [oldMode]) => {
+  const el = grid.value,
+    s = scroller.value
+  if (el && s) {
+    stopFlight()
+    const token = ++epoch
+    const play = flipVisible(el, s, mode === oldMode ? 0.18 : 0.24)
+    // The plan watcher restores scroll on the first tick.
+    nextTick(async () => {
+      await nextTick()
+      if (token === epoch) flip = play()
+    })
+  }
   try {
     localStorage.setItem('gallery.mode', masonry.value ? 'masonry' : 'grid')
     localStorage.setItem('gallery.density', density.value)
@@ -215,7 +238,8 @@ function settled(e: Event, url: string) {
     })
 }
 
-let pinned: { i: number; offset: number; scroll: number } | undefined
+let pinned:
+  { path: string; i: number; offset: number; scroll: number } | undefined
 function update() {
   const s = scroller.value
   if (!s) return
@@ -247,6 +271,7 @@ onMounted(() => {
   measure()
 })
 onBeforeUnmount(() => {
+  cancelFlip()
   observer.disconnect()
   cancelAnimationFrame(frame)
 })
@@ -256,6 +281,8 @@ onBeforeUnmount(() => {
 watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
   const s = scroller.value
   if (!s || !old.size) return
+  if (pinned && results.value[pinned.i]?.rel_path !== pinned.path)
+    pinned = undefined
   const oldTop = s.scrollTop - oldInset
   const active = old.items[current.value]
   const focused =
@@ -289,11 +316,19 @@ watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
     // Changing cover ratios moves the button without firing focusin.
     // Recheck ownership after Vue has placed it and restored the card.
     if (action && action === document.activeElement) revealQuickAction(action)
-    pinned = { i: anchor.i, offset: original, scroll: s.scrollTop }
+    pinned = {
+      path: results.value[anchor.i]?.rel_path,
+      i: anchor.i,
+      offset: original,
+      scroll: s.scrollTop,
+    }
     update()
   })
 })
+watch([width, viewport, inset], cancelFlip)
 watch(revision, () => {
+  stopFlight()
+  cancelFlip()
   position.clear()
   ratios.value.clear()
   loaded.clear()
@@ -301,6 +336,8 @@ watch(revision, () => {
   triggerRef(ratios)
 })
 watch(filters, () => {
+  stopFlight()
+  cancelFlip()
   pinned = undefined
   current.value = 0
   scroller.value!.scrollTop = 0
@@ -336,11 +373,40 @@ async function focus(i: number, returning = false) {
   )?.focus({ preventScroll: true })
 }
 defineExpose({
-  restore(a: Asset, index: number) {
+  async restore(a: Asset, index: number) {
     pinned = undefined
     const i = results.value.findIndex((x) => x.rel_path === a.rel_path)
     if (i >= 0) position.set(a.rel_path, index)
-    focus(i >= 0 ? i : current.value, true)
+    await focus(i >= 0 ? i : current.value, true)
+    const item = results.value[i],
+      s = scroller.value
+    if (
+      !s ||
+      !item ||
+      item.rel_path !== a.rel_path ||
+      pic(item) !== index ||
+      !item.covers[index]
+    )
+      return
+    const image = s.querySelector<HTMLImageElement>(
+      '[data-card="' + i + '"] img',
+    )
+    const url = src(item)
+    if (
+      !image ||
+      image.getAttribute('src') !== url ||
+      !image.complete ||
+      !image.naturalWidth ||
+      image.currentSrc !== image.src ||
+      bad.has(url) ||
+      !inView(image, s)
+    )
+      return
+    return {
+      image,
+      url,
+      fit: masonry.value ? ('contain' as const) : ('cover' as const),
+    }
   },
 })
 function revealQuickAction(button: EventTarget | null) {
@@ -385,7 +451,8 @@ function key(e: KeyboardEvent, i: number) {
           width: plan.size + 'px',
           '--cover-height': tile.cover + 'px',
         }"
-        :key="a.rel_path"
+        :key="JSON.stringify([library, a.rel_path])"
+        :data-path="a.rel_path"
         @keydown="key($event, tile.i)"
         @focusin="current = tile.i"
       >

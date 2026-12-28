@@ -130,10 +130,13 @@ def races(browser, url, root, other):
     def delay(route):
         held.append((route, route.fetch()))
 
+    settle(page)
     page.route("**/previews?*", delay, times=1)
     mist(page)
     expect(page.get_by_text("正在读取预览")).to_be_visible()
+    expect(page.locator(".image-flight[aria-hidden=true] img")).to_have_count(1)
     page.keyboard.press("Escape")
+    expect(page.locator("[popover],.flight-target")).to_have_count(0)
     page.get_by_title("设置", exact=True).click()
     choose(page, other)
     mist(page)

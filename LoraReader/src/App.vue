@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
 import { FolderOpen, RefreshCw, Menu } from 'lucide-vue-next'
-import { leave } from './composables/motion'
+import { leave, useFlight, capture, stopFlight } from './composables/motion'
 import Diagnostics from './views/Diagnostics.vue'
 import Recipes from './views/Recipes.vue'
 import Gallery from './views/Gallery.vue'
@@ -42,6 +42,7 @@ function resize() {
 }
 wide.addEventListener('change', resize)
 watch(library, () => {
+  stopFlight()
   selection.value = undefined
   path.value = ''
 })
@@ -113,12 +114,21 @@ async function lookup(target: Asset | string) {
   await nextTick()
   document.querySelector<HTMLInputElement>('input[type=search]')?.focus()
 }
-async function close(index: number) {
+const flight = useFlight()
+async function close(index: number, shot?: ReturnType<typeof capture>) {
+  const scope = library.value
   const asset = selection.value!.asset
   selection.value = undefined
   await nextTick()
   if (diagnostics.value) return diagnostics.value.restore()
-  gallery.value?.restore(asset, index)
+  const target = await gallery.value?.restore(asset, index)
+  if (
+    !selection.value &&
+    library.value === scope &&
+    target &&
+    shot?.key === target.url
+  )
+    flight.fly(shot, target.image, 0.2, target.fit)
 }
 function keys(e: KeyboardEvent) {
   if (

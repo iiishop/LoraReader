@@ -157,11 +157,57 @@ def large_gallery(browser, url, app, root, fixture, settle):
     sample("grid")
     assert 1 < peak <= 6, peak
     print("first screen peak", peak)
+    page.get_by_title("瀑布流").click()
+    changes = page.evaluate("""async()=>{
+      const grid=document.querySelector('.grid')
+      const moving=()=>[...grid.querySelectorAll('article')].filter(el=>el.style.transform)
+      const first=moving()
+      const top=document.querySelector('header').getBoundingClientRect().bottom
+      for(const el of first){
+        if(el.offsetTop+grid.getBoundingClientRect().top>=innerHeight ||
+          el.getBoundingClientRect().bottom<=top) throw Error('animated buffer')
+      }
+      const rects=new Map(first.map(el=>[el,el.querySelector('.cover').getBoundingClientRect()]))
+      document.querySelector('[title="网格"]').click()
+      for(let i=0;i<6;i++) await Promise.resolve()
+      const reversed=moving().filter(el=>rects.has(el))
+      const jump=Math.max(...reversed.map(el=>Math.abs(
+        rects.get(el).top-el.querySelector('.cover').getBoundingClientRect().top)))
+      document.querySelector('.scroll').scrollTop+=80
+      await new Promise(requestAnimationFrame)
+      return [first.length,reversed.length,jump,moving().length]
+    }""")
+    print("FLIP visible, reversed, jump, remaining", changes)
+    assert changes[0] and changes[1] and changes[2] < 8 and not changes[3]
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
+    # The old origin is recycled before restore brings the card back.
+    card = page.locator('[data-card="0"]')
+    card.click()
+    settle(page)
+    page.locator(".scroll").evaluate("el=>el.scrollTop=el.scrollHeight/2")
+    expect(card).to_have_count(0)
+    page.locator(".close-detail").click()
+    expect(card).to_be_focused()
+    assert not page.locator("[popover], .image-flight").count()
+    page.locator(".sort button").focus()
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
     resize_return("grid")
     page.get_by_title("瀑布流").click()
     sample("masonry")
     resize_return("masonry")
     expect(page.get_by_text("预览无法读取", exact=False).first).to_be_visible()
+    broken = page.locator(".card", has_text="预览无法读取").first
+    broken.locator("strong").click()
+    expect(page.locator(".drawer[open]")).to_be_visible()
+    assert not page.locator(".image-flight").count()
+    page.locator(".close-detail").click()
+    expect(broken).to_be_focused()
+    assert not page.locator("[popover], .image-flight").count()
+    page.locator(".sort button").focus()
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
     mist = page.locator('[title="A/Mist Temple.safetensors"]').locator("..")
     mist.hover()
     mist.get_by_title("下一张").click()
@@ -180,11 +226,13 @@ def large_gallery(browser, url, app, root, fixture, settle):
     before = sample("scroll")
     assert int(before[2]) > 500
     page.get_by_label("列密度").select_option("紧凑")
+    assert page.locator(".grid article[style*=transform]").count() > 0
     sample("compact")
     anchor = page.locator(f'[data-card="{before[2]}"]')
     expect(anchor).to_be_in_viewport()
     page.set_viewport_size({"width": 1280, "height": 800})
     sample("resize")
+    assert not page.locator(".grid article[style*=transform]").count()
     page.get_by_title("折叠侧栏").click()
     sidebar = sample("sidebar")
     page.get_by_title("网格", exact=True).click()

@@ -859,3 +859,30 @@ form label.compatibility {
   cursor: pointer;
   min-height: 36px;
 }
+
+.grid .cover,
+.image-flight {
+  transform-origin: top left;
+}
+.image-flight {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+/* Only suppress the retiring hero once a verified return is in flight. */
+body:has(.grid img.flight-target) .drawer[inert] .hero img,
+img.flight-target,
+.flight-target img {
+  opacity: 0;
+}
+.info.leaving {
+  position: absolute;
+  inset: 0 0 0 auto;
+  pointer-events: none;
+}
