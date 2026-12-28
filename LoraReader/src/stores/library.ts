@@ -13,6 +13,9 @@ export const settings = ref<Settings>({ lora_path: '' }),
 export const assets = shallowRef<Asset[]>([]),
   folders = shallowRef<string[]>([]),
   revision = ref(0)
+// An empty array alone cannot distinguish a verified empty library from a failed read.
+export const scanned = ref(false)
+export const scopeUncertain = ref(false)
 export const busy = ref(''),
   problem = ref(''),
   page = ref('全部 LoRA'),
@@ -57,6 +60,27 @@ export function retryScan() {
   if (!busy.value)
     return scan(retryArgs.force, retryArgs.path, undefined, 'retry')
 }
+export function discardResults() {
+  scanned.value = false
+  assets.value = []
+  folders.value = []
+  notices.value = []
+}
+function adopt(config: Settings) {
+  if (config.library_id !== library.value) {
+    discardResults()
+    reset()
+    if (!library.value) {
+      try {
+        filters.recursive =
+          window.localStorage.getItem('gallery.recursive') !== 'false'
+      } catch {}
+    }
+    revision.value++
+  }
+  scopeUncertain.value = false
+  settings.value = config
+}
 let generation = 0
 export async function scan(
   force = false,
@@ -66,7 +90,9 @@ export async function scan(
 ) {
   scanAction.value = action
   const retrySwitch = action === 'retry' && !!path
-  const baseLibrary = retrySwitch ? retryArgs.baseLibrary ?? '' : library.value
+  const baseLibrary = retrySwitch
+    ? (retryArgs.baseLibrary ?? '')
+    : library.value
   retryArgs = { force, path, baseLibrary }
   const turn = ++generation
   busy.value = path ? '正在切换目录' : '正在扫描'
@@ -89,11 +115,30 @@ export async function scan(
       // A different window can switch after the GET but before this write.
       // Only a failed selection precondition consumes the retry intent.
       try {
-        await request('config', '', {
+        const saved = await request<{ library_id: string }>('config', '', {
           lora_path: path,
           expected_library_id: retrySwitch ? baseLibrary : undefined,
         })
+        if (turn !== generation) return
+        // The switch is committed even if the following config GET fails.
+        adopt({
+          ...settings.value,
+          library_id: saved.library_id,
+          lora_path: path,
+        })
       } catch (error) {
+        if (turn !== generation) return
+        // A lost POST response can hide a committed switch. Keep the retry
+        // precondition but never offer the old catalog as a fallback.
+        if (
+          !(error instanceof Failure) ||
+          error.status >= 500 ||
+          error.message === 'Library changed'
+        ) {
+          scopeUncertain.value = true
+          discardResults()
+          page.value = '设置'
+        }
         if (
           !retrySwitch ||
           !(error instanceof Failure) ||
@@ -109,20 +154,7 @@ export async function scan(
     if (turn !== generation) return
     if (expected && config.library_id !== expected)
       throw new Failure(409, 'Library changed')
-    if (config.library_id !== library.value) {
-      assets.value = []
-      folders.value = []
-      notices.value = []
-      reset()
-      if (!library.value) {
-        try {
-          filters.recursive =
-            window.localStorage.getItem('gallery.recursive') !== 'false'
-        } catch {}
-      }
-      revision.value++
-    }
-    settings.value = config
+    adopt(config)
     if (!library.value) return
     busy.value = '正在扫描'
     const response = await request<Scan>(
@@ -132,6 +164,7 @@ export async function scan(
     if (turn !== generation) return
     if (response.library_id !== library.value)
       throw new Failure(409, 'Library changed')
+    scanned.value = true
     assets.value = response.lora_files
     folders.value = response.directories
     revision.value++
@@ -140,9 +173,17 @@ export async function scan(
       notify('扫描完成 · ' + assets.value.length + ' 枚')
     }
   } catch (e) {
-    if (turn === generation)
+    if (turn === generation) {
+      const changed = e instanceof Failure && e.message === 'Library changed'
+      if (changed) {
+        scopeUncertain.value = true
+        // Preserve an open editor until the user has dealt with its draft.
+        if (!expected) discardResults()
+      }
       problem.value =
-        message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
+        message(e) +
+        (!changed && assets.value.length ? ' · 仍显示上次扫描结果' : '')
+    }
   } finally {
     if (turn === generation) {
       busy.value = ''

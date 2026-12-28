@@ -3,6 +3,7 @@ import { computed, ref, watch, shallowRef } from 'vue'
 import { Loader, RefreshCw, Images, FilePenLine, Files } from 'lucide-vue-next'
 import {
   assets,
+  scanned,
   problem,
   busy,
   library,
@@ -29,17 +30,26 @@ type Health = {
   duplicates: string[][]
 }
 const emit = defineEmits<{ repair: [asset: Asset, field: string] }>()
-const { data: snapshot, load, error, loading } = useLatest<Health>()
+const { data: snapshot, load, clear, error, loading } = useLatest<Health>()
 // The parent keys this component by library. Keep the last successful
 // snapshot mounted across same-library refreshes for focus and reflow.
 const data = shallowRef<Health>()
+const pending = computed(
+  () =>
+    !!busy.value ||
+    loading.value ||
+    !!problem.value ||
+    !!error.value ||
+    !scanned.value,
+)
 const vGroup = useSelection('[aria-pressed=true]')
 const leaveRow = exitAt(-4, 0.12)
 const tabs = ref<HTMLElement>()
 const group = ref(0),
   limit = ref(50),
   list = ref<HTMLElement>()
-const byPath = computed(() => new Map(assets.value.map((a) => [a.rel_path, a])))
+// Keep names, families and sizes paired with the displayed report until its read succeeds.
+const byPath = shallowRef(new Map<string, Asset>())
 const distribution = computed(() =>
   Object.entries(data.value?.base_models || {}).sort((a, b) => b[1] - a[1]),
 )
@@ -67,7 +77,7 @@ let restoring = false,
   origin: HTMLElement | null = null
 function repair(path: string, field: string) {
   const a = byPath.value.get(path)
-  if (!a || !list.value || busy.value || loading.value || error.value) return
+  if (!a || !list.value || pending.value) return
   origin = document.activeElement as HTMLElement
   position = list.value.scrollTop
   anchor = [...list.value.querySelectorAll('button')].indexOf(
@@ -108,7 +118,10 @@ function refresh() {
 watch(
   snapshot,
   (result) => {
-    if (result) data.value = result
+    if (result) {
+      byPath.value = new Map(assets.value.map((a) => [a.rel_path, a]))
+      data.value = result
+    }
   },
   { flush: 'sync' },
 )
@@ -126,7 +139,14 @@ watch(
   },
   { flush: 'post' },
 )
-watch(revision, refresh, { immediate: true })
+watch(
+  [revision, busy],
+  () => {
+    if (busy.value) clear()
+    else if (scanned.value && !problem.value) refresh()
+  },
+  { immediate: true },
+)
 watch(group, () => {
   limit.value = 50
   if (list.value) list.value.scrollTop = 0
@@ -142,7 +162,7 @@ function filter(name: string) {
       <h1>库体检</h1>
       <span class="muted" role="status">
         {{
-          (busy && assets.length ? busy + ' · 更新中' : busy) ||
+          (busy && data ? '更新中' : busy) ||
           (loading
             ? '正在读取体检'
             : error
@@ -151,23 +171,21 @@ function filter(name: string) {
                 ? '扫描失败'
                 : '体检完成')
         }}
-        <template v-if="!busy && !loading && !problem"
-          >· {{ assets.length }} 枚</template
-        >
+        <template v-if="!pending">· {{ assets.length }} 枚</template>
       </span>
       <button class="push" :disabled="!!busy || loading" @click="scan(true)">
         <component :is="busy ? Loader : RefreshCw" class="scan-icon" />
-        {{ busy || '重新扫描' }}
+        重新扫描
       </button>
     </div>
     <p v-if="error" role="alert">
       未能读取体检结果 · {{ error }} {{ data ? '· 仍显示上次体检结果' : '' }}
       <button @click="refresh">重试</button>
     </p>
-    <div v-if="data" class="report">
+    <div v-if="data && scanned" class="report">
       <section class="surface">
         <h2>基模型分布</h2>
-        <p v-if="!total">未找到模型</p>
+        <p v-if="!pending && !total">未找到模型</p>
         <button
           v-for="[name, n] in distribution"
           :key="name"
@@ -205,7 +223,7 @@ function filter(name: string) {
               ><i v-for="(digit, j) in String(g.rows.length)" :key="j">{{
                 digit
               }}</i></b
-            >{{ i === 2 ? ' 组' : '' }}
+            >{{ i === 2 ? ' 组' : ' 枚' }}
           </button>
         </div>
         <p class="muted">
@@ -217,12 +235,14 @@ function filter(name: string) {
         </p>
         <div
           class="findings"
-          :inert="!!error || loading || !!busy"
+          :inert="pending"
           v-reflow="data"
           tabindex="-1"
           ref="list"
         >
-          <p v-if="!groups[group].rows.length">本次扫描未发现这类问题</p>
+          <p v-if="!pending && !groups[group].rows.length">
+            本次扫描未发现这类问题
+          </p>
           <TransitionGroup :css="false" :key="group" @leave="leaveRow"
             ><article
               data-shift
@@ -234,20 +254,26 @@ function filter(name: string) {
               </strong>
               <div v-for="p in paths" :key="p" class="line finding">
                 <template v-if="byPath.has(p)">
-                  <div>
-                    <strong>{{ byPath.get(p)!.base_name }}</strong>
-                    <Badge :name="byPath.get(p)!.metadata.base_model" />
-                    <br />
-                    <code>{{ p }}</code>
-                    <small v-if="group === 2">
-                      · {{ byPath.get(p)!.file_size.toLocaleString() }} B
-                    </small>
-                  </div>
-                  <div class="line push">
-                    <button v-if="group === 0" @click="repair(p, 'preview')">
-                      补预览
-                    </button>
-                    <template v-else-if="group === 1">
+                  <component
+                    :is="group === 0 ? 'button' : 'div'"
+                    :class="{ 'preview-repair': group === 0 }"
+                    :aria-label="group === 0 ? '补预览' : undefined"
+                    :aria-description="group === 0 ? p : undefined"
+                    @click="group === 0 && repair(p, 'preview')"
+                  >
+                    <span>
+                      <strong>{{ byPath.get(p)!.base_name }}</strong>
+                      <Badge :name="byPath.get(p)!.metadata.base_model" />
+                      <br />
+                      <code>{{ p }}</code>
+                      <small v-if="group === 2">
+                        · {{ byPath.get(p)!.file_size.toLocaleString() }} B
+                      </small>
+                    </span>
+                    <span class="push" v-if="group === 0">补预览</span>
+                  </component>
+                  <div v-if="group !== 0" class="line push">
+                    <template v-if="group === 1">
                       <button
                         v-if="triggers.has(p)"
                         title="缺触发词"

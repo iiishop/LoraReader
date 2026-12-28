@@ -244,7 +244,10 @@ main {
   overflow: auto;
 }
 .setup {
-  width: min(440px, 90vw);
+  width: min(440px, 100%);
+  display: grid;
+  justify-items: start;
+  gap: 12px;
   text-align: left;
 }
 .setup > svg {
@@ -254,8 +257,44 @@ main {
 .setup p {
   color: var(--muted);
 }
+.center:has(.setup) {
+  grid-template-columns: minmax(0, 440px);
+  align-content: safe center;
+}
 .setup form {
-  margin: 24px 0;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  width: 100%;
+}
+.setup label {
+  margin: 0;
+  width: 100%;
+}
+.setup p,
+.setup h1 {
+  margin: 0;
+}
+.setup code {
+  overflow-wrap: anywhere;
+}
+.scan-grid {
+  display: grid;
+}
+.scan-grid > div::before,
+.scan-grid > div::after {
+  display: block;
+  content: '';
+  border-radius: 10px;
+  background: var(--panel);
+}
+.scan-grid > div::before {
+  aspect-ratio: 4/5;
+}
+.scan-grid > div::after {
+  margin: 10px 0;
+  height: 3rem;
+  width: 70%;
 }
 .banner {
   padding: 8px var(--pad);

@@ -20,21 +20,15 @@
 .report {
   display: grid;
   grid-template-columns: minmax(15rem, 30%) 1fr;
-  gap: var(--gap);
+  gap: 24px;
   align-items: start;
-}
-.surface {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 18px;
 }
 .surface h2 {
   margin-top: 0;
 }
 .bar {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   justify-items: start;
   width: 100%;
   background: none;
@@ -53,7 +47,7 @@
   height: 100%;
 }
 .bar:hover,
-.finding:hover {
+.preview-repair:hover {
   background: var(--control);
 }
 .line button[aria-pressed='true'] {
@@ -71,12 +65,41 @@
   border-top: 1px solid var(--line);
   padding: 10px 0;
 }
-.finding {
+.finding:not(:has(.preview-repair)),
+.preview-repair {
   padding: 8px 4px;
+}
+.preview-repair {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+}
+.finding .badge {
+  vertical-align: middle;
+  margin-inline-start: 8px;
+  max-width: calc(100% - 8px);
+}
+.preview-repair .push {
+  flex: none;
+  color: var(--accent);
+}
+@media (max-width: 959px) {
+  .report {
+    grid-template-columns: 1fr;
+  }
+  .report .issues {
+    order: -1;
+  }
+  .findings {
+    max-height: none;
+  }
 }
 @container (max-width: 49rem) {
   .report {
     grid-template-columns: 1fr;
+  }
+  .report .issues {
+    order: -1;
   }
   .findings {
     max-height: none;

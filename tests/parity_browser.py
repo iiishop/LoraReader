@@ -407,6 +407,7 @@ def motion_feedback(page, root):
     assert quick.evaluate("e=>e.offsetWidth") == width
     page.evaluate("releaseCopy()")
     expect(quick).to_contain_text("已复制")
+    expect(page.locator(".toast")).to_have_count(0)
     assert quick.evaluate("e=>e.offsetWidth") == width
     expect(quick.locator("small")).to_have_count(0)
     assert quick.evaluate("e=>e.offsetWidth") == width
@@ -571,6 +572,7 @@ def retry_after_library_change(page, url, app, root):
         if dismiss.is_visible():
             dismiss.click()
         expect(page.locator(".model-detail")).to_have_count(0)
+        expect(page.locator(".card")).to_have_count(0)
         with page.expect_response("**/config") as response:
             button(alert, "重试").click()
         assert (
@@ -627,6 +629,8 @@ def retry_directory_switch(page, url, app, root):
             before = client.get("/config").json
             assert before["lora_path"] == str(destination if committed else original)
             if committed:
+                expect(page.locator(".card, .setup code, .title b")).to_have_count(0)
+                expect(alert).not_to_contain_text("仍显示")
                 second = page.context.browser.new_page(
                     viewport={"width": 1440, "height": 900}
                 )
@@ -886,6 +890,111 @@ def deep_folder(browser, url, app, root):
         page.close()
 
 
+def scan_feedback(page, url, app, root):
+    fixture(root, "", 4)
+    for name in ("Night Street", "Frost"):
+        (root / name).with_suffix(".png").unlink()
+    empty = root.parent / "empty"
+    empty.mkdir()
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(url)
+    expect(page.locator(".title b")).to_have_text("4")
+    button(page, "设置").click()
+    force = button(page, "强制重扫")
+    primary = page.locator(".setup .primary").bounding_box()
+    assert abs(force.bounding_box()["y"] - primary["y"] - primary["height"] - 12) < 1
+    assert page.locator(".setup input").bounding_box()["height"] < 60
+    held = []
+    page.route("**/scan-all-loras?force=1", held.append, times=1)
+    with page.expect_request("**/scan-all-loras?force=1"):
+        force.click()
+    expect(page.locator(".setup")).to_contain_text("正在扫描")
+    expect(page.locator(".banner")).to_have_count(0)
+    button(page, "全部 LoRA").click()
+    expect(page.locator(".title")).to_contain_text("正在更新")
+    expect(page.locator(".card")).to_have_count(4)
+    held.pop().continue_()
+    expect(page.locator(".toast")).to_have_count(1)
+    button(page, "库体检").click()
+    report = page.locator(".report")
+    expect(report).to_have_css("column-gap", "24px")
+    for panel in report.locator(".surface").all():
+        expect(panel).to_have_css("border-top-width", "0px")
+    button(page, "重新扫描").click()
+    expect(page.locator(".toast")).to_have_count(2)
+    page.set_viewport_size({"width": 959, "height": 760})
+    expect(page.locator(".toast")).to_have_count(1)
+    assert (
+        page.locator(".issues").bounding_box()["y"]
+        < page.locator(".bar").first.bounding_box()["y"]
+    )
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    assert page.locator(".desk").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(page.locator(".toast")).to_have_count(1)
+    button(page, "关闭提示").click()
+
+    rows = page.locator(".finding")
+    expect(rows).to_have_count(2)
+    original = rows.first.locator("code").inner_text()
+    rows.first.locator("strong").click()
+    expect(button(page, "添加预览")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(button(rows.first, "补预览")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(button(page, "添加预览")).to_be_focused()
+    page.locator(".drawer input[type=file]").set_input_files(root / "A/Iris.png")
+    expect(page.locator(".hero img")).to_be_visible()
+    expect(button(page, "添加预览")).to_be_enabled()
+    page.keyboard.press("Escape")
+    expect(rows).to_have_count(1)
+    expect(rows.first).not_to_contain_text(original)
+    expect(button(rows.first, "补预览")).to_be_focused()
+    page.locator(".issues button", has_text="缺少信息").click()
+    rows.first.locator("strong").click()
+    expect(page.locator(".drawer")).to_have_count(0)
+    for action, field in [("补触发词", "触发词"), ("补备注", "备注")]:
+        target = button(rows.first, action)
+        target.click()
+        expect(page.get_by_label(field, exact=True)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(target).to_be_focused()
+
+    page.route("**/health", held.append, times=1)
+    with page.expect_request("**/health"):
+        button(page, "重新扫描").click()
+    expect(page.locator(".findings[inert]")).to_be_visible()
+    held.pop().fulfill(status=503, json={"error": "Synthetic failure"})
+    expect(page.get_by_role("alert")).to_contain_text("仍显示上次体检结果")
+    button(page, "重试").click()
+    expect(page.locator(".findings:not([inert])")).to_be_visible()
+    button(page, "设置").click()
+    page.locator(".setup input").fill(str(empty))
+    page.route("**/scan-all-loras", held.append, times=1)
+    with page.expect_request("**/scan-all-loras"):
+        button(page, "切换目录").click()
+    expect(page.locator(".scan-grid")).to_be_visible()
+    expect(page.locator(".title b,.card,.report,.toast")).to_have_count(0)
+    held.pop().fulfill(status=503, json={"error": "Synthetic failure"})
+    expect(page.get_by_role("alert")).not_to_contain_text("仍显示")
+    expect(page.locator(".empty,.card,.scan-grid")).to_have_count(0)
+    button(page, "库体检").click()
+    expect(page.locator(".desk")).to_contain_text("扫描失败")
+    expect(page.locator(".report")).to_have_count(0)
+    expect(page.get_by_text("本次扫描未发现这类问题")).to_have_count(0)
+    button(page, "重试").click()
+    expect(page.get_by_text("本次扫描未发现这类问题")).to_be_visible()
+    page.emulate_media(reduced_motion="no-preference")
+    print("PASS scan feedback, recovery, repair focus, narrow report and notices")
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -917,6 +1026,12 @@ def run():
                     f"http://127.0.0.1:{server.server_port}",
                     app,
                     Path(tmp) / "switch",
+                )
+                scan_feedback(
+                    page,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "feedback",
                 )
                 assert not errors, errors
                 deep_folder(

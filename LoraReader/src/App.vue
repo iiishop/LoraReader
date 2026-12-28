@@ -26,6 +26,8 @@ import Sidebar from './components/Sidebar.vue'
 import Toast from './components/Toast.vue'
 import {
   assets,
+  scopeUncertain,
+  discardResults,
   settings,
   library,
   busy,
@@ -59,6 +61,9 @@ const wide = matchMedia('(min-width:1200px)'),
   desktop = ref(wide.matches),
   narrow = ref(mobile.matches),
   expanded = ref(wide.matches)
+watch([narrow, notices], ([compact, items]) => {
+  if (compact && items.length > 1) notices.value = items.slice(-1)
+})
 const overlay = computed(
   () => !!library.value && !desktop.value && expanded.value,
 )
@@ -120,6 +125,9 @@ function resize() {
 spacious.addEventListener('change', snap)
 wide.addEventListener('change', resize)
 mobile.addEventListener('change', resize)
+watch(selection, (current) => {
+  if (!current && scopeUncertain.value) discardResults()
+})
 watch(library, () => {
   stopFlight()
   selection.value = undefined
@@ -142,17 +150,17 @@ function navigate(name: string, folder = '') {
 }
 const picker = ref<HTMLButtonElement>()
 const pickFailed = ref(false)
+watch(busy, (value) => {
+  if (value) pickFailed.value = false
+})
 async function reselect() {
   page.value = '设置'
-  problem.value = ''
   await nextTick()
   if (picker.value) picker.value.focus()
   else document.querySelector<HTMLInputElement>('.setup input')?.select()
 }
 async function pick() {
   if (picking.value || busy.value) return
-  pickFailed.value = false
-  problem.value = ''
   picking.value = true
   try {
     const result = await request<{ path: string }>('select-folder')
@@ -305,16 +313,15 @@ scan()
         <Menu />
         菜单
       </button>
-      <div
-        v-if="(busy || picking) && page !== '库体检'"
-        class="banner"
-        role="status"
-      >
-        {{ busy || '正在选择目录' }}
-        <span v-if="assets.length">· 更新中</span>
+      <div v-if="busy && !library && !scanAction" class="banner" role="status">
+        {{ busy }}
       </div>
       <div
-        v-if="problem || scanAction === 'retry'"
+        v-if="
+          problem ||
+          (scanAction === 'retry' &&
+            (!library || page === '设置' || page === '组合配方'))
+        "
         class="banner danger"
         :role="problem ? 'alert' : undefined"
       >
@@ -331,11 +338,14 @@ scan()
           重新选择
         </button>
       </div>
-      <div v-if="!library || page === '设置'" class="center">
+      <div
+        v-if="(!library && (!busy || !!scanAction)) || page === '设置'"
+        class="center"
+      >
         <section class="setup">
           <FolderOpen />
           <h1>{{ library ? '设置' : '选择 LoRA 文件夹' }}</h1>
-          <p v-if="library">
+          <p v-if="library && !scopeUncertain">
             当前目录 ·
             <code>{{ settings.lora_path }}</code>
           </p>
@@ -372,10 +382,10 @@ scan()
               class="scan-icon"
             />
             {{
-              picking
-                ? '正在选择目录'
-                : scanAction === 'path'
-                  ? busy
+              scanAction === 'path'
+                ? busy
+                : picking
+                  ? '正在选择目录'
                   : library
                     ? '切换目录'
                     : '选择 LoRA 文件夹'
