@@ -9,10 +9,11 @@ import {
   Scan,
 } from 'lucide-vue-next'
 import Layer from '../components/Layer.vue'
+import UsedLoras from '../components/UsedLoras.vue'
 import Copy from '../components/Copy.vue'
 import { useLatest } from '../composables/latest'
 import { useFlight, motion } from '../composables/motion'
-import { request, photo, type Picture, type Info } from '../api'
+import { request, photo, type Asset, type Picture, type Info } from '../api'
 import { library } from '../stores/library'
 const props = defineProps<{
   picture: Picture
@@ -21,6 +22,7 @@ const props = defineProps<{
   origin: HTMLImageElement | null
 }>()
 const emit = defineEmits<{
+  lookup: [target: Asset | string]
   step: [delta: number]
   close: [image?: HTMLImageElement]
 }>()
@@ -150,6 +152,8 @@ watch(
   () => props.picture,
   () => {
     expanded.value.clear()
+    if (info.value?.contains(document.activeElement))
+      nextTick(() => info.value?.focus())
     if (info.value) info.value.scrollTop = 0
   },
 )
@@ -224,7 +228,9 @@ watch(panel, () => {
           <button @click="read">重试</button>
         </p>
         <template v-else-if="data">
-          <p v-if="!data.raw && !all">这张图没有生成参数</p>
+          <p v-if="!data.raw && !all && !data.loras?.length">
+            这张图没有生成参数
+          </p>
           <template v-else>
             <p class="muted">
               {{
@@ -232,6 +238,11 @@ watch(panel, () => {
               }}
               <span v-if="values.some((v) => !v.text)">· 仅识别到部分参数</span>
             </p>
+            <UsedLoras
+              v-if="data.loras?.length"
+              :items="data.loras"
+              @lookup="emit('lookup', $event)"
+            />
             <div v-for="v in values" :key="v.label" class="field">
               <div class="row">
                 <strong>{{ v.label }}</strong>
