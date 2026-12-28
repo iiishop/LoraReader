@@ -179,12 +179,16 @@ const outfitImages = computed(
       items.value.find((p) => p.filename === name),
     ) ?? [],
 )
+// The inspector owns retry and stepping even when the underlying hero fails.
+const selectedPicture = computed(() =>
+  outfit.value ? outfitImages.value[preview.value] : picture.value,
+)
 const failedPreview = ref<string>()
-const shown = computed(() => {
-  if (!outfit.value) return picture.value
-  const selected = outfitImages.value[preview.value]
-  return selected?.url === failedPreview.value ? undefined : selected
-})
+const shown = computed(() =>
+  outfit.value && selectedPicture.value?.url === failedPreview.value
+    ? undefined
+    : selectedPicture.value,
+)
 function imageFailed() {
   flight.stop()
   if (outfit.value) failedPreview.value = shown.value?.url
@@ -275,10 +279,24 @@ async function leaveCostume(manage = false) {
   else if (from && card === old.source) expand(from, card, false)
 }
 watch(costumes, () => leaveCostume())
-watch(preview, stopZoom)
+watch(preview, () => {
+  failedPreview.value = undefined
+  stopZoom()
+})
 const uncertain = ref(false)
+// Canvas panning captures pointerdown and would redirect a retry click
+// away from its button. Let the native click reach the control instead.
+function protectRetry(e: PointerEvent) {
+  if (outfit.value && (e.target as Element).closest('.canvas button'))
+    e.stopPropagation()
+}
 function returnFromViewer(image?: HTMLImageElement) {
   viewer.value = false
+  if (outfit.value && !shown.value) {
+    if (image?.naturalWidth) failedPreview.value = undefined
+    nextTick(() => (shown.value ? slot.value : back.value)?.focus())
+    return
+  }
   if (image && hero.value && image.src === hero.value.src)
     flight.fly(
       capture(image, outfit.value ? image.src : coverUrl.value || image.src),
@@ -977,14 +995,15 @@ defineExpose({ close, key })
       </button>
     </Layer>
     <Inspector
-      v-if="viewer && shown"
-      :picture="shown"
+      v-if="viewer && selectedPicture"
+      :picture="selectedPicture"
       :origin="hero || null"
-      :flight-key="(!outfit && coverUrl) || hero?.src || shown.url"
+      :flight-key="(!outfit && coverUrl) || hero?.src || selectedPicture.url"
       :index="outfit ? available.indexOf(preview) : index"
       :total="outfit ? available.length : items.length"
       @lookup="lookup"
       @step="step"
+      @pointerdown.capture="protectRetry"
       @close="returnFromViewer"
     />
   </div>

@@ -143,13 +143,19 @@ function revealInDialog(target: HTMLElement) {
   const view = dialog.getBoundingClientRect()
   const box = target.getBoundingClientRect()
   const padding = Math.max(12, view.height * 0.15)
-  if (
+  const nav = root.value?.querySelector('.fan-nav')?.getBoundingClientRect()
+  // Prefer the card's usual position, but keep the whole navigation row
+  // above it when both fit. In short windows the focus ring takes priority.
+  const edge = 12
+  const fits = nav && box.bottom - nav.top + 2 * edge <= view.height
+  const top = fits ? nav.top - edge : Infinity
+  const centered = box.top + box.height / 2 - (view.top + view.height / 2)
+  const visible =
     box.top >= view.top + Math.min(68, padding) &&
     box.bottom <= view.bottom - Math.min(64, padding)
-  )
-    return
+  const offset = Math.min(visible ? 0 : centered, top - view.top)
+  if (!offset) return
 
-  const offset = box.top + box.height / 2 - (view.top + view.height / 2)
   dialog.scrollTop = Math.max(
     0,
     Math.min(
