@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Shirt } from 'lucide-vue-next'
+import { Shirt, Check } from 'lucide-vue-next'
 import { photo, type Picture, type Config } from '../api'
 import { library } from '../stores/library'
 import { mergePrompt, type Costume } from '../utils/costumes'
@@ -14,6 +14,8 @@ const props = defineProps<{
   locked: boolean
 }>()
 defineEmits<{ manage: [index: number] }>()
+const manage = ref<HTMLButtonElement>()
+defineExpose({ focusManage: () => manage.value?.focus() })
 const selected = defineModel<number>('selected', { required: true })
 const row = computed(() => props.rows[selected.value] ?? props.rows[0])
 const index = ref(0)
@@ -33,6 +35,7 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
       <Shirt /><strong>服装 · {{ rows.length }}</strong>
       <button
         class="manage"
+        ref="manage"
         :disabled="locked"
         @click="$emit('manage', rows.indexOf(row))"
       >
@@ -66,13 +69,15 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
         <button
           v-for="(p, i) in images"
           :key="i"
-          :class="{ on: index === i }"
+          :class="{ missing: !p }"
+          :aria-pressed="index === i"
           :aria-label="'服装图 ' + (i + 1)"
           @click="index = i"
         >
           <img v-if="p" :src="photo(p.url, library)" alt="" loading="lazy" />
           <span v-else>缺图</span>
           <small v-if="i === row.main_preview_index">封面</small>
+          <Check v-if="index === i" aria-hidden="true" />
         </button>
       </div>
       <div v-if="row.prompt.trim()" class="row wrap">

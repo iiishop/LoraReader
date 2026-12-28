@@ -199,10 +199,112 @@ def check(browser, root, state):
     page.close()
 
 
+def check_preview_identity(browser, root, state):
+    fixture(root, "Cloud", 3)
+    side = root / "A/Mist Temple.json"
+    main = side.with_suffix(".png")
+    alt = side.parent / "Mist Temple_1.png"
+    absent = side.parent / "Mist Temple_2.png"
+    rows = [
+        {
+            "name": "冬装",
+            "prompt": "silk",
+            "previews": [main.name, alt.name],
+            "main_preview_index": 1,
+        },
+        {
+            "name": "夏装",
+            "prompt": "linen",
+            "previews": ["/preview?path=old&file=Mist%20Temple_2.png"],
+        },
+        {"name": "长名称测试服装系列" * 3, "prompt": "wool", "previews": []},
+    ]
+    side.write_text(json.dumps({"costumes": rows}))
+    original = side.read_bytes()
+    with serve(state) as url:
+        a = browser.new_page(
+            viewport={"width": 1080, "height": 680}, reduced_motion="reduce"
+        )
+        a.goto(url)
+        choose(a, root)
+        mist(a)
+        settle(a)
+        manage = button(a, "管理服装")
+        for right in [True, False]:
+            a.locator(".drawer").evaluate("el=>el.scrollTop=el.scrollHeight")
+            box = manage.bounding_box()
+            assert box["y"] >= 0
+            a.mouse.click(
+                box["x"] + (box["width"] - 5 if right else 5),
+                box["y"] + box["height"] / 2,
+            )
+            button(a, "取消修改").press("Enter")
+            expect(manage).to_be_focused()
+        button(a, "服装图 2").focus()
+        a.keyboard.press("Shift+Tab")
+        expect(button(a, "服装图 1")).to_be_focused()
+        expect(button(a, "服装图 1")).to_have_attribute("aria-pressed", "false")
+        expect(button(a, "服装图 2")).to_have_attribute("aria-pressed", "true")
+        button(a, "2 · 夏装").click()
+        a.evaluate("document.documentElement.style.fontSize='32px'")
+        for width in (390, 1080, 1440):
+            a.set_viewport_size({"width": width, "height": 844})
+            assert a.locator(".costumes .strip").evaluate("""e =>
+                e.querySelector('small').getBoundingClientRect().top >=
+                e.querySelector('span').getBoundingClientRect().bottom""")
+        a.evaluate("document.documentElement.style.fontSize=''")
+        a.locator(".costumes button", has_text="长名称").click()
+        manage.click()
+        a.locator(".costumes input[type=file]").set_input_files(root / "A/Iris.png")
+        expect(button(a, "取消修改")).to_be_enabled()
+        button(a, "取消修改").click()
+        assert not absent.exists() and side.read_bytes() == original
+        assert (side.parent / "Mist Temple_3.png").read_bytes() == (
+            root / "A/Iris.png"
+        ).read_bytes()
+        button(a, "2 · 夏装").click()
+        expect(a.locator(".costumes")).to_contain_text("预览缺失")
+        # Neither selected image is referenced on disk, so the sidecar CAS alone passes.
+        a.close()
+        rows[0]["previews"] = []
+        rows[0]["main_preview_index"] = 0
+        side.write_text(json.dumps({"costumes": rows[:1]}))
+        original = side.read_bytes()
+        a, b = browser.new_page(), browser.new_page()
+        for page in (a, b):
+            page.goto(url)
+            mist(page)
+        button(a, "管理服装").click()
+        a.get_by_title("选用 " + alt.name, exact=True).click()
+        a.get_by_label("服装词", exact=True).fill("draft")
+        picked = alt.read_bytes()
+        b.locator(".drawer").get_by_title("下一张").click()
+        button(b, "设为主图").click()
+        expect(b.locator(".strip .on")).to_contain_text("主图")
+        assert main.read_bytes() == picked
+        with a.expect_response("**/update-config") as response:
+            button(a, "保存服装").click()
+        assert response.value.status == 409 and side.read_bytes() == original
+        expect(a.locator(".costumes")).to_contain_text("草稿已保留")
+        expect(a.get_by_label("服装词", exact=True)).to_have_value("draft")
+        expect(button(a, "保存服装")).to_be_disabled()
+        button(a, "解绑").click()
+        a.get_by_title("选用 " + main.name, exact=True).click()
+        button(a, "保存服装").click()
+        expect(button(a, "管理服装")).to_be_visible()
+        saved = json.loads(side.read_text())["costumes"][0]
+        assert saved["previews"] == [main.name] and saved["prompt"] == "draft"
+        a.close()
+        b.close()
+
+
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
         check(browser, Path(tmp) / "library", Path(tmp) / "state")
+        check_preview_identity(
+            browser, Path(tmp) / "identity", Path(tmp) / "identity-state"
+        )
         browser.close()
         print("PASS legacy costumes, uploads, restart, conflict")

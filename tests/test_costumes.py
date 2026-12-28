@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from test_library import model, scan
+from test_library import image, model, scan
 
 from lora_reader import create_app
 
@@ -29,11 +29,18 @@ def seed(root, entries):
     return side
 
 
-def patch(c, old, new):
+def versions(c):
+    return {
+        p["filename"]: p["image_id"] for p in c.get("/previews?name=fox").json["items"]
+    }
+
+
+def patch(c, old, new, snapshot=None):
     return c.post(
         "/api/update-config",
         json={
             "lora_name": "fox",
+            "preview_versions": versions(c) if snapshot is None else snapshot,
             "expected": {"costumes": old},
             "config": {"costumes": new},
         },
@@ -200,3 +207,53 @@ def test_recovery_does_not_delete_replacement(library, monkeypatch):
     assert create_app(state).test_client().get("/scan-all-loras").status_code == 409
     assert path.read_bytes() == b"replacement"
     assert (state / "pending.json").exists()
+
+
+def test_reserved_upload(library):
+    root, _, c = library
+    side = seed(root, [outfit("fox.png", legacy("fox_1%2Epng")), outfit()])
+    before = side.read_bytes()
+    data = image("PNG", parameters="new")
+    original = data.getvalue()
+    response = c.post(
+        "/api/upload-preview", data={"file": (data, "upload.png"), "lora_name": "fox"}
+    )
+    assert response.json["filename"] == "fox_2.png"
+    assert response.json["image_id"] == versions(c)["fox_2.png"]
+    assert (root / "fox_2.png").read_bytes() == original
+    assert side.read_bytes() == before
+    assert not (root / "fox.png").exists() and not (root / "fox_1.png").exists()
+
+
+def test_stale_costume_selection(library):
+    root, _, c = library
+    side = seed(root, [outfit()])
+    before = side.read_bytes()
+    (root / "fox.png").write_bytes(b"first")
+    (root / "fox_1.png").write_bytes(b"selected")
+    original = versions(c)
+    new = [outfit("fox_1.png")]
+    assert patch(c, [outfit()], new, {}).status_code == 400
+    assert (
+        c.post("/swap-preview", json={"name": "fox", "preview_index": 1}).status_code
+        == 200
+    )
+    assert patch(c, [outfit()], new, original).status_code == 409
+    assert side.read_bytes() == before
+    stale = versions(c)
+    item = c.get("/previews?name=fox").json["items"][1]
+    assert (
+        c.delete("/preview", json=dict(item, rel_path="fox.safetensors")).status_code
+        == 200
+    )
+    response = c.post(
+        "/upload-preview",
+        data={
+            "lora_name": "fox",
+            "file": (image("PNG", parameters="replacement"), "new.png"),
+        },
+    )
+    assert response.json["filename"] == "fox_1.png"
+    assert patch(c, [outfit()], new, stale).status_code == 409
+    assert side.read_bytes() == before
+    assert patch(c, [outfit()], new).status_code == 200

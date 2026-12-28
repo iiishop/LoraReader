@@ -33,6 +33,7 @@ export type Picture = {
   image_id: string
   confirmation: string
 }
+export type PreviewBinding = Pick<Picture, 'filename' | 'image_id'>
 export type Snapshot = {
   library_id: string
   rel_path: string

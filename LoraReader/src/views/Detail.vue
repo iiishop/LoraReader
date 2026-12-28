@@ -16,6 +16,7 @@ import {
   type Asset,
   type Config,
   type Snapshot,
+  type PreviewBinding,
   type Picture,
 } from '../api'
 import {
@@ -67,7 +68,7 @@ const deletion = ref<Picture>(),
   confirm = ref(false)
 type Upload = {
   file: File
-  bind?: (name: string) => void
+  bind?: (binding: PreviewBinding) => void
   phase: 'waiting' | 'sending' | 'unknown' | 'failed' | 'done' | 'skipped'
   status: string
 }
@@ -116,7 +117,7 @@ async function verifySnapshot() {
         const found = items.value.findIndex((p) => p.image_id === hash)
         if (found >= 0) {
           index.value = found
-          lost.bind?.(items.value[found].filename)
+          lost.bind?.(items.value[found])
           lost.phase = 'done'
           lost.status = '已核对 · 图集中已有相同内容'
         } else {
@@ -192,6 +193,8 @@ async function write(action: () => Promise<void>) {
     issue.value = conflict ? '' : message(e)
     if (!(e instanceof Failure) || e.status >= 500) uncertain.value = true
     if (editor.value?.managing !== undefined && issue.value) {
+      if (e instanceof Failure && e.message === 'Costume preview changed')
+        issue.value = '服装图已变化，草稿已保留。请解绑后重新选图'
       if (e instanceof Failure && e.status === 422) {
         issue.value = '操作失败，草稿已保留。请核对图集与服装信息'
         await refresh()
@@ -249,7 +252,7 @@ function swap() {
 function upload(
   files?: FileList | null,
   phase: 'waiting' | 'failed' = 'waiting',
-  bind?: (name: string) => void,
+  bind?: (binding: PreviewBinding) => void,
 ) {
   dragging.value = false
   if (locked.value || uncertain.value) return
@@ -272,9 +275,13 @@ function upload(
       item.status = '上传中'
       item.phase = 'sending'
       try {
-        last = (await request<{ filename: string }>('upload-preview', id, form))
-          .filename
-        item.bind?.(last)
+        const uploaded = await request<PreviewBinding>(
+          'upload-preview',
+          id,
+          form,
+        )
+        last = uploaded.filename
+        item.bind?.(uploaded)
         item.phase = 'done'
         item.status = '完成'
       } catch (e) {
@@ -291,11 +298,20 @@ function upload(
     if (last) await reloadPictures(undefined, last)
   })
 }
-function save(config: Config, expected: Record<string, unknown>) {
+function save(
+  config: Config,
+  expected: Record<string, unknown>,
+  preview_versions?: Record<string, string>,
+) {
   const action = pending
   pending = undefined
   write(async () => {
-    await request('update-config', id, { ...target, config, expected })
+    await request('update-config', id, {
+      ...target,
+      config,
+      expected,
+      preview_versions,
+    })
     await scan(false, undefined, id)
     if (problem.value) {
       issue.value = problem.value

@@ -29,6 +29,21 @@ def _filename(ref):
         return None
 
 
+def reserved_previews(model):
+    """A missing sidecar reference must not acquire an unrelated upload."""
+    record = load(inside(model.parent, model.stem + ".json"), {})
+    rows = record.get("costumes")
+    if not isinstance(rows, list):
+        return set()
+    return {
+        name
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("previews"), list)
+        for ref in row["previews"]
+        if (name := _filename(ref))
+    }
+
+
 def validate(model, entries):
     """Validate the full ordered array. Names are labels, never merge keys."""
     if not isinstance(entries, list):

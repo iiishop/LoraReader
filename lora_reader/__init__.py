@@ -106,7 +106,7 @@ def preview_snapshot(model, pics):
     }
 
 
-def upload(folder, base):
+def upload(folder, base, reserved=()):
     file = request.files["file"]
     try:
         with Image.open(file.stream, formats=["PNG", "WEBP"]) as image:
@@ -125,7 +125,10 @@ def upload(folder, base):
     while True:
         name = base + (f"_{n}" if n else "")
         suffixes = IMAGES | {".safetensors"} if n else IMAGES
-        if not any(inside(folder, name + suffix).exists() for suffix in suffixes):
+        if not any(
+            name + suffix in reserved or inside(folder, name + suffix).exists()
+            for suffix in suffixes
+        ):
             break
         n += 1
     path = inside(folder, name + ext)
@@ -377,6 +380,15 @@ def create_app(state=None):
         for k, v in data["config"].items():
             if k == "costumes":
                 v = costumes.validate(model, v)
+                # Only read owned filenames, once each, inside the same write lock.
+                if request.script_root == "/api" or "preview_versions" in data:
+                    versions = data.get("preview_versions", {})
+                    names = {name for row in v for name in row["previews"]}
+                    if not isinstance(versions, dict) or not names.issubset(versions):
+                        raise BadRequest("Expected costume preview versions")
+                    for name in names:
+                        if image_id(picture(model.parent, name)) != versions[name]:
+                            raise Conflict("Costume preview changed")
             record[ALIASES.get(k, k)] = v
         save(side, record)
         return {"status": "success", "has_config": True}
@@ -454,9 +466,11 @@ def create_app(state=None):
         folder = directory(g.root, rel)
         model = model_path(folder, data.get("name") or data.get("lora_name"))
         if request.path == "/upload-preview":
+            name = upload(folder, model.stem, costumes.reserved_previews(model))
             return {
                 "status": "success",
-                "filename": upload(folder, model.stem),
+                "filename": name,
+                "image_id": image_id(picture(folder, name)),
                 "path": rel,
             }
         pics = images(safe_names(folder)).get(model.stem, [])

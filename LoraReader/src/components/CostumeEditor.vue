@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, nextTick } from 'vue'
 import { ArrowUp, ArrowDown, ImagePlus } from 'lucide-vue-next'
-import { photo, type Config, type Picture } from '../api'
+import { photo, type Config, type Picture, type PreviewBinding } from '../api'
 import { library } from '../stores/library'
 import { words } from '../stores/catalog'
 import {
@@ -20,8 +20,12 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   cancel: []
-  save: [config: Config, expected: Record<string, unknown>]
-  upload: [files: FileList, bind: (name: string) => void]
+  save: [
+    config: Config,
+    expected: Record<string, unknown>,
+    versions?: Record<string, string>,
+  ]
+  upload: [files: FileList, bind: (binding: PreviewBinding) => void]
 }>()
 const original = props.config.costumes ?? null
 const rows = ref(readCostumes(original)!)
@@ -30,6 +34,7 @@ const dirty = computed(() => JSON.stringify(rows.value) !== baseline)
 const selected = ref(Math.max(0, props.initial))
 const row = computed(() => rows.value[selected.value])
 const input = ref<HTMLInputElement>()
+const addButton = ref<HTMLButtonElement>()
 const files = ref<HTMLInputElement>()
 const trigger = words(props.config.activation_text).join(', ')
 const suggestions = fromNotes(String(props.config.notes ?? ''))
@@ -37,9 +42,35 @@ const imported = ref(false)
 const byName = computed(
   () => new Map(props.pictures.map((p) => [p.filename, p])),
 )
+// Keep selection-time digests separate from the sidecar. A rescan can
+// replace a filename while this draft is still open.
+const bindings = new WeakMap<Costume, Map<string, string>>()
+function versions(entry: Costume) {
+  let values = bindings.get(entry)
+  if (!values) {
+    values = new Map<string, string>()
+    bindings.set(entry, values)
+  }
+  return values
+}
+for (const entry of rows.value) {
+  for (const name of entry.previews)
+    versions(entry).set(name, byName.value.get(name)?.image_id ?? '')
+}
+function bind(entry: Costume, p: PreviewBinding) {
+  if (!rows.value.includes(entry) || entry.previews.includes(p.filename)) return
+  versions(entry).set(p.filename, p.image_id)
+  entry.previews.push(p.filename)
+}
+function matches(entry: Costume, name: string) {
+  return (
+    byName.value.has(name) &&
+    versions(entry).get(name) === byName.value.get(name)?.image_id
+  )
+}
 const missing = computed(() =>
   rows.value.findIndex((entry) =>
-    entry.previews.some((name) => !byName.value.has(name)),
+    entry.previews.some((name) => !matches(entry, name)),
   ),
 )
 const conflict = ref(false)
@@ -52,6 +83,7 @@ function focusName() {
 }
 onMounted(() => {
   if (row.value) focusName()
+  else addButton.value?.focus()
 })
 function append(entries: Costume[]) {
   selected.value = rows.value.length
@@ -75,11 +107,7 @@ function remove() {
 function upload() {
   const target = row.value
   const picker = files.value!
-  if (picker.files?.length)
-    emit('upload', picker.files, (name) => {
-      if (rows.value.includes(target) && !target.previews.includes(name))
-        target.previews.push(name)
-    })
+  if (picker.files?.length) emit('upload', picker.files, (p) => bind(target, p))
   picker.value = ''
 }
 function showConflict() {
@@ -92,7 +120,16 @@ function save() {
     return
   }
   if (!props.locked && dirty.value && !conflict.value)
-    emit('save', { costumes: rows.value }, { costumes: original })
+    emit(
+      'save',
+      { costumes: rows.value },
+      { costumes: original },
+      Object.fromEntries(
+        rows.value.flatMap((entry) =>
+          entry.previews.map((name) => [name, versions(entry).get(name)!]),
+        ),
+      ),
+    )
 }
 defineExpose({ dirty, save, showConflict, selected })
 </script>
@@ -101,7 +138,9 @@ defineExpose({ dirty, save, showConflict, selected })
     <fieldset :disabled="locked">
       <strong>管理服装 · {{ rows.length }}</strong>
       <div class="row wrap">
-        <button type="button" @click="append([costume()])">新增服装</button>
+        <button ref="addButton" type="button" @click="append([costume()])">
+          新增服装
+        </button>
         <button
           v-if="trigger && !rows.some((c) => c.is_default)"
           type="button"
@@ -155,7 +194,7 @@ defineExpose({ dirty, save, showConflict, selected })
         <label>服装词<textarea v-model="row.prompt" /></label>
         <div class="row wrap" v-for="(name, i) in row.previews" :key="i">
           <img
-            v-if="byName.has(name)"
+            v-if="matches(row, name)"
             class="swatch"
             :src="photo(byName.get(name)!.url, library)"
             :alt="name"
@@ -164,7 +203,7 @@ defineExpose({ dirty, save, showConflict, selected })
           <button
             type="button"
             :aria-pressed="row.main_preview_index === i"
-            :disabled="!byName.has(name)"
+            :disabled="!matches(row, name)"
             @click="row.main_preview_index = i"
           >
             {{ row.main_preview_index === i ? '服装封面' : '设为封面' }}
@@ -179,7 +218,7 @@ defineExpose({ dirty, save, showConflict, selected })
             type="button"
             :title="'选用 ' + p.filename"
             :disabled="row.previews.includes(p.filename)"
-            @click="row.previews.push(p.filename)"
+            @click="bind(row, p)"
           >
             <img :src="photo(p.url, library)" alt="" loading="lazy" />
             <small v-if="row.previews.includes(p.filename)">已选</small>
@@ -201,7 +240,8 @@ defineExpose({ dirty, save, showConflict, selected })
         </div>
       </template>
       <p v-if="missing >= 0 && !locked" class="danger" role="alert">
-        第 {{ missing + 1 }} 套有缺图，请解绑后再保存。
+        第
+        {{ missing + 1 }} 套有缺图或图片已变化，草稿已保留。请解绑后重新选图。
       </p>
       <p v-if="conflict" class="danger" role="alert" ref="warning">
         其他窗口已修改服装，草稿已保留。请先复制草稿，再取消修改核对最新值。

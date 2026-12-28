@@ -8,8 +8,34 @@
   min-inline-size: 0;
   margin: 8px 0;
 }
-.costumes .manage {
-  margin-left: auto;
+.costumes > .row:first-child {
+  padding-right: 44px;
+}
+.costumes .strip button {
+  width: max(56px, 3.25rem);
+  height: max(56px, 3.25rem);
+  border-width: 2px;
+}
+.costumes .strip .missing {
+  flex-direction: column;
+  gap: 0;
+  font-size: 0.8125rem;
+  line-height: 1.25;
+  justify-content: flex-end;
+}
+.costumes .strip .missing small {
+  position: static;
+}
+.costumes .strip svg {
+  position: absolute;
+  top: 0;
+  right: 0;
+  color: var(--bg);
+  background: var(--accent);
+  border-radius: 0 0 0 5px;
+  stroke-width: 3;
+  width: 14px;
+  height: 14px;
 }
 .costumes [aria-pressed='true'] {
   color: var(--accent);

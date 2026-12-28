@@ -4,7 +4,7 @@ import { ExternalLink, Pencil } from 'lucide-vue-next'
 import CostumePanel from './CostumePanel.vue'
 import CostumeEditor from './CostumeEditor.vue'
 import { readCostumes } from '../utils/costumes'
-import type { Asset, Config, Picture } from '../api'
+import type { Asset, Config, Picture, PreviewBinding } from '../api'
 import { words, families, source, tag } from '../stores/catalog'
 import { duplicate } from '../stores/library'
 import Copy from './Copy.vue'
@@ -15,13 +15,18 @@ const props = defineProps<{
   pictures: Picture[]
 }>()
 const emit = defineEmits<{
-  upload: [files: FileList, bind: (name: string) => void]
-  save: [config: Config, expected: Record<string, unknown>]
+  upload: [files: FileList, bind: (binding: PreviewBinding) => void]
+  save: [
+    config: Config,
+    expected: Record<string, unknown>,
+    versions?: Record<string, string>,
+  ]
 }>()
 const costumes = computed(() => readCostumes(props.asset.config.costumes))
 const expanded = ref(false)
 const selected = ref(0)
 const managing = ref<number>()
+const panel = ref<InstanceType<typeof CostumePanel>>()
 const outfits = ref<InstanceType<typeof CostumeEditor>>()
 function fields() {
   const c = props.asset.config
@@ -59,6 +64,7 @@ function cancel() {
   if (outfits.value && !outfits.value.dirty)
     selected.value = outfits.value.selected
   managing.value = undefined
+  if (outfits.value) nextTick(() => panel.value?.focusManage())
   conflict.value = false
   editing.value = false
   draft.value = fields()
@@ -123,7 +129,9 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     :pictures="pictures"
     :locked="locked"
     @cancel="cancel"
-    @save="(patch, expected) => emit('save', patch, expected)"
+    @save="
+      (patch, expected, versions) => emit('save', patch, expected, versions)
+    "
     @upload="(files, bind) => emit('upload', files, bind)"
   />
   <form v-else-if="editing" @submit.prevent="save" ref="form">
@@ -189,6 +197,7 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       <Copy v-for="(word, i) in tokens" :key="i" :label="word" :value="word" />
     </div>
     <CostumePanel
+      ref="panel"
       v-if="costumes"
       :rows="costumes"
       v-model:selected="selected"
