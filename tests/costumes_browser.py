@@ -492,10 +492,227 @@ def check_numbered_cover_and_plus(browser, root, state):
         page.close()
 
 
+def check_wrapped_plate(browser, root, state):
+    fixture(root, "Cloud", 3)
+    outfits = [
+        {"name": name, "prompt": name, "previews": ["Mist Temple.png"]}
+        for name in ["冬装", "夏装", "秋装", "春装", "礼服"]
+    ]
+    (root / "A/Mist Temple.json").write_text(json.dumps({"costumes": outfits}))
+    with serve(state) as url:
+        page = browser.new_page(viewport={"width": 1080, "height": 680})
+        page.set_default_timeout(5000)
+        page.goto(url)
+        choose(page, root)
+        mist(page)
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        settle(page)
+        tabs = page.locator(".outfit-tabs button")
+        rows = tabs.evaluate_all("buttons=>buttons.map(b=>b.offsetTop)")
+        assert rows[0] == rows[1] < rows[2] == rows[3] < rows[4], rows
+        page.locator(".outfit-plate").evaluate("""plate=>{
+            window.samples=[]
+            new MutationObserver(()=>{
+                const tab=plate.parentElement.querySelector('[aria-pressed=true]')
+                const a=plate.getBoundingClientRect(), b=tab.getBoundingClientRect()
+                samples.push([Math.abs(a.x-b.x),Math.abs(a.y-b.y)])
+            }).observe(plate,{attributes:true,attributeFilter:['style']})
+        }""")
+
+        def select(number, *, slide=False, keyboard=False):
+            tab = tabs.nth(number - 1)
+            page.evaluate("samples.length=0")
+            if keyboard:
+                tab.press("Enter")
+            else:
+                tab.click()
+            expect(tab).to_have_attribute("aria-pressed", "true")
+            expect(page.locator(".outfit-plate")).to_have_css("transform", "none")
+            x, y = page.evaluate("[0,1].map(i=>Math.max(...samples.map(s=>s[i])))")
+            assert 0 <= y < 2 and (x > 10 if slide else x < 2), (number, x, y)
+            return round(y, 2)
+
+        offsets = [select(2, slide=True), select(5), select(1), select(4)]
+        select(3, keyboard=True)
+        page.emulate_media(reduced_motion="reduce")
+        select(4)
+        page.emulate_media(reduced_motion="no-preference")
+        # Interrupt a same-row slide, then reflow the selected last tab.
+        tabs.evaluate_all("""async buttons=>{
+            buttons[2].click()
+            await Promise.resolve()
+            const plate=document.querySelector('.outfit-plate')
+            if (!plate.style.transform) throw Error('Expected a slide before reflow')
+            buttons[4].click()
+            await Promise.resolve()
+            if (plate.style.transform) throw Error('Slide survived row change')
+            await Promise.resolve()
+            samples.length=0
+            document.documentElement.style.fontSize='100%'
+        }""")
+        page.wait_for_function("""()=> {
+            const plate=document.querySelector('.outfit-plate')
+            const tab=document.querySelector('.outfit-tabs [aria-pressed=true]')
+            return tab.offsetTop<100 && plate.offsetTop===tab.offsetTop &&
+                plate.offsetLeft===tab.offsetLeft && plate.offsetWidth===tab.offsetWidth
+        }""")
+        expect(page.locator(".outfit-plate")).to_have_css("transform", "none")
+        assert page.evaluate("samples.length>0 && samples.every(([x,y])=>x<2 && y<2)")
+        print("PASS wrapped plate peak vertical offsets", offsets)
+        page.close()
+
+
+def check_motion(browser, root, state):
+    fixture(root, "Cloud", 3)
+    side = root / "A/Mist Temple.json"
+    side.write_text(
+        json.dumps(
+            {
+                "notes": "original",
+                "costumes": [
+                    {
+                        "name": "A",
+                        "prompt": "silk",
+                        "previews": ["Mist Temple.png", "Mist Temple_1.png"],
+                    },
+                    {"name": "B", "prompt": "linen", "previews": ["Mist Temple_1.png"]},
+                ],
+            }
+        )
+    )
+    with serve(state) as url:
+        page = browser.new_page(viewport={"width": 1280, "height": 760})
+        page.set_default_timeout(5000)
+        page.goto(url)
+        choose(page, root)
+        mist(page)
+        settle(page)
+        page.evaluate("""() => {
+          window.moves = []
+          document.addEventListener('transitionrun', e => {
+            if(e.propertyName === 'transform') moves.push(e.target.className)
+          })
+          new MutationObserver(records => {
+            for(const {target} of records)
+              if(target.style.transform) moves.push(target.className)
+          }).observe(document.querySelector('.model-detail'),
+            {subtree:true, attributes:true, attributeFilter:['style']})
+        }""")
+
+        def moved(name):
+            page.wait_for_function(
+                "name=>moves.some(c=>String(c).includes(name))", arg=name
+            )
+
+        hero = page.locator(".hero")
+        hero.dispatch_event("dragover")
+        expect(page.locator(".drop")).to_have_count(1)
+        hero.dispatch_event("dragleave")
+        expect(page.locator(".drop")).to_have_count(0)
+        page.get_by_title("下一张", exact=True).last.click()
+        moved("thumbnail-ring")
+        held = []
+        page.route("**/previews?*", held.append, times=1)
+        with page.expect_request("**/previews?*"):
+            button(page, "设为主图").click()
+        expect(page.locator(".strip .on")).to_have_attribute(
+            "title", "Mist Temple_1.png"
+        )
+        held.pop().continue_()
+        moved("swap-move")
+        expect(page.locator(".strip .on")).to_contain_text("主图")
+        expect(button(page, "管理服装")).to_be_enabled()
+        page.evaluate("moves.length=0")
+        button(page, "服装图 2").click()
+        moved("thumbnail-ring")
+        button(page, "2 · B").click()
+        moved("outfit-plate")
+        expect(page.locator(".outfit pre")).to_have_text("linen")
+        expect(page.locator(".costumes .strip button")).to_have_count(1)
+        expect(page.get_by_alt_text("服装预览")).to_have_attribute(
+            "src", re.compile(sha256(side.with_suffix(".png").read_bytes()).hexdigest())
+        )
+        page.emulate_media(reduced_motion="reduce")
+        expect(page.locator(".outfit-plate")).to_have_css("transform", "none")
+        page.emulate_media(reduced_motion="no-preference")
+        button(page, "管理服装").click()
+        page.get_by_title("选用 Mist Temple_1.png", exact=True).click()
+        moved("swatch")
+        expect(button(page, "解绑")).to_have_count(2)
+        button(page, "解绑").first.click()
+        expect(button(page, "解绑")).to_be_focused()
+        tab = button(page, "2 · B").element_handle()
+        button(page, "上移").click()
+        moved("draft-move")
+        assert tab.evaluate(
+            "el=>el===document.activeElement && el.textContent.includes('1 · B')"
+        )
+        button(page, "下移").click()
+        expect(button(page, "2 · B")).to_be_focused()
+        button(page, "移除此套").click()
+        expect(button(page, "1 · A")).to_be_focused()
+        button(page, "移除此套").click()
+        expect(button(page, "新增服装")).to_be_focused()
+        button(page, "取消修改").click()
+        expect(button(page, "管理服装")).to_be_focused()
+        button(page, "展开原始备注").click()
+        moved("reveal-enter-active")
+        button(page, "收起原始备注").click()
+        moved("reveal-leave-active")
+        expect(button(page, "展开原始备注")).to_be_focused()
+        summary = page.locator("summary")
+        page.evaluate("moves.length=0")
+        summary.click()
+        moved("reveal-enter-active")
+        expect(page.locator("details")).to_contain_text("大小")
+        summary.click()
+        moved("reveal-leave-active")
+        expect(summary).to_be_focused()
+        expect(page.locator("details[open]")).to_have_count(0)
+        page.evaluate("moves.length=0")
+        button(page, "编辑").click()
+        moved("reveal-enter-active")
+        expect(page.locator("form textarea").first).to_be_focused()
+        button(page, "取消修改").click()
+        moved("reveal-leave-active")
+        expect(button(page, "编辑")).to_be_focused()
+        requests = []
+        page.route("**/upload-preview", requests.append)
+        files = [
+            {"name": "same.png", "mimeType": "image/png", "buffer": p.read_bytes()}
+            for p in [root / "Night Street.png", root / "A/Iris.png"]
+        ]
+        with page.expect_request("**/upload-preview"):
+            page.locator(".model-detail input[type=file]").set_input_files(files)
+        slots = page.locator(".upload-slot")
+        expect(slots).to_have_text(["same.png · 上传中", "same.png · 等待"])
+        nodes = slots.element_handles()
+        with page.expect_request("**/upload-preview"):
+            requests[0].continue_()
+        expect(slots).to_have_text(["same.png · 完成", "same.png · 上传中"])
+        requests[1].fulfill(status=422, json={})
+        retry = button(page, "重试失败文件")
+        expect(retry).to_be_enabled()
+        expect(slots.first.locator("svg")).to_have_count(1)
+        with page.expect_request("**/upload-preview"):
+            retry.click()
+        expect(slots).to_have_text(["same.png · 完成", "same.png · 上传中"])
+        assert files[1]["buffer"] in requests[2].request.post_data_buffer
+        requests[2].continue_()
+        expect(slots).to_have_text(["same.png · 完成"] * 2)
+        expect(button(page, "添加预览")).to_be_enabled()
+        assert len(requests) == 3
+        assert all(node.evaluate("el=>el.isConnected") for node in nodes)
+        page.close()
+
+
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+        check_wrapped_plate(browser, Path(tmp) / "wrap", Path(tmp) / "wrap-state")
+        check_motion(browser, Path(tmp) / "motion", Path(tmp) / "motion-state")
+        print("PASS detail motion, focus, ordered uploads and retry")
         check(browser, Path(tmp) / "library", Path(tmp) / "state")
         check_preview_identity(
             browser, Path(tmp) / "identity", Path(tmp) / "identity-state"

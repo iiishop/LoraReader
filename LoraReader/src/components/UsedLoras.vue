@@ -48,24 +48,32 @@ function lookup(index: number) {
         </button>
         <Copy compact label="复制标签" :value="webuiTag(item)" />
       </div>
-      <div v-if="selected === i" class="choices" aria-live="polite">
-        <template v-if="matches.length">
-          <small>请选择模型 · {{ matches.length }} 项</small>
-          <button
-            class="row"
-            v-for="asset in matches"
-            :key="asset.rel_path"
-            @click="emit('lookup', asset)"
-          >
-            <span>{{ asset.rel_path }}</span>
-            <Badge :name="asset.metadata.base_model" />
-          </button>
-        </template>
-        <div v-else class="row wrap">
-          当前库未找到
-          <button @click="emit('lookup', item.name)">填入画廊搜索</button>
-        </div>
-      </div>
+      <Transition
+        name="reveal"
+        @before-leave="(el) => ((el as HTMLElement).inert = true)"
+        ><div
+          v-if="selected === i && matches.length !== 1"
+          class="choices"
+          aria-live="polite"
+        >
+          <template v-if="matches.length">
+            <small>请选择模型 · {{ matches.length }} 项</small>
+            <button
+              class="row"
+              v-for="asset in matches"
+              :key="asset.rel_path"
+              @click="emit('lookup', asset)"
+            >
+              <span>{{ asset.rel_path }}</span>
+              <Badge :name="asset.metadata.base_model" />
+            </button>
+          </template>
+          <div v-else class="row wrap">
+            当前库未找到
+            <button @click="emit('lookup', item.name)">填入画廊搜索</button>
+          </div>
+        </div></Transition
+      >
     </div>
   </section>
 </template>

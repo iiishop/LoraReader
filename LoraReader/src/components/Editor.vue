@@ -70,17 +70,35 @@ function showConflict() {
   conflict.value = true
   nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
 }
+const editButton = ref<HTMLButtonElement>()
+const addTrigger = ref<HTMLButtonElement>()
+const linkButton = ref<HTMLButtonElement>()
+const notesButton = ref<HTMLButtonElement>()
+let restore = editButton
+function toggleNotes() {
+  if (expanded.value) notesButton.value?.focus({ preventScroll: true })
+  expanded.value = !expanded.value
+}
 function cancel() {
+  const wasEditing = editing.value
   if (outfits.value && !outfits.value.dirty)
     selected.value = outfits.value.selected
   managing.value = undefined
   if (outfits.value) nextTick(() => panel.value?.focusManage())
   conflict.value = false
   editing.value = false
+  if (wasEditing) nextTick(() => (restore.value ?? editButton.value)?.focus())
   draft.value = fields()
 }
 function edit(field?: string | Event) {
   if (!props.ready || props.locked || props.asset.config.error) return
+  const source = field instanceof Event ? field.currentTarget : null
+  restore =
+    source === linkButton.value
+      ? linkButton
+      : source === addTrigger.value
+        ? addTrigger
+        : editButton
   original = props.asset.config
   baseline.value = fields()
   draft.value = { ...baseline.value }
@@ -121,6 +139,7 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     <span v-if="!asset.metadata.confidence">待核对</span>
     <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
     <button
+      ref="editButton"
       v-if="!editing && managing === undefined"
       :disabled="!ready || locked || !!asset.config.error"
       @click="edit"
@@ -146,64 +165,68 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     "
     @upload="(files, bind) => emit('upload', files, bind)"
   />
-  <form v-else-if="editing" @submit.prevent="save" ref="form">
-    <fieldset :disabled="locked">
-      <strong>{{ dirty ? '未保存' : '编辑信息' }}</strong>
-      <label>
-        触发词
-        <textarea
-          v-model="draft.activation_text"
-          placeholder="逗号或换行分隔"
-        />
-      </label>
-      <label>
-        推荐权重
-        <input
-          inputmode="decimal"
-          pattern="[+\-]?[0-9]*[.]?[0-9]+"
-          maxlength="24"
-          placeholder="0.8"
-          v-model="draft.preferred_weight"
-        />
-      </label>
-      <label>
-        备注
-        <textarea v-model="draft.notes" />
-      </label>
-      <label>
-        Civitai 链接
-        <input v-model="draft.civitai_link" />
-      </label>
-      <small v-if="draft.civitai_link && !source(draft.civitai_link)">
-        仅可打开 Civitai 的 HTTPS 链接
-      </small>
-      <label>
-        基模型修正
-        <select v-model="draft.base_model">
-          <option value="">恢复自动识别</option>
-          <option
-            v-if="
-              baseline.base_model && !families.includes(baseline.base_model)
-            "
-            :value="baseline.base_model"
-          >
-            {{ baseline.base_model }}
-          </option>
-          <option v-for="v in families" :key="v">{{ v }}</option>
-        </select>
-      </label>
-      <label class="compatibility">
-        <input type="checkbox" v-model="draft.works_in_illustrious" />
-        可用于 Illustrious
-      </label>
-      <p v-if="conflict" role="alert" class="danger" ref="warning">
-        其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
-      </p>
-      <button class="primary" :disabled="!ready">保存</button>
-      <button type="button" @click="cancel">取消修改</button>
-    </fieldset>
-  </form>
-  <template v-else>
+  <Transition
+    name="reveal"
+    @before-leave="(el) => ((el as HTMLElement).inert = true)"
+    ><form v-if="editing" @submit.prevent="save" ref="form">
+      <fieldset :disabled="locked">
+        <strong>{{ dirty ? '未保存' : '编辑信息' }}</strong>
+        <label>
+          触发词
+          <textarea
+            v-model="draft.activation_text"
+            placeholder="逗号或换行分隔"
+          />
+        </label>
+        <label>
+          推荐权重
+          <input
+            inputmode="decimal"
+            pattern="[+\-]?[0-9]*[.]?[0-9]+"
+            maxlength="24"
+            placeholder="0.8"
+            v-model="draft.preferred_weight"
+          />
+        </label>
+        <label>
+          备注
+          <textarea v-model="draft.notes" />
+        </label>
+        <label>
+          Civitai 链接
+          <input v-model="draft.civitai_link" />
+        </label>
+        <small v-if="draft.civitai_link && !source(draft.civitai_link)">
+          仅可打开 Civitai 的 HTTPS 链接
+        </small>
+        <label>
+          基模型修正
+          <select v-model="draft.base_model">
+            <option value="">恢复自动识别</option>
+            <option
+              v-if="
+                baseline.base_model && !families.includes(baseline.base_model)
+              "
+              :value="baseline.base_model"
+            >
+              {{ baseline.base_model }}
+            </option>
+            <option v-for="v in families" :key="v">{{ v }}</option>
+          </select>
+        </label>
+        <label class="compatibility">
+          <input type="checkbox" v-model="draft.works_in_illustrious" />
+          可用于 Illustrious
+        </label>
+        <p v-if="conflict" role="alert" class="danger" ref="warning">
+          其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
+        </p>
+        <button class="primary" :disabled="!ready">保存</button>
+        <button type="button" @click="cancel">取消修改</button>
+      </fieldset>
+    </form></Transition
+  >
+  <template v-if="!editing && managing === undefined">
     <p v-if="ready">
       推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
       <small v-if="String(asset.config.preferred_weight) === '0'">
@@ -214,6 +237,7 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       <strong>触发词</strong>
       <Copy v-if="tokens.length" label="全部复制" :value="tokens.join(', ')" />
       <button
+        ref="addTrigger"
         v-else
         :disabled="!ready || locked || !!asset.config.error"
         @click="edit"
@@ -239,14 +263,20 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     <button
       v-if="costumes?.length"
       :aria-expanded="expanded"
-      @click="expanded = !expanded"
+      ref="notesButton"
+      @click="toggleNotes"
     >
       {{ expanded ? '收起' : '展开' }}原始备注
     </button>
     <h3 v-else>备注</h3>
-    <pre v-if="!costumes?.length || expanded">{{
-      asset.config.notes || '未提供'
-    }}</pre>
+    <Transition
+      name="reveal"
+      @before-leave="(el) => ((el as HTMLElement).inert = true)"
+    >
+      <pre v-if="!costumes?.length || expanded">{{
+        asset.config.notes || '未提供'
+      }}</pre>
+    </Transition>
     <template v-if="description">
       <h3>描述</h3>
       <pre>{{ description }}</pre>
@@ -261,6 +291,7 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       <ExternalLink />
     </a>
     <button
+      ref="linkButton"
       v-else
       :disabled="!ready || locked || !!asset.config.error"
       @click="edit"

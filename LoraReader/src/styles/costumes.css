@@ -52,7 +52,7 @@
 .costumes .outfit img,
 .costumes .swatch {
   width: 100%;
-  height: 148px;
+  height: clamp(100px, 100dvh - 620px, 148px);
   object-fit: contain;
   background: var(--bg);
   border-radius: 7px;
@@ -71,4 +71,83 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.outfit-tabs {
+  position: relative;
+}
+.outfit-plate {
+  position: absolute;
+  pointer-events: none;
+  transform-origin: left center;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: #362c20;
+}
+.outfit-tabs button {
+  position: relative;
+}
+.costumes .outfit-tabs [aria-pressed='true'] {
+  background: transparent;
+  border-color: transparent;
+}
+.model-detail .thumbnails button {
+  overflow: visible;
+}
+.thumbnails img,
+.thumbnails small {
+  border-radius: inherit;
+}
+.model-detail .thumbnails .on:not(:focus-visible) {
+  outline: none;
+}
+.costumes .thumbnails [aria-pressed='true'] {
+  border-color: transparent;
+}
+.thumbnail-ring {
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+}
+.upload-slot .confirmed {
+  vertical-align: middle;
+  color: var(--accent);
+}
+@keyframes confirm-slot {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-keyboard]) .confirmed {
+    animation: confirm-slot 0.12s var(--ease);
+  }
+  html:not([data-keyboard]) :is(.draft-move, .swap-move) {
+    transition: transform 0.16s cubic-bezier(0.645, 0.045, 0.355, 1);
+  }
+  html:not([data-keyboard]) :is(.reveal-enter-active, .reveal-leave-active) {
+    transition:
+      transform 0.16s var(--ease),
+      opacity 0.16s var(--ease);
+  }
+  html:not([data-keyboard]) .reveal-leave-active {
+    transition-duration: 0.12s;
+  }
+  html:not([data-keyboard]) :is(.reveal-enter-from, .reveal-leave-to) {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+/* A policy change can cancel transitionend before Vue removes the inert node. */
+[data-keyboard] .reveal-leave-active {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal-leave-active {
+    display: none;
+  }
 }

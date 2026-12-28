@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import {
+  shallowRef,
+  ref,
+  computed,
+  onMounted,
+  onBeforeUnmount,
+  watch,
+  nextTick,
+} from 'vue'
+import {
+  Check,
   X,
   ChevronLeft,
   ChevronRight,
@@ -40,6 +49,7 @@ import {
   inView,
   stopFlight,
 } from '../composables/motion'
+import { useThumbnailRing } from '../components/CostumePanel.vue'
 import Layer from '../components/Layer.vue'
 import Editor from '../components/Editor.vue'
 import Inspector from './Inspector.vue'
@@ -63,7 +73,9 @@ const current = computed(() =>
     data.value,
   ),
 )
-const items = computed(() => data.value?.items || []),
+// Keep the locked strip mounted while useLatest clears data on readback.
+const swapping = shallowRef<Picture[]>()
+const items = computed(() => swapping.value ?? data.value?.items ?? []),
   index = ref(props.initial),
   picture = computed(() => items.value[index.value])
 const writing = ref(false),
@@ -72,17 +84,41 @@ const writing = ref(false),
   viewer = ref(false),
   dragging = ref(false)
 const alertBox = ref<HTMLElement>()
+const readError = ref<HTMLElement>()
 const editor = ref<InstanceType<typeof Editor>>(),
   slot = ref<HTMLButtonElement>(),
   hero = ref<HTMLImageElement>(),
-  strip = ref<HTMLElement>(),
+  strip = useThumbnailRing(
+    () => items.value,
+    () => index.value,
+  ),
   addPreview = ref<HTMLButtonElement>(),
   file = ref<HTMLInputElement>()
 const deletion = ref<Picture>(),
   moving = ref(false),
   destination = ref(model.relative_path),
   confirm = ref(false)
+const thumbnails = computed(() => {
+  const counts = new Map<string, number>()
+  return items.value.map((p) => {
+    const n = counts.get(p.image_id) ?? 0
+    counts.set(p.image_id, n + 1)
+    return { p, key: p.image_id + ':' + n }
+  })
+})
+const training = ref(false)
+const details = ref<HTMLDetailsElement>()
+function toggleTraining(event: MouseEvent) {
+  if (training.value)
+    (event.currentTarget as HTMLElement).focus({ preventScroll: true })
+  else details.value!.open = true
+  training.value = !training.value
+}
+function finishCollapse() {
+  if (!training.value && details.value) details.value.open = false
+}
 type Upload = {
+  key: symbol
   file: File
   bind?: (binding: PreviewBinding) => void
   phase: 'waiting' | 'sending' | 'unknown' | 'failed' | 'done' | 'skipped'
@@ -272,7 +308,6 @@ async function write(action: () => Promise<void>) {
         issue.value = '操作失败，草稿已保留。请核对图集与服装信息'
         await refresh()
       }
-      nextTick(() => alertBox.value?.scrollIntoView({ block: 'center' }))
     }
     if (e instanceof Failure && [409, 404].includes(e.status)) {
       if (
@@ -284,11 +319,15 @@ async function write(action: () => Promise<void>) {
       await refresh()
       if (!error.value) await scan(false, undefined, id)
       if (conflict) editor.value?.showConflict()
-      if (e.message === 'Costume preview name conflict')
-        alertBox.value?.scrollIntoView({ block: 'center' })
     }
   } finally {
     writing.value = false
+    if (issue.value || error.value)
+      nextTick(() =>
+        (alertBox.value ?? readError.value)?.scrollIntoView({
+          block: 'center',
+        }),
+      )
   }
 }
 async function reloadPictures(identity?: string, filename?: string) {
@@ -321,7 +360,14 @@ function swap() {
       preview_index: index.value,
       confirmation: p.confirmation,
     })
-    await reloadPictures(p.image_id)
+    swapping.value = items.value
+    try {
+      await refresh(p.image_id)
+    } finally {
+      swapping.value = undefined
+    }
+    await scan(false, undefined, id)
+    if (problem.value) issue.value = problem.value
   })
 }
 function upload(
@@ -333,6 +379,7 @@ function upload(
   if (locked.value || uncertain.value) return
   if (files)
     queue.value = Array.from(files, (f) => ({
+      key: Symbol(),
       file: f,
       bind,
       status: '等待',
@@ -510,7 +557,7 @@ defineExpose({ close, key })
     <div v-if="issue && !moving" ref="alertBox" class="danger" role="alert">
       {{ issue }}
     </div>
-    <div v-if="error" class="danger">
+    <div v-if="error" ref="readError" class="danger">
       {{ error }}
       <button :disabled="locked" @click="uncertain ? reconcile() : refresh()">
         重试
@@ -518,8 +565,12 @@ defineExpose({ close, key })
     </div>
     <div
       :class="{ drop: dragging }"
-      @dragover.prevent="dragging = true"
-      @dragleave="dragging = false"
+      @dragover.prevent="dragging = !locked && !uncertain"
+      @dragleave="
+        !($event.currentTarget as HTMLElement).contains(
+          $event.relatedTarget as Node | null,
+        ) && (dragging = false)
+      "
       @drop.prevent="upload($event.dataTransfer?.files)"
     >
       <button
@@ -555,18 +606,25 @@ defineExpose({ close, key })
         >
           <ChevronLeft />
         </button>
-        <div ref="strip" class="strip">
-          <button
-            v-for="(p, i) in items"
-            :key="p.confirmation"
-            :disabled="locked || uncertain"
-            :class="{ on: index === i }"
-            :title="p.filename"
-            @click="index = i"
-          >
-            <img :src="photo(p.url, id)" :alt="p.filename" loading="lazy" />
-            <small v-if="!i">主图</small>
-          </button>
+        <div ref="strip" class="strip thumbnails">
+          <TransitionGroup :css="false" name="swap">
+            <button
+              v-for="({ p, key }, i) in thumbnails"
+              :key="key"
+              :aria-pressed="index === i"
+              :disabled="locked || uncertain"
+              :class="{ on: index === i }"
+              :title="p.filename"
+              @click="index = i"
+            >
+              <img :src="photo(p.url, id)" :alt="p.filename" loading="lazy" />
+              <small v-if="!i">主图</small
+              ><span
+                v-if="index === i"
+                class="thumbnail-ring"
+                aria-hidden="true"
+              /></button
+          ></TransitionGroup>
         </div>
         <button title="下一张" :disabled="locked || uncertain" @click="step(1)">
           <ChevronRight />
@@ -610,8 +668,20 @@ defineExpose({ close, key })
       </div>
       <small>拖入 PNG / WebP · {{ model.base_name }}</small>
     </div>
-    <p v-for="(item, i) in queue" :key="i">
-      {{ item.file.name }} · {{ item.status }}
+    <p
+      v-for="item in queue"
+      :key="item.key"
+      class="upload-slot"
+      :data-phase="item.phase"
+    >
+      {{ item.file.name }} ·
+      <span role="status"
+        ><Check
+          v-if="item.phase === 'done'"
+          aria-hidden="true"
+          class="confirmed"
+        />{{ item.status }}</span
+      >
     </p>
     <button
       v-if="!uncertain && !locked && queue.some((i) => i.phase === 'waiting')"
@@ -648,13 +718,22 @@ defineExpose({ close, key })
       <FolderInput />
       移动到
     </button>
-    <details>
-      <summary>训练详情</summary>
-      <p>大小 · {{ model.file_size }} B</p>
-      <p>修改 · {{ new Date(model.mtime_ns / 1e6).toLocaleString() }}</p>
-      <p v-for="(value, k) in current.metadata" :key="k">
-        {{ k }} · {{ value ?? '未提供' }}
-      </p>
+    <details ref="details">
+      <summary @click.prevent="toggleTraining" :aria-expanded="training">
+        训练详情
+      </summary>
+      <Transition
+        name="reveal"
+        @before-leave="(el) => ((el as HTMLElement).inert = true)"
+        @after-leave="finishCollapse"
+        ><div v-if="training">
+          <p>大小 · {{ model.file_size }} B</p>
+          <p>修改 · {{ new Date(model.mtime_ns / 1e6).toLocaleString() }}</p>
+          <p v-for="(value, k) in current.metadata" :key="k">
+            {{ k }} · {{ value ?? '未提供' }}
+          </p>
+        </div></Transition
+      >
     </details>
     <Layer v-if="deletion" label="确认删除" @close="deletion = undefined">
       <h2>删除这张本地预览图？</h2>
