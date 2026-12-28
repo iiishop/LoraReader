@@ -39,9 +39,8 @@ export function useThumbnailRing(
 }
 </script>
 <script setup lang="ts">
-import { nextTick, shallowRef } from 'vue'
 import CostumeFan from './CostumeFan.vue'
-import Layer from './Layer.vue'
+
 import { Shirt, Check } from 'lucide-vue-next'
 import { photo, type Picture, type Config } from '../api'
 import { library } from '../stores/library'
@@ -55,14 +54,31 @@ const props = defineProps<{
   trigger: Config['activation_text']
   locked: boolean
   ready: boolean
-  single?: boolean
+  choice?: number
 }>()
-const emit = defineEmits<{ manage: [index: number] }>()
+const emit = defineEmits<{
+  manage: [index: number]
+  open: [index: number, source: HTMLElement]
+}>()
 const manage = ref<HTMLButtonElement>()
-defineExpose({ focusManage: () => manage.value?.focus() })
+defineExpose({
+  focusCard: (source: HTMLElement) => fan.value?.focusCard(source),
+  focusManage: () => manage.value?.focus(),
+})
 const selected = defineModel<number>('selected', { required: true })
-const row = computed(() => props.rows[selected.value] ?? props.rows[0])
-const index = ref(0)
+const row = computed(
+  () => props.rows[props.choice ?? selected.value] ?? props.rows[0],
+)
+const single = computed(() => props.choice !== undefined)
+const preview = defineModel<number>('preview', { required: true })
+const localIndex = ref(0)
+const index = computed({
+  get: () => (single.value ? preview.value : localIndex.value),
+  set: (i: number) => {
+    if (single.value) preview.value = i
+    else localIndex.value = i
+  },
+})
 const strip = useThumbnailRing(
   () => row.value,
   () => index.value,
@@ -118,117 +134,29 @@ const current = computed(() => {
   const image = images.value?.[index.value]
   return image?.url === failed.value ? undefined : image
 })
-watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
-  immediate: true,
-})
-const fan = ref<InstanceType<typeof CostumeFan>>()
-const source = shallowRef<HTMLElement>()
-const sheet = ref<HTMLElement>()
-const choice = ref(0)
-const singleIndex = ref(0)
-let zoom: ReturnType<typeof motion>
-async function open(i: number, button: HTMLElement) {
-  const a = button.getBoundingClientRect()
-  source.value = button
-  choice.value = i
-  await nextTick()
-  const el = sheet.value
-  if (!el) return
-  el.style.setProperty('--anchor', a.left + a.width / 2 + 'px')
-  const b = el.getBoundingClientRect()
-  zoom = motion(
-    el,
-    {
-      x: a.left + a.width / 2 - b.left - b.width / 2,
-      y: a.top + a.height / 2 - b.top - b.height / 2,
-      scale: Math.min(1, a.width / b.width),
-      opacity: 0.35,
-    },
-    0.24,
-  )
-}
-function dismiss() {
-  const button = source.value
-  if (!button) return
-  const a = sheet.value?.getBoundingClientRect()
-  zoom?.kill()
-  source.value = undefined
-  nextTick(() => {
-    if (source.value) return
-    const target = fan.value?.focusCard(button)
-    if (target !== button || !a) return
-    const b = target.getBoundingClientRect()
-    if (!b.width) return
-    zoom = motion(
-      button,
-      {
-        x: a.left + a.width / 2 - b.left - b.width / 2,
-        y: a.top + a.height / 2 - b.top - b.height / 2,
-        scale: Math.min(2, a.width / b.width),
-        opacity: 0.5,
-      },
-      0.18,
-    )
-  })
-}
-function manageChoice() {
-  selected.value = choice.value
-  dismiss()
-  emit('manage', choice.value)
-}
 watch(
-  () => props.rows,
-  () => {
-    zoom?.kill()
-    source.value = undefined
+  () => props.rows[selected.value],
+  (value) => (localIndex.value = value?.main_preview_index ?? 0),
+  {
+    immediate: true,
   },
 )
-watch(source, (_, __, cleanup) => {
-  const resize = () => zoom?.kill()
-  window.addEventListener('resize', resize)
-  cleanup(() => {
-    window.removeEventListener('resize', resize)
-    resize()
-  })
-})
+const fan = ref<InstanceType<typeof CostumeFan>>()
 </script>
 <template>
   <CostumeFan
     ref="fan"
-    v-if="ready && rows.length && !single"
+    v-if="ready && rows.length"
+    v-show="!single"
+    :inert="single"
     :rows="rows"
     :pictures="pictures"
     :trigger="trigger"
     v-model:selected="selected"
-    @open="open"
+    @open="(i, source) => emit('open', i, source)"
   />
-  <Layer
-    v-if="source && rows[choice]"
-    kind="viewer"
-    class="costume-layer"
-    label="服装详情"
-    @close="dismiss"
-    @keydown.stop
-  >
-    <div class="fan-shade" @click.self="dismiss">
-      <div ref="sheet" class="fan-sheet">
-        <button autofocus class="close-detail" @click="dismiss">返回</button>
-        <h2>{{ rows[choice].name || '未命名' }}</h2>
-        <CostumePanel
-          single
-          :rows="[rows[choice]]"
-          :pictures="pictures"
-          :trigger="trigger"
-          :locked="locked"
-          :ready="ready"
-          v-model:selected="singleIndex"
-          @manage="manageChoice"
-        />
-      </div>
-    </div>
-  </Layer>
   <button v-if="!ready" disabled>管理服装</button>
-  <section v-else class="costumes" aria-label="服装">
+  <section v-else class="costumes" :class="{ single }" aria-label="服装">
     <div class="row wrap">
       <Shirt /><strong v-if="!single">服装 · {{ rows.length }}</strong>
       <button
@@ -252,7 +180,7 @@ watch(source, (_, __, cleanup) => {
           {{ i + 1 }} · {{ item.name || '未命名' }}
         </button>
       </div>
-      <div class="outfit">
+      <div class="outfit" v-if="!single">
         <img
           v-if="current"
           :key="current.url"
@@ -289,9 +217,18 @@ watch(source, (_, __, cleanup) => {
           /><Check v-if="index === i" aria-hidden="true" />
         </button>
       </div>
-      <div v-if="row.prompt.trim()" class="row wrap">
-        <Copy label="复制服装词" :value="row.prompt" />
-        <Copy label="复制完整词" :value="mergePrompt(trigger, row.prompt)" />
+      <pre v-if="single">{{ row.prompt || '暂无服装词' }}</pre>
+      <div
+        v-if="mergePrompt([], row.prompt)"
+        class="row wrap costume-actions"
+        :key="choice ?? 'model'"
+      >
+        <Copy
+          class="primary"
+          :label="single ? '复制本体＋服装' : '复制完整词'"
+          :value="mergePrompt(trigger, row.prompt)"
+        />
+        <Copy label="仅复制服装词" :value="row.prompt" />
       </div>
     </template>
   </section>

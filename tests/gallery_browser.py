@@ -497,7 +497,13 @@ def keyboard_layout(browser, url, app, root):
         if i:
             page.keyboard.press("ArrowRight")
         hit(".card:focus .badge")
-        hit(".card:focus .last")
+        expect(page.locator(".card:focus .badge")).to_have_css(
+            "background-color", "rgba(0, 0, 0, 0)"
+        )
+        if page.locator(".card:focus").locator("..").get_by_title("下一张").count():
+            hit(".card:focus .last")
+        else:
+            expect(page.locator(".card:focus .last")).to_have_count(0)
     page.evaluate("""()=>{
         window.moved=0
         const sample=()=>{

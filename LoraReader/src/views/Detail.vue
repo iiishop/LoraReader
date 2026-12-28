@@ -42,6 +42,8 @@ import {
 } from '../stores/library'
 import { useLatest } from '../composables/latest'
 import {
+  canAnimate,
+  motion,
   useFlight,
   type CardOrigin,
   capture,
@@ -51,6 +53,8 @@ import {
 } from '../composables/motion'
 import { useThumbnailRing } from '../components/CostumePanel.vue'
 import Layer from '../components/Layer.vue'
+import Badge from '../components/Badge.vue'
+import { readCostumes } from '../utils/costumes'
 import Editor from '../components/Editor.vue'
 import Inspector from './Inspector.vue'
 const props = defineProps<{
@@ -157,11 +161,130 @@ const coverUrl = computed(() => {
   return photo(cover, id, version)
 })
 
+const costumes = computed(() =>
+  readCostumes(current.value.config.costumes, items.value),
+)
+const choice = shallowRef<{
+  index: number
+  source: HTMLElement
+  top: number
+}>()
+const outfit = computed(
+  () => choice.value && costumes.value?.[choice.value.index],
+)
+const preview = ref(0)
+const outfitImages = computed(
+  () =>
+    outfit.value?.previews.map((name) =>
+      items.value.find((p) => p.filename === name),
+    ) ?? [],
+)
+const failedPreview = ref<string>()
+const shown = computed(() => {
+  if (!outfit.value) return picture.value
+  const selected = outfitImages.value[preview.value]
+  return selected?.url === failedPreview.value ? undefined : selected
+})
+function imageFailed() {
+  flight.stop()
+  if (outfit.value) failedPreview.value = shown.value?.url
+}
+const available = computed(() =>
+  outfitImages.value.flatMap((p, i) => (p ? [i] : [])),
+)
+const back = ref<HTMLButtonElement>()
+let zoom: ReturnType<typeof motion>
+function stopZoom() {
+  zoom?.kill()
+}
+function expand(from: DOMRect, to: HTMLElement, opening: boolean) {
+  const dialog = to.closest('dialog')
+  if (!dialog || !canAnimate()) return
+  const b = to.getBoundingClientRect()
+  if (!b.width || !from.width) return
+  // The side fan is outside the dialog clip used by gallery flights. Keep
+  // both hit targets stationary and fly only a non-interactive copy.
+  const image = to.querySelector('img')
+  const frame = document.createElement('div')
+  frame.className = 'costume-flight'
+  frame.setAttribute('aria-hidden', 'true')
+  if (image) frame.append(image.cloneNode())
+  Object.assign(frame.style, {
+    left: b.left + 'px',
+    top: b.top + 'px',
+    width: b.width + 'px',
+    height: b.height + 'px',
+  })
+  dialog.append(frame)
+  to.classList.add('flight-target')
+  const initialTop = dialog.scrollTop
+  const scrolled = () => {
+    if (dialog.scrollTop !== initialTop) stopZoom()
+  }
+  dialog.addEventListener('scroll', scrolled)
+  zoom = motion(
+    frame,
+    {
+      x: from.left + from.width / 2 - b.left - b.width / 2,
+      y: from.top + from.height / 2 - b.top - b.height / 2,
+      scale: Math.min(from.width / b.width, from.height / b.height),
+      opacity: 0.7,
+    },
+    opening ? 0.24 : 0.18,
+    {
+      onCleanup() {
+        dialog.removeEventListener('scroll', scrolled)
+        frame.remove()
+        to.classList.remove('flight-target')
+      },
+    },
+  )
+}
+async function openCostume(index: number, source: HTMLElement) {
+  const row = costumes.value?.[index]
+  const dialog = source.closest('dialog')
+  if (!dialog || !row || choice.value || locked.value) return
+  stopZoom()
+  stopFlight()
+  const from = source.getBoundingClientRect()
+  choice.value = { index, source, top: dialog.scrollTop }
+  failedPreview.value = undefined
+  preview.value = row.main_preview_index
+  dragging.value = false
+  await nextTick()
+  if (!slot.value || choice.value?.source !== source) return
+  dialog.scrollTop = 0
+  back.value?.focus({ preventScroll: true })
+  expand(from, slot.value, true)
+}
+async function leaveCostume(manage = false) {
+  const old = choice.value
+  if (!old) return
+  const from = slot.value?.getBoundingClientRect()
+  stopZoom()
+  stopFlight()
+  choice.value = undefined
+  viewer.value = false
+  if (manage) return
+  await nextTick()
+  const dialog = slot.value?.closest('dialog')
+  if (!dialog || choice.value) return
+  dialog.scrollTop = old.top
+  const card = editor.value?.focusCard(old.source)
+  if (!card) dialog.querySelector<HTMLElement>('.close-detail')?.focus()
+  else if (from && card === old.source) expand(from, card, false)
+}
+watch(costumes, () => leaveCostume())
+watch(preview, stopZoom)
 const uncertain = ref(false)
 function returnFromViewer(image?: HTMLImageElement) {
   viewer.value = false
   if (image && hero.value && image.src === hero.value.src)
-    flight.fly(capture(image, coverUrl.value || image.src), hero.value, 0.2)
+    flight.fly(
+      capture(image, outfit.value ? image.src : coverUrl.value || image.src),
+      hero.value,
+      0.2,
+    )
 }
 async function reconcile() {
   if (locked.value || !uncertain.value) return
@@ -236,6 +359,8 @@ function lookup(target: Asset | string) {
   })
 }
 function close() {
+  if (choice.value) return leaveCostume()
+  stopZoom()
   guard(() => {
     const img = hero.value
     let shot: ReturnType<typeof capture>
@@ -476,6 +601,13 @@ function move() {
   })
 }
 function step(d: number) {
+  if (outfit.value) {
+    const list = available.value
+    if (list.length)
+      preview.value =
+        list[(list.indexOf(preview.value) + d + list.length) % list.length]
+    return
+  }
   if (!locked.value && items.value.length)
     index.value = (index.value + d + items.value.length) % items.value.length
 }
@@ -489,6 +621,13 @@ function key(e: KeyboardEvent) {
     (e.target as Element).closest('input,textarea,select')
   )
     return
+  // Repeated native dialog cancel events may be non-cancelable. Consume
+  // Escape before the browser closes the shared dialog under the costume.
+  if (choice.value && e.key === 'Escape') {
+    e.preventDefault()
+    leaveCostume()
+    return
+  }
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     e.preventDefault()
     step(e.key === 'ArrowLeft' ? -1 : 1)
@@ -535,6 +674,7 @@ watch(
 )
 onMounted(async () => {
   window.addEventListener('beforeunload', unload)
+  window.addEventListener('resize', stopZoom)
   const pending = refresh()
   // Layer.showModal runs in the parent mount hook. Never wait for I/O here.
   await nextTick()
@@ -553,18 +693,47 @@ onMounted(async () => {
   if (!picture.value) flight.stop()
   if (props.repair === 'preview') addPreview.value?.focus()
 })
-onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
+onBeforeUnmount(() => {
+  stopZoom()
+  window.removeEventListener('resize', stopZoom)
+  window.removeEventListener('beforeunload', unload)
+})
 defineExpose({ close, key })
 </script>
 <template>
-  <div>
-    <button class="close-detail" autofocus title="关闭详情" @click="close">
+  <div :class="{ 'viewing-costume': outfit }" @pointerdown.capture="stopZoom">
+    <div class="head" :class="{ 'model-head': !outfit }">
+      <div class="row">
+        <button
+          v-if="outfit"
+          ref="back"
+          aria-label="返回"
+          title="返回"
+          @click="close"
+        >
+          <ChevronLeft />
+        </button>
+        <h2>
+          {{ model.base_name
+          }}<template v-if="outfit"> / {{ outfit.name || '未命名' }}</template>
+        </h2>
+        <Badge v-if="!outfit" plain :name="current.metadata.base_model" />
+        <small v-if="!outfit && !current.metadata.confidence">待核对</small>
+      </div>
+      <details v-if="!outfit">
+        <summary>文件路径</summary>
+        <code>{{ model.rel_path }}</code>
+      </details>
+    </div>
+    <button
+      v-if="!outfit"
+      class="close-detail"
+      autofocus
+      title="关闭详情"
+      @click="close"
+    >
       <X />
     </button>
-    <div class="head">
-      <h2>{{ model.base_name }}</h2>
-      <code>{{ model.rel_path }}</code>
-    </div>
     <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
       刷新核对
     </button>
@@ -579,29 +748,34 @@ defineExpose({ close, key })
     </div>
     <div
       :class="{ drop: dragging }"
-      @dragover.prevent="dragging = !locked && !uncertain"
+      @dragover.prevent="dragging = !outfit && !locked && !uncertain"
       @dragleave="
         !($event.currentTarget as HTMLElement).contains(
           $event.relatedTarget as Node | null,
         ) && (dragging = false)
       "
-      @drop.prevent="upload($event.dataTransfer?.files)"
+      @drop.prevent="!outfit && upload($event.dataTransfer?.files)"
     >
       <button
         ref="slot"
         class="hero"
-        :disabled="locked || uncertain || !data"
-        :title="picture ? '查看大图' : data ? '添加预览' : undefined"
-        @click="picture ? (viewer = true) : file?.click()"
+        :disabled="locked || uncertain || !data || (!!outfit && !shown)"
+        :title="shown ? '查看大图' : !outfit && data ? '添加预览' : undefined"
+        @click="shown ? (stopZoom(), (viewer = true)) : file?.click()"
       >
         <img
-          v-if="picture"
-          :key="picture.url"
+          v-if="shown"
+          :key="shown.url"
           ref="hero"
-          :src="photo(picture.url, id)"
-          :alt="picture.filename"
-          @error="flight.stop"
+          :src="photo(shown.url, id)"
+          :alt="shown.filename"
+          @error="imageFailed"
         />
+        <template v-else-if="outfit">{{
+          outfit.previews.length
+            ? '预览缺失 · 请在管理服装中解绑'
+            : '未绑定预览'
+        }}</template>
         <template v-else>
           {{
             loading
@@ -612,107 +786,119 @@ defineExpose({ close, key })
           }}
         </template>
       </button>
-      <div class="row" v-if="picture">
-        <button
-          title="上一张"
-          :disabled="locked || uncertain"
-          @click="step(-1)"
-        >
-          <ChevronLeft />
-        </button>
-        <div ref="strip" class="strip thumbnails">
-          <TransitionGroup :css="false" name="swap">
-            <button
-              v-for="({ p, key }, i) in thumbnails"
-              :key="key"
-              :aria-pressed="index === i"
-              :disabled="locked || uncertain"
-              :class="{ on: index === i }"
-              :title="p.filename"
-              @click="index = i"
-            >
-              <img :src="photo(p.url, id)" :alt="p.filename" loading="lazy" />
-              <small v-if="!i">主图</small
-              ><span
-                v-if="index === i"
-                class="thumbnail-ring"
-                aria-hidden="true"
-              /></button
-          ></TransitionGroup>
+      <div v-show="!outfit">
+        <div class="row" v-if="picture">
+          <button
+            title="上一张"
+            :disabled="locked || uncertain"
+            @click="step(-1)"
+          >
+            <ChevronLeft />
+          </button>
+          <div ref="strip" class="strip thumbnails">
+            <TransitionGroup :css="false" name="swap">
+              <button
+                v-for="({ p, key }, i) in thumbnails"
+                :key="key"
+                :aria-pressed="index === i"
+                :disabled="locked || uncertain"
+                :class="{ on: index === i }"
+                :title="p.filename"
+                @click="index = i"
+              >
+                <img :src="photo(p.url, id)" :alt="p.filename" loading="lazy" />
+                <small v-if="!i">主图</small
+                ><span
+                  v-if="index === i"
+                  class="thumbnail-ring"
+                  aria-hidden="true"
+                /></button
+            ></TransitionGroup>
+          </div>
+          <button
+            title="下一张"
+            :disabled="locked || uncertain"
+            @click="step(1)"
+          >
+            <ChevronRight />
+          </button>
         </div>
-        <button title="下一张" :disabled="locked || uncertain" @click="step(1)">
-          <ChevronRight />
-        </button>
-      </div>
-      <div class="row wrap">
-        <button
-          ref="addPreview"
-          :disabled="locked || uncertain"
-          @click="file?.click()"
-        >
-          <ImagePlus />
-          添加预览
-        </button>
-        <input
-          type="file"
-          ref="file"
-          multiple
-          hidden
-          accept="image/png,image/webp"
-          @change="upload(file?.files)"
-        />
-        <template v-if="picture">
-          {{ index + 1 }} / {{ items.length }}
+        <div class="row wrap">
           <button
-            v-if="index"
-            :disabled="locked || uncertain || editor?.managing !== undefined"
-            @click="swap"
+            ref="addPreview"
+            :disabled="locked || uncertain"
+            @click="file?.click()"
           >
-            设为主图
+            <ImagePlus />
+            添加预览
           </button>
-          <small v-else>主图</small>
-          <button
-            title="删除预览"
-            :disabled="locked || uncertain || editor?.managing !== undefined"
-            @click="deletion = { ...picture }"
-          >
-            <Trash2 />
-          </button>
-        </template>
+          <input
+            type="file"
+            ref="file"
+            multiple
+            hidden
+            accept="image/png,image/webp"
+            @change="upload(file?.files)"
+          />
+          <template v-if="picture">
+            {{ index + 1 }} / {{ items.length }}
+            <button
+              v-if="index"
+              :disabled="locked || uncertain || editor?.managing !== undefined"
+              @click="swap"
+            >
+              设为主图
+            </button>
+            <small v-else>主图</small>
+            <button
+              title="删除预览"
+              :disabled="locked || uncertain || editor?.managing !== undefined"
+              @click="deletion = { ...picture }"
+            >
+              <Trash2 />
+            </button>
+          </template>
+        </div>
+        <small v-if="dragging">拖入 PNG / WebP · {{ model.base_name }}</small>
       </div>
-      <small>拖入 PNG / WebP · {{ model.base_name }}</small>
     </div>
-    <p
-      v-for="item in queue"
-      :key="item.key"
-      class="upload-slot"
-      :data-phase="item.phase"
-    >
-      {{ item.file.name }} ·
-      <span role="status"
-        ><Check
-          v-if="item.phase === 'done'"
-          aria-hidden="true"
-          class="confirmed"
-        />{{ item.status }}</span
+    <div v-show="!outfit">
+      <p
+        v-for="item in queue"
+        :key="item.key"
+        class="upload-slot"
+        :data-phase="item.phase"
       >
-    </p>
-    <button
-      v-if="!uncertain && !locked && queue.some((i) => i.phase === 'waiting')"
-      @click="upload()"
-    >
-      继续上传剩余文件
-    </button>
-    <button
-      v-if="queue.some((i) => i.phase === 'failed')"
-      :disabled="locked || uncertain"
-      @click="upload(null, 'failed')"
-    >
-      重试失败文件
-    </button>
-    <hr />
+        {{ item.file.name }} ·
+        <span role="status"
+          ><Check
+            v-if="item.phase === 'done'"
+            aria-hidden="true"
+            class="confirmed"
+          />{{ item.status }}</span
+        >
+      </p>
+      <button
+        v-if="!uncertain && !locked && queue.some((i) => i.phase === 'waiting')"
+        @click="upload()"
+      >
+        继续上传剩余文件
+      </button>
+      <button
+        v-if="queue.some((i) => i.phase === 'failed')"
+        :disabled="locked || uncertain"
+        @click="upload(null, 'failed')"
+      >
+        重试失败文件
+      </button>
+    </div>
     <Editor
       ref="editor"
+      :costumes="costumes"
+      :choice="choice?.index"
+      v-model:preview="preview"
+      @open="openCostume"
+      @leave="leaveCostume(true)"
       :asset="current"
       :ready="!!data"
       :pictures="items"
@@ -721,6 +907,7 @@ defineExpose({ close, key })
       @save="save"
     />
     <button
+      v-show="!outfit"
       :disabled="!data || locked || uncertain"
       @click="
         guard(() => {
@@ -732,7 +919,7 @@ defineExpose({ close, key })
       <FolderInput />
       移动到
     </button>
-    <details ref="details">
+    <details ref="details" v-show="!outfit">
       <summary @click.prevent="toggleTraining" :aria-expanded="training">
         训练详情
       </summary>
@@ -790,12 +977,12 @@ defineExpose({ close, key })
       </button>
     </Layer>
     <Inspector
-      v-if="viewer && picture"
-      :picture="picture"
+      v-if="viewer && shown"
+      :picture="shown"
       :origin="hero || null"
-      :flight-key="coverUrl || hero?.src || picture.url"
-      :index="index"
-      :total="items.length"
+      :flight-key="(!outfit && coverUrl) || hero?.src || shown.url"
+      :index="outfit ? available.indexOf(preview) : index"
+      :total="outfit ? available.length : items.length"
       @lookup="lookup"
       @step="step"
       @close="returnFromViewer"

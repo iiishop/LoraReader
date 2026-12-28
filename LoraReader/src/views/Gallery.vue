@@ -567,14 +567,20 @@ function enterEmpty(el: Element) {
             </small>
           </strong>
           <span class="row">
-            <Badge :name="a.metadata.base_model" />
+            <Badge plain :name="a.metadata.base_model" />
             <small v-if="needsReview(a)">待核对</small>
-            <small class="last">
-              {{
-                filters.sort === 'global_clicks'
-                  ? a.global_clicks + ' 次 · '
-                  : ''
-              }}{{ a.covers.length ? pic(a) + 1 : 0 }} / {{ a.covers.length }}
+            <small
+              class="last"
+              v-if="filters.sort === 'global_clicks' || a.covers.length > 1"
+            >
+              <template v-if="filters.sort === 'global_clicks'"
+                >{{ a.global_clicks }} 次{{
+                  a.covers.length > 1 ? ' · ' : ''
+                }}</template
+              >
+              <template v-if="a.covers.length > 1"
+                >{{ pic(a) + 1 }} / {{ a.covers.length }}</template
+              >
             </small>
           </span>
         </button>

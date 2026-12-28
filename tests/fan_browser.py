@@ -76,8 +76,8 @@ def check_focus(page, shot):
             second.click()
         else:
             page.keyboard.press("Enter")
-        expect(page.locator(".fan-sheet h2")).to_have_text(
-            "月白" if h == 560 else "银杏"
+        expect(page.locator(".viewing-costume h2")).to_have_text(
+            "Mist Temple / 月白" if h == 560 else "Mist Temple / 银杏"
         )
         resize(w, h)
         anchor = gallery_top(page)
@@ -94,7 +94,7 @@ def check_focus(page, shot):
         if h == 844 and w == 390:
             for key, name in [
                 ("ArrowUp", "银杏"),
-                ("End", "暂无封面夜幕"),
+                ("End", "夜幕"),
                 ("Home", "晨雾"),
             ]:
                 drawer.evaluate("el=>el.scrollTop=0")
@@ -147,7 +147,7 @@ def check_resize(page, shot):
         resize(1440, 900)
         fourth()
         second.click()
-        expect(page.locator(".fan-sheet h2")).to_have_text("月白")
+        expect(page.locator(".viewing-costume h2")).to_have_text("Mist Temple / 月白")
         resize(1280, height)
         if action == "返回":
             button(page, "返回").click()
@@ -192,7 +192,11 @@ def check_resize(page, shot):
         page.mouse.move(
             box["x"] + box["width"] / 2 + dx, box["y"] + box["height"] / 2, steps=4
         )
-        expect(hint.locator(".armed")).to_contain_text("松开")
+        if key == "End":
+            expect(hint).to_have_text("暂无服装词")
+        else:
+            expect(hint.locator("span")).to_have_count(1)
+            expect(hint.locator(".armed")).to_contain_text("松开")
         inside(hint)
         shot(f"drag-{width}-{height}")
         page.mouse.up()
@@ -201,6 +205,31 @@ def check_resize(page, shot):
         inside(status)
         shot(f"receipt-{width}-{height}")
 
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    for height in (600, 844):
+        resize(390, height)
+        fourth()
+        page.keyboard.press("End")
+        card.evaluate("e=>e.scrollIntoView({block:'center'})")
+        card.hover()
+        count = page.evaluate("window.writes")
+        page.mouse.down()
+        expect(hint).to_have_text("暂无服装词")
+        for shift in [0, 76]:
+            if shift:
+                page.mouse.move(195 + shift, card.bounding_box()["y"] + 70)
+            inside(hint)
+            expect(hint).to_have_text("暂无服装词")
+            assert card.evaluate("""card=>{
+              const rect=el=>el.getBoundingClientRect()
+              const nav=rect(document.querySelector('.fan-nav'))
+              const hint=rect(document.querySelector('.fan-hint'))
+              const icon=rect(card.querySelector('.missing-cover'))
+              const name=rect(card.querySelector('strong'))
+              return icon.bottom < name.top && (hint.bottom<=nav.top || hint.top>=nav.bottom)
+            }""")
+        page.mouse.up()
+        assert page.evaluate("window.writes") == count
     for scale in ["100%", "200%"]:
         page.evaluate("scale=>document.documentElement.style.fontSize=scale", scale)
         resize(390, 844)
@@ -314,7 +343,7 @@ def check(browser, root, state):
 
     fan = page.locator(".costume-fan")
     card = fan.locator("[aria-current=true]")
-    sheet = page.locator(".fan-sheet")
+    sheet = page.locator(".viewing-costume")
 
     def drag(target, x, action=None):
         r = target.bounding_box()
@@ -325,6 +354,7 @@ def check(browser, root, state):
         pause(350)
         if action == "back":
             page.mouse.move(a, b, steps=8)
+            expect(page.locator(".fan-hint")).to_have_text("松开取消")
         if action == "escape":
             page.keyboard.press("Escape")
         if action == "lost":
@@ -365,16 +395,42 @@ def check(browser, root, state):
         expect(fan.locator(".fan-slot:not([inert])")).to_have_count(5)
         expect(page.locator(".outfit pre")).to_have_text("cape, silk 3")
         shot("arc")
+        page.keyboard.press("ArrowRight")
+        expect(page.locator(".hero img")).to_have_attribute("alt", "Mist Temple_1.png")
+        model_image = page.locator(".hero img").get_attribute("src")
         card.click()
-        expect(sheet.locator("h2")).to_have_text(names[3])
+        expect(sheet.locator("h2")).to_have_text("Mist Temple / " + names[3])
         expect(sheet.locator("pre")).to_have_text("cape, silk 3")
+        expect(page.locator("dialog[open]")).to_have_count(1)
+        expect(page.locator(".costume-layer,.fan-shade,.fan-sheet")).to_have_count(0)
+        expect(fan).to_have_attribute("inert", "")
+        expect(fan).to_be_hidden()
+        expect(button(page, "返回")).to_be_focused()
+        expect(sheet.locator(".hero img")).to_have_attribute("alt", "Mist Temple_4.png")
+        sheet.locator(".hero").click()
+        expect(page.locator(".canvas")).to_be_visible()
+        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(1)
+        expect(sheet.locator(".hero img")).to_have_attribute("alt", "Mist Temple.png")
         pause(950)
         shot("outfit")
         button(page, "返回").click()
         expect(card).to_be_focused()
         pause()
+        expect(page.locator(".hero img")).to_have_attribute("src", model_image)
         assert page.evaluate("window.writes") == 0
+        page.evaluate("""()=>{
+            const write=navigator.clipboard.writeText
+            navigator.clipboard.writeText=text=>new Promise(resolve=>{
+              window.releaseWrite=()=>{navigator.clipboard.writeText=write;resolve(write(text))}
+            })
+        }""")
         drag(card, -86)
+        expect(fan.locator("[aria-busy=true]")).to_have_count(1)
+        expect(fan.get_by_role("status")).to_have_count(0)
+        page.evaluate("releaseWrite()")
+        expect(fan.get_by_role("status")).to_have_text("已复制")
         assert read() == "Cloud, cape, silk 3", read()
         print("left", read())
         drag(card, 88)
@@ -414,17 +470,17 @@ def check(browser, root, state):
         card.hover()
         for d in [1] * 9 + [-1, 1]:
             page.mouse.wheel(0, d * 100)
-        expect(card).to_contain_text("暂无封面")
+        expect(card.get_by_role("img", name="暂无封面")).to_be_visible()
         settle(page)
         drag(card, 80)
         expect(fan.get_by_role("status")).to_have_text("暂无服装词")
         assert read() == "cape, silk 0"
         other = button(page, "查看服装 6 霜色")
         other.click()
-        expect(sheet.locator("h2")).to_have_text(names[5])
+        expect(sheet.locator("h2")).to_have_text("Mist Temple / " + names[5])
         page.keyboard.press("Escape")
         expect(other).to_be_focused()
-        expect(card).to_contain_text("暂无封面")
+        expect(card.get_by_role("img", name="暂无封面")).to_be_visible()
         drag(other, -80)
         assert read() == "Cloud, cape, silk 5"
         for x, action in [(24, None), (83, "escape"), (88, "lost")]:
@@ -432,6 +488,8 @@ def check(browser, root, state):
             assert read() == "Cloud, cape, silk 5"
         assert page.evaluate("window.writes") == 5
         page.keyboard.press("Escape")
+        expect(source).to_be_focused()
+        assert gallery_top(page) == before
         check_focus(page, shot)
         check_resize(page, shot)
         source.click()
@@ -445,6 +503,9 @@ def check(browser, root, state):
         drag(other, 80)
         expect(page.get_by_role("dialog", name="手动复制")).to_be_visible()
         expect(page.locator("textarea")).to_have_value("cape, silk 5")
+        assert page.locator("textarea").evaluate(
+            "el=>el.selectionStart===0 && el.selectionEnd===el.value.length"
+        )
         page.keyboard.press("Escape")
         page.emulate_media(reduced_motion="reduce")
         expect(card).to_be_visible()
@@ -452,7 +513,8 @@ def check(browser, root, state):
         page.keyboard.press("Home")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        expect(sheet.locator("h2")).to_have_text(names[1])
+        expect(sheet.locator("h2")).to_have_text("Mist Temple / " + names[1])
+        expect(page.locator(".costume-flight")).to_have_count(0)
         page.set_viewport_size({"width": 390, "height": 844})
         settle(page)
         anchor = gallery_top(page)
