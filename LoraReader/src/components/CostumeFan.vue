@@ -8,7 +8,7 @@ import {
   shallowRef,
   watch,
 } from 'vue'
-import { ChevronUp, ChevronDown } from 'lucide-vue-next'
+import { ChevronUp, ChevronDown, ImageOff } from 'lucide-vue-next'
 import { photo, type Picture, type Config } from '../api'
 import { library } from '../stores/library'
 import { mergePrompt, type Costume } from '../utils/costumes'
@@ -55,7 +55,9 @@ const cards = computed(() => {
           '--enter-x': -side.value * size.value * 0.65 + 'px',
           '--enter-y': -d * size.value * 0.6 + 'px',
           '--delay': depth * 36 + 'ms',
-          translate: drag.value?.i === i ? dx.value + 'px' : '0px',
+          '--gap': d > 0 ? 'var(--reserved,0px)' : '0px',
+          translate:
+            drag.value?.i === i ? dx.value + 'px var(--gap)' : '0px var(--gap)',
           transform: `translate(${-side.value * d * d * size.value * 0.09}px,${d * size.value * 0.82}px) rotate(${side.value * d * 10}deg) scale(${1 - depth * 0.14})`,
           opacity: depth > radius.value ? 0 : 1 - depth * 0.17,
           zIndex: 4 - depth,
@@ -64,17 +66,72 @@ const cards = computed(() => {
     })
 })
 
-const above = ref(false)
 const inline = ref(false)
-const bounds = ref<Record<string, string>>({})
-function placeFeedback(event: Event) {
-  placeFeedbackFor(event.currentTarget as HTMLElement)
-}
-function placeFeedbackFor(card: HTMLElement) {
-  if (!inline.value || drag.value) return
-  const target = card.getBoundingClientRect()
-  const dialog = root.value!.closest('dialog')!.getBoundingClientRect()
-  above.value = target.top - dialog.top > dialog.bottom - target.bottom
+const feedback = ref<HTMLElement>()
+const direction = ref(0)
+const pulledBack = ref(false)
+const missing = computed(
+  () => drag.value && !mergePrompt([], props.rows[drag.value.i]?.prompt ?? ''),
+)
+
+// The fan's translate establishes a containing block. Measure obstacles in
+// viewport coordinates, converting only the final position to local pixels.
+function placeFeedback(x: number, y: number, card: HTMLElement) {
+  const fan = root.value,
+    box = feedback.value
+  if (!fan || !box || !drag.value) return
+  const dialog = fan.closest('dialog')!
+  const area = inline.value
+    ? dialog.getBoundingClientRect()
+    : new DOMRect(0, 0, innerWidth, innerHeight)
+  const base = fan.getBoundingClientRect()
+  const w = box.offsetWidth,
+    h = box.offsetHeight
+  const avoid = [
+    fan.querySelector('.fan-nav'),
+    dialog.querySelector('.close-detail'),
+    card.querySelector('strong'),
+    fan.querySelector('[aria-current=true] strong'),
+  ].flatMap((el) => (el ? [el.getBoundingClientRect()] : []))
+  const left = Math.max(area.left + 6, Math.min(x - w / 2, area.right - w - 6))
+  const top = Math.max(area.top + 6, Math.min(y - h / 2, area.bottom - h - 6))
+  const candidates = [
+    [left, y - h - 16],
+    [left, y + 16],
+    [x - w - 16, top],
+    [x + 16, top],
+    [left, area.bottom - h - 8],
+    [area.left + 8, area.top + 8],
+  ]
+  const row = fan.querySelector('.fan-space')!.getBoundingClientRect()
+  if (row.height)
+    candidates.unshift([
+      base.left + (base.width - w) / 2,
+      row.top + (row.height - h) / 2,
+    ])
+  // A card may be at either edge after keyboard navigation or manual scroll.
+  for (const obstacle of avoid) {
+    candidates.push([left, obstacle.top - h - 4], [left, obstacle.bottom + 4])
+  }
+  const safe = candidates.find(
+    ([l, t]) =>
+      l >= area.left &&
+      l + w <= area.right &&
+      t >= area.top &&
+      t + h <= area.bottom &&
+      (x < l || x > l + w || y < t || y > t + h) &&
+      avoid.every(
+        (r) =>
+          l + w <= r.left || l >= r.right || t + h <= r.top || t >= r.bottom,
+      ),
+  )
+  const nav = avoid[0]
+  const [l, t] = safe ?? [
+    left,
+    nav && nav.bottom + h < area.bottom ? nav.bottom + 1 : area.top + 4,
+  ]
+  box.style.left = l - base.left + 'px'
+  box.style.top = t - base.top + 'px'
 }
 
 // Fixed cards sit outside the scrollport. Only inline cards need revealing,
@@ -86,13 +143,19 @@ function revealInDialog(target: HTMLElement) {
   const view = dialog.getBoundingClientRect()
   const box = target.getBoundingClientRect()
   const padding = Math.max(12, view.height * 0.15)
-  if (
+  const nav = root.value?.querySelector('.fan-nav')?.getBoundingClientRect()
+  // Prefer the card's usual position, but keep the whole navigation row
+  // above it when both fit. In short windows the focus ring takes priority.
+  const edge = 12
+  const fits = nav && box.bottom - nav.top + 2 * edge <= view.height
+  const top = fits ? nav.top - edge : Infinity
+  const centered = box.top + box.height / 2 - (view.top + view.height / 2)
+  const visible =
     box.top >= view.top + Math.min(68, padding) &&
     box.bottom <= view.bottom - Math.min(64, padding)
-  )
-    return
+  const offset = Math.min(visible ? 0 : centered, top - view.top)
+  if (!offset) return
 
-  const offset = box.top + box.height / 2 - (view.top + view.height / 2)
   dialog.scrollTop = Math.max(
     0,
     Math.min(
@@ -115,7 +178,6 @@ function focusCard(preferred?: HTMLElement | null) {
   revealInDialog(card)
   card.focus({ preventScroll: true })
   if (document.activeElement !== card) return
-  placeFeedbackFor(card)
   return card
 }
 defineExpose({ focusCard })
@@ -130,14 +192,6 @@ function layout() {
   const room = Math.max(right, dialog.offsetLeft)
   radius.value = Math.min(props.rows.length - 1, innerHeight < 570 ? 1 : 2)
   inline.value = innerWidth < 820 || innerHeight < 390
-  bounds.value = {
-    '--panel-x': dialog.offsetLeft + dialog.offsetWidth / 2 + 'px',
-    '--panel-top': dialog.offsetTop + 12 + 'px',
-    '--panel-bottom':
-      innerHeight - dialog.offsetTop - dialog.offsetHeight + 12 + 'px',
-    '--panel-width': dialog.offsetWidth - 32 + 'px',
-    '--room': room - 16 + 'px',
-  }
   size.value = inline.value
     ? 110
     : Math.floor(
@@ -152,8 +206,6 @@ function layout() {
   const inset = Math.max(size.value * 0.9, 86) + 20
   const edge = side.value === 1 ? innerWidth - right : dialog.offsetLeft
   left.value = edge + side.value * inset - size.value / 2
-  bounds.value['--feedback-offset'] =
-    side.value * (Math.min(inset, room / 2) - inset) + 'px'
   if (active && !restoring) {
     restoring = true
     nextTick(() => {
@@ -167,7 +219,6 @@ function layout() {
       if (!active.isConnected || active.closest('[inert]')) focusCard()
       else if (inline.value) {
         revealInDialog(active)
-        placeFeedbackFor(active)
       }
     })
   }
@@ -237,7 +288,9 @@ function release() {
 }
 function down(e: PointerEvent, i: number) {
   if (!e.isPrimary || e.button !== 0 || drag.value) return
-  placeFeedback(e)
+  direction.value = 0
+  pulledBack.value = false
+  payload.value = ''
   const button = e.currentTarget as HTMLElement
   motion(button, {}, 0)
   entering.value = false
@@ -246,6 +299,7 @@ function down(e: PointerEvent, i: number) {
   moved = false
   empty.value = false
   drag.value = { id: e.pointerId, i, x: e.clientX, y: e.clientY, button }
+  nextTick(() => placeFeedback(e.clientX, e.clientY, button))
 }
 function track(e: PointerEvent) {
   const p = drag.value
@@ -254,7 +308,10 @@ function track(e: PointerEvent) {
     y = e.clientY - p.y
   if (Math.hypot(x, y) > 6) moved = true
   if (moved && Math.abs(y) > Math.max(24, Math.abs(x))) return cancel()
+  if (Math.abs(x) >= threshold) pulledBack.value = true
+  if (Math.abs(x) > 6) direction.value = Math.sign(x)
   dx.value = x
+  nextTick(() => placeFeedback(e.clientX, e.clientY, p.button))
 }
 async function finish(e: PointerEvent) {
   track(e)
@@ -339,11 +396,10 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="costume-fan"
-    :class="{ entering, inline, above }"
+    :class="{ entering, inline }"
     @keydown="entering = false"
     aria-label="滚动挑选服装"
     :style="{
-      ...bounds,
       left: left + 'px',
       '--size': size + 'px',
       '--radius': radius,
@@ -394,8 +450,6 @@ onBeforeUnmount(() => {
           :aria-label="'查看服装 ' + (c.i + 1) + ' ' + c.row.name"
           :aria-current="c.d === 0"
           :tabindex="c.d === 0 ? 0 : -1"
-          @focus="placeFeedback"
-          @pointerenter="placeFeedback"
           @pointerdown="down($event, c.i)"
           @pointermove="track"
           @pointerup="finish"
@@ -415,22 +469,34 @@ onBeforeUnmount(() => {
             alt=""
             @error="broken.add(c.src)"
           />
-          <span v-else>暂无封面</span>
+          <ImageOff
+            v-else
+            class="missing-cover"
+            aria-label="暂无封面"
+            role="img"
+          />
           <strong>{{ c.row.name || '未命名' }}</strong>
         </button>
       </div>
     </div>
-    <div class="fan-hint" :class="{ visible: drag }">
-      <span :class="{ armed: dx <= -threshold }"
-        >← {{ dx <= -threshold ? '松开' : '左拖' }}复制本体＋服装</span
-      >
-      <span :class="{ armed: dx >= threshold }"
-        >{{ dx >= threshold ? '松开' : '右拖' }}复制服装词 →</span
-      >
-    </div>
-    <div class="fan-receipt" ref="receipt">
-      <span v-if="empty" role="status">暂无服装词</span>
-      <Copy v-else-if="payload" :value="payload" compact tabindex="-1" />
+    <div class="fan-space" aria-hidden="true" />
+    <div ref="feedback" class="fan-feedback">
+      <div v-if="drag" class="fan-hint visible">
+        <span v-if="missing">暂无服装词</span>
+        <span v-else-if="pulledBack && Math.abs(dx) < threshold">松开取消</span>
+        <template v-else>
+          <span v-if="direction <= 0" :class="{ armed: dx <= -threshold }"
+            >← {{ dx <= -threshold ? '松开' : '左拖' }}复制本体＋服装</span
+          >
+          <span v-if="direction >= 0" :class="{ armed: dx >= threshold }"
+            >{{ dx >= threshold ? '松开' : '右拖' }}仅复制服装词 →</span
+          >
+        </template>
+      </div>
+      <div class="fan-receipt" ref="receipt">
+        <span v-if="empty" role="status">暂无服装词</span>
+        <Copy v-else-if="payload" :value="payload" compact tabindex="-1" />
+      </div>
     </div>
   </section>
 </template>

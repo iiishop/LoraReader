@@ -3,19 +3,23 @@ import { ref, computed, nextTick } from 'vue'
 import { ExternalLink, Pencil } from 'lucide-vue-next'
 import CostumePanel from './CostumePanel.vue'
 import CostumeEditor from './CostumeEditor.vue'
-import { readCostumes } from '../utils/costumes'
+import type { Costume } from '../utils/costumes'
 import type { Asset, Config, Picture, PreviewBinding } from '../api'
 import { words, families, source, tag } from '../stores/catalog'
 import { duplicate } from '../stores/library'
 import Copy from './Copy.vue'
-import Badge from './Badge.vue'
+
 const props = defineProps<{
+  costumes: Costume[] | null
+  choice?: number
   asset: Asset
   locked: boolean
   ready: boolean
   pictures: Picture[]
 }>()
 const emit = defineEmits<{
+  open: [index: number, source: HTMLElement]
+  leave: []
   upload: [files: FileList, bind: (binding: PreviewBinding) => void]
   save: [
     config: Config,
@@ -23,9 +27,12 @@ const emit = defineEmits<{
     versions?: Record<string, string>,
   ]
 }>()
-const costumes = computed(() =>
-  readCostumes(props.asset.config.costumes, props.pictures),
-)
+const preview = defineModel<number>('preview', { required: true })
+function manage(index: number) {
+  emit('leave')
+  selected.value = index
+  managing.value = index
+}
 const description = computed(() => {
   const c = props.asset.config
   return 'description' in c && typeof c.description === 'string'
@@ -131,26 +138,42 @@ function saved() {
   if (outfits.value) selected.value = outfits.value.selected
   cancel()
 }
-defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
+defineExpose({
+  focusCard: (source: HTMLElement) => panel.value?.focusCard(source),
+  managing,
+  dirty,
+  save,
+  cancel,
+  saved,
+  edit,
+  showConflict,
+})
 </script>
 <template>
-  <div class="row wrap">
-    <Badge :name="asset.metadata.base_model" />
-    <span v-if="!asset.metadata.confidence">待核对</span>
-    <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
-    <button
-      ref="editButton"
-      v-if="!editing && managing === undefined"
-      :disabled="!ready || locked || !!asset.config.error"
-      @click="edit"
-    >
-      <Pencil />
-      编辑
-    </button>
-  </div>
-  <p v-if="duplicate.has(asset.name)">标签不含目录，请核对目标文件</p>
-  <p class="danger" v-if="asset.config.error">侧车无法读取，请修复后重扫</p>
-  <p class="danger" v-if="asset.metadata.error">模型头无法读取</p>
+  <template v-if="choice === undefined">
+    <div class="row wrap">
+      <span v-if="ready">
+        推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
+        <small v-if="String(asset.config.preferred_weight) === '0'">
+          请核对权重
+        </small>
+      </span>
+
+      <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
+      <button
+        ref="editButton"
+        v-if="!editing && managing === undefined"
+        :disabled="!ready || locked || !!asset.config.error"
+        @click="edit"
+      >
+        <Pencil />
+        编辑
+      </button>
+    </div>
+    <p v-if="duplicate.has(asset.name)">标签不含目录，请核对目标文件</p>
+    <p class="danger" v-if="asset.config.error">侧车无法读取，请修复后重扫</p>
+    <p class="danger" v-if="asset.metadata.error">模型头无法读取</p>
+  </template>
   <CostumeEditor
     v-if="managing !== undefined"
     ref="outfits"
@@ -227,27 +250,32 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
     </form></Transition
   >
   <template v-if="!editing && managing === undefined">
-    <p v-if="ready">
-      推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
-      <small v-if="String(asset.config.preferred_weight) === '0'">
-        请核对权重
-      </small>
-    </p>
-    <div class="row wrap">
-      <strong>触发词</strong>
-      <Copy v-if="tokens.length" label="全部复制" :value="tokens.join(', ')" />
-      <button
-        ref="addTrigger"
-        v-else
-        :disabled="!ready || locked || !!asset.config.error"
-        @click="edit"
-      >
-        添加触发词
-      </button>
-    </div>
-    <div class="row wrap">
-      <Copy v-for="(word, i) in tokens" :key="i" :label="word" :value="word" />
-    </div>
+    <template v-if="choice === undefined">
+      <div class="row wrap">
+        <strong>触发词</strong>
+        <Copy
+          v-if="tokens.length"
+          label="全部复制"
+          :value="tokens.join(', ')"
+        />
+        <button
+          ref="addTrigger"
+          v-else
+          :disabled="!ready || locked || !!asset.config.error"
+          @click="edit"
+        >
+          添加触发词
+        </button>
+      </div>
+      <div class="row wrap">
+        <Copy
+          v-for="(word, i) in tokens"
+          :key="i"
+          :label="word"
+          :value="word"
+        />
+      </div>
+    </template>
     <CostumePanel
       ref="panel"
       v-if="costumes"
@@ -257,60 +285,67 @@ defineExpose({ managing, dirty, save, cancel, saved, edit, showConflict })
       :pictures="pictures"
       :trigger="asset.config.activation_text"
       :locked="!ready || locked || !!asset.config.error"
-      @manage="managing = $event"
+      :choice="choice"
+      v-model:preview="preview"
+      @open="(i, source) => emit('open', i, source)"
+      @manage="manage"
     />
     <p v-else class="danger">服装格式异常，请先核对侧车文件。</p>
-    <button
-      v-if="costumes?.length"
-      :aria-expanded="expanded"
-      ref="notesButton"
-      @click="toggleNotes"
-    >
-      {{ expanded ? '收起' : '展开' }}原始备注
-    </button>
-    <h3 v-else>备注</h3>
-    <Transition
-      name="reveal"
-      @before-leave="(el) => ((el as HTMLElement).inert = true)"
-    >
-      <pre v-if="!costumes?.length || expanded">{{
-        asset.config.notes || '未提供'
-      }}</pre>
-    </Transition>
-    <template v-if="description">
-      <h3>描述</h3>
-      <pre>{{ description }}</pre>
+    <template v-if="choice === undefined">
+      <button
+        v-if="costumes?.length"
+        :aria-expanded="expanded"
+        ref="notesButton"
+        @click="toggleNotes"
+      >
+        {{ expanded ? '收起' : '展开' }}原始备注
+      </button>
+      <h3 v-else>备注</h3>
+      <Transition
+        name="reveal"
+        @before-leave="(el) => ((el as HTMLElement).inert = true)"
+      >
+        <pre v-if="!costumes?.length || expanded">{{
+          asset.config.notes || '未提供'
+        }}</pre>
+      </Transition>
+      <template v-if="description">
+        <h3>描述</h3>
+        <pre>{{ description }}</pre>
+      </template>
+      <a
+        v-if="source(asset.config.civitai_link)"
+        :href="source(asset.config.civitai_link)"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        civitai.com
+        <ExternalLink />
+      </a>
+      <button
+        ref="linkButton"
+        v-else
+        :disabled="!ready || locked || !!asset.config.error"
+        @click="edit"
+      >
+        {{ asset.config.civitai_link ? '修改无效链接' : '补充链接' }}
+      </button>
+      <Copy
+        v-if="asset.config.civitai_link"
+        label="复制地址"
+        :value="String(asset.config.civitai_link)"
+      />
     </template>
-    <a
-      v-if="source(asset.config.civitai_link)"
-      :href="source(asset.config.civitai_link)"
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      civitai.com
-      <ExternalLink />
-    </a>
-    <button
-      ref="linkButton"
-      v-else
-      :disabled="!ready || locked || !!asset.config.error"
-      @click="edit"
-    >
-      {{ asset.config.civitai_link ? '修改无效链接' : '补充链接' }}
-    </button>
-    <Copy
-      v-if="asset.config.civitai_link"
-      label="复制地址"
-      :value="String(asset.config.civitai_link)"
-    />
   </template>
-  <p class="muted">
-    自动识别 · {{ asset.automatic.base_model }} ·
-    {{ Math.round(asset.automatic.confidence * 100) }}%
-    <br />
-    {{ asset.automatic.model_info.join(' · ') || '未提供依据' }}
-  </p>
-  <p v-if="!editing && asset.config.works_in_illustrious === true">
-    兼容备注 · 可用于 Illustrious
-  </p>
+  <template v-if="choice === undefined">
+    <p class="muted">
+      自动识别 · {{ asset.automatic.base_model }} ·
+      {{ Math.round(asset.automatic.confidence * 100) }}%
+      <br />
+      {{ asset.automatic.model_info.join(' · ') || '未提供依据' }}
+    </p>
+    <p v-if="!editing && asset.config.works_in_illustrious === true">
+      兼容备注 · 可用于 Illustrious
+    </p>
+  </template>
 </template>

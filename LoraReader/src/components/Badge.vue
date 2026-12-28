@@ -23,8 +23,13 @@ export function style(name: string) {
 }
 </script>
 <script setup lang="ts">
-defineProps<{ name: string }>()
+defineProps<{ name: string; plain?: boolean }>()
 </script>
 <template>
-  <span class="badge" :style="style(name)">{{ name }}</span>
+  <span
+    class="badge"
+    :class="{ plain }"
+    :style="plain ? { color: style(name).color } : style(name)"
+    >{{ name }}</span
+  >
 </template>

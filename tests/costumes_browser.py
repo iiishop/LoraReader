@@ -99,11 +99,19 @@ def check(browser, root, state):
         click("收起原始备注")
         for label, expected in [
             ("全部复制", trigger),
-            ("复制服装词", prompt),
+            ("仅复制服装词", prompt),
             ("复制完整词", "Cloud, cape, (cape:1.3), silk"),
         ]:
             page.get_by_text(label, exact=True).click()
             assert page.evaluate("navigator.clipboard.readText()") == expected
+        page.locator(".fan-card[aria-current=true]").click()
+        for label, expected in [
+            ("复制本体＋服装", "Cloud, cape, (cape:1.3), silk"),
+            ("仅复制服装词", prompt),
+        ]:
+            page.get_by_text(label, exact=True).click()
+            assert page.evaluate("navigator.clipboard.readText()") == expected
+        click("返回")
         assert side.read_bytes() == raw
         click("2 · 冬装")
         expect(image).to_have_count(0)
@@ -662,11 +670,11 @@ def check_motion(browser, root, state):
         button(page, "收起原始备注").click()
         moved("reveal-leave-active")
         expect(button(page, "展开原始备注")).to_be_focused()
-        summary = page.locator("summary")
+        summary = page.get_by_text("训练详情", exact=True)
         page.evaluate("moves.length=0")
         summary.click()
         moved("reveal-enter-active")
-        expect(page.locator("details")).to_contain_text("大小")
+        expect(page.locator("details[open]")).to_contain_text("大小")
         summary.click()
         moved("reveal-leave-active")
         expect(summary).to_be_focused()

@@ -1104,3 +1104,36 @@ aside button:not([aria-current]) {
     }
   }
 }
+.badge.plain {
+  padding-inline: 0;
+  border-radius: 0;
+}
+.model-detail .head {
+  padding-bottom: 6px;
+}
+.model-detail .head details {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.model-detail .head summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.model-detail .head h2 {
+  min-width: 0;
+}
+.model-detail .head .badge {
+  flex: none;
+  max-width: 40%;
+}
+.model-detail .model-head {
+  float: left;
+  width: calc(100% - 48px);
+}
+.model-detail .model-head summary {
+  padding: 0;
+}
+.model-detail .close-detail + * {
+  clear: both;
+}
