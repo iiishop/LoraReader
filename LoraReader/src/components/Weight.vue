@@ -5,23 +5,25 @@ const value = defineModel<string>({ required: true })
 defineProps<{ name: string }>()
 const previous = ref<string>()
 let cancelled = false
-function start() {
+function start(e: PointerEvent) {
+  if (!e.isPrimary || e.button !== 0) return
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   cancelled = false
   previous.value = value.value
 }
 function cancel(e: Event) {
   if (previous.value === undefined) return
   e.preventDefault()
+  e.stopPropagation()
   cancelled = true
   value.value = previous.value
   previous.value = undefined
   const input = e.currentTarget as HTMLInputElement
-  input.value = value.value
-  input.blur()
+  input.value = valid(value.value) ? value.value : '0.8'
 }
 function slide(e: Event) {
   const input = e.target as HTMLInputElement
-  if (cancelled) input.value = value.value
+  if (cancelled) input.value = valid(value.value) ? value.value : '0.8'
   else value.value = Number(input.value).toFixed(2)
 }
 function adjust(delta: number) {
@@ -71,6 +73,7 @@ function wheel(e: WheelEvent) {
       :aria-valuetext="valid(value) ? value : '待调整'"
       :value="valid(value) ? value : 0.8"
       @pointerdown="start"
+      @wheel="wheel"
       @keydown="cancelled = false"
       @pointercancel="cancel"
       @pointerup="previous = undefined"

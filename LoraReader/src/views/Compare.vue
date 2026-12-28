@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { motion } from '../composables/motion'
 import Layer from '../components/Layer.vue'
 import { preview } from '../stores/recipe'
 import { library } from '../stores/library'
@@ -9,6 +10,8 @@ const selected = defineModel<string[]>({ required: true })
 const linked = ref(true)
 const initial = () => ({ scale: 1, x: 0, y: 0 })
 const views = ref([initial(), initial()])
+const tools = ref<HTMLElement>()
+onMounted(() => motion(tools.value!, { y: -4, opacity: 0 }, 0.16))
 const grid = ref<HTMLElement>()
 const frames = ref([
   { width: 0, height: 0, ratio: 1 },
@@ -85,7 +88,7 @@ function wheel(i: number, e: WheelEvent) {
 </script>
 <template>
   <Layer kind="viewer" label="效果图对比" @close="emit('close')">
-    <div class="line compare-tools">
+    <div ref="tools" class="line compare-tools">
       <button @click="emit('close')">返回配方</button>
       <label>
         <input type="checkbox" v-model="linked" @change="sync(0)" />
@@ -126,6 +129,7 @@ function wheel(i: number, e: WheelEvent) {
           @wheel="wheel(i, $event)"
         >
           <img
+            :key="selected[i]"
             @load="loaded(i, $event)"
             :src="preview(selected[i], library, version)"
             :alt="i ? 'B' : 'A'"

@@ -8,6 +8,115 @@ from gallery_browser import button, fixture, settle
 from playwright.sync_api import expect
 
 
+def watch_motion(page, selector):
+    # Observe actual inline GSAP frames, even when Playwright waits for stability.
+    page.evaluate(
+        """selector => {
+        window.probe?.disconnect()
+        window.framesSeen = []
+        window.probe = new MutationObserver(records => {
+            for (const {target} of records) {
+                if (!target.matches(selector) || !target.style.transform) continue
+                const m = new DOMMatrix(getComputedStyle(target).transform)
+                if (m.e || m.f || m.a !== 1) framesSeen.push([m.e,m.f,m.a])
+            }
+        })
+        probe.observe(document.body,{subtree:true,attributes:true,attributeFilter:['style']})
+    }""",
+        selector,
+    )
+
+
+def moved(page, axis=1):
+    page.wait_for_function(
+        "axis => framesSeen.some(f => f[axis] !== (axis===2 ? 1 : 0))", arg=axis
+    )
+    page.evaluate("probe.disconnect()")
+
+
+def check_members(page):
+    rows = page.locator(".member")
+    join = button(page, "加入 LoRA")
+    expect(join).to_be_focused()
+    expect(page.locator(".picker")).to_have_count(0)
+    night = rows.filter(has_text="Night Street")
+    night.evaluate("el => window.nightRow = el")
+    for direction, index in [("上移", 0), ("下移", 1)]:
+        watch_motion(page, ".member")
+        page.get_by_title(direction + " Night Street").click()
+        moved(page)
+        assert rows.nth(index).evaluate("el => el === nightRow")
+        expect(rows.nth(index)).to_be_focused()
+        assert (
+            page.locator(".output pre")
+            .text_content()
+            .startswith("<lora:Night Street" if not index else "<lora:Mist Temple")
+        )
+    watch_motion(page, ".member")
+    button(page, "移除 Mist Temple").click()
+    moved(page)
+    expect(night).to_be_focused()
+    expect(page.locator(".output pre")).not_to_contain_text("Mist Temple")
+    watch_motion(page, ".member")
+    button(page, "撤销移除 Mist Temple").click()
+    moved(page)
+    assert rows.last.evaluate("el => el === nightRow")
+    expect(rows.first).to_be_focused()
+
+    watch_motion(page, ".picker")
+    join.click()
+    expect(page.get_by_label("搜索 LoRA")).to_be_focused()
+    moved(page)
+    expect(page.locator(".matches button", has_text="Night Street")).to_be_disabled()
+    button(page, "移除 Night Street").click()
+    page.locator(".matches button", has_text="Night Street").click()
+    expect(button(page, "撤销移除 Night Street")).to_be_disabled()
+    watch_motion(page, ".picker[inert]")
+    button(page, "完成").click()
+    moved(page)
+    expect(join).to_be_focused()
+    expect(page.locator(".picker")).to_have_count(0)
+
+    join.click()
+    page.emulate_media(reduced_motion="reduce")
+    expect(page.locator(".picker")).to_have_css("transform", "none")
+    button(page, "完成").click()
+    expect(page.locator(".picker")).to_have_count(0)
+    button(page, "ComfyUI 清单").click()
+    expect(page.locator(".formats .plate")).to_have_css("transform", "none")
+    button(page, "WebUI").click()
+    page.emulate_media(reduced_motion="no-preference")
+    page.set_viewport_size({"width": 1080, "height": 680})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    watch_motion(page, ".formats .plate")
+    button(page, "ComfyUI 清单").click()
+    assert page.evaluate("""() => {
+        probe.disconnect()
+        const [web,list] = document.querySelectorAll('.formats button')
+        return web.offsetTop === list.offsetTop || !framesSeen.length
+    }""")
+    button(page, "WebUI").click()
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    print(
+        "PASS member identity, reorder, picker, undo, duplicate guard and reduced motion"
+    )
+
+
+def check_selection(page):
+    tiles = page.locator(".effects-grid button:first-child")
+    watch_motion(page, ".effects-grid strong")
+    tiles.last.click()
+    moved(page, 2)
+    expect(tiles.last).to_contain_text("B")
+    expect(tiles.first).to_contain_text("A")
+    tiles.last.click()
+    expect(button(page, "对比 A / B")).to_be_disabled()
+    tiles.nth(1).click()
+    expect(tiles.nth(1)).to_contain_text("B")
+    expect(tiles.last).not_to_contain_text("B")
+
+
 def capture(page, label):
     folder = os.getenv("WORKBENCH_SHOTS")
     if not folder:
@@ -32,7 +141,11 @@ def capture(page, label):
             assert page.locator(".desk,dialog[open]").evaluate_all(
                 "els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)"
             ), (width, label, "large text")
+            if width == 1080:
+                page.screenshot(path=Path(folder) / f"{label}-{width}-large.png")
             page.evaluate("document.documentElement.style.fontSize=''")
+        elif width == 540:
+            page.screenshot(path=Path(folder) / f"{label}-{width}.png")
     page.set_viewport_size({"width": 1440, "height": 900})
 
 
@@ -103,6 +216,15 @@ def check_compare(page):
     button(page, "复位").click()
     check_fit()
     plus.click()
+    linked = page.get_by_label("联动缩放")
+    linked.uncheck()
+    page.locator(".compare select").first.select_option(index=2)
+    expect(page.locator(".compare section").first).to_contain_text("100%")
+    expect(page.locator(".compare section").last).to_contain_text("125%")
+    linked.check()
+    plus.click()
+    page.locator(".compare select").first.select_option(index=0)
+    check_fit()
     page.locator(".compare select").first.select_option(index=2)
     check_fit()
     page.set_viewport_size({"width": 640, "height": 380})
@@ -237,12 +359,17 @@ def workbench(browser, url, app, root):
     )
     page.keyboard.press("Escape")
     button(page, "组合配方").click()
+    watch_motion(page, ".recipe-drawer[open]")
     button(page, "新建配方").click()
+    moved(page, 0)
     drawer = page.locator(".recipe-drawer")
     page.get_by_label("配方名称").fill("Blue Hour · 暮色街景")
+    watch_motion(page, ".member")
     for name in ["A/Mist Temple", "Night Street"]:
         page.locator(".matches button", has_text=name).click()
+    moved(page)
     button(page, "完成").click()
+    check_members(page)
     expect(drawer).to_contain_text("SDXL · 同系列")
     weight = page.get_by_label("Night Street 精调")
     slider = page.get_by_role("slider", name="Night Street 权重")
@@ -257,7 +384,17 @@ def workbench(browser, url, app, root):
     page.keyboard.press("Escape")
     page.mouse.up()
     expect(weight).to_have_value("1.45")
+    expect(slider).to_be_focused()
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    page.mouse.down()
+    expect(weight).not_to_have_value("1.45")
+    slider.dispatch_event("pointercancel")
+    page.mouse.up()
+    expect(weight).to_have_value("1.45")
+    slider.dispatch_event("wheel", {"deltaY": -1})
+    expect(weight).to_have_value("1.50")
     weight.fill("0.611")
+    expect(weight).to_have_value("0.611")
     expect(page.locator(".output pre")).to_have_count(0)
     expect(button(page, "保存配方")).to_be_disabled()
     weight.fill("0.60")
@@ -274,7 +411,9 @@ def workbench(browser, url, app, root):
         ),
     ]:
         if label == "复制清单":
+            watch_motion(page, ".formats .plate")
             button(page, "ComfyUI 清单").click()
+            moved(page, 0)
         assert page.locator(".output pre").text_content() == expected
         before = page.evaluate("copyCount")
         page.locator(".output .primary").dblclick()
@@ -297,22 +436,38 @@ def workbench(browser, url, app, root):
         route.abort()
 
     page.route("**/api/lora-combinations", lose_receipt, times=1)
+    page.locator(".member").first.evaluate("el => window.firstMember = el")
     page.locator(".recipe-title .primary").dblclick()
     expect(drawer).to_contain_text("已保存")
+    assert page.locator(".member").first.evaluate("el => el === firstMember")
     expect(page.locator(".drop-zone")).to_be_enabled()
     page.locator(".effects input").set_input_files([first, second, root / "A/Iris.png"])
     expect(page.locator(".effects-grid img")).to_have_count(3)
     expect(button(page, "对比 A / B")).to_be_enabled()
     page.get_by_label("配方名称").focus()
+    expect(button(page, "撤销移除 Night Street")).to_have_count(0)
+    check_selection(page)
     capture(page, "recipe")
+    watch_motion(page, ".compare-tools")
     button(page, "对比 A / B").click()
+    moved(page)
     check_compare(page)
     capture(page, "compare")
     page.keyboard.press("Escape")
-    page.locator(".effects-grid button", has_text="删除").last.click()
+    expect(button(page, "对比 A / B")).to_be_focused()
+    expect(page.locator(".effects-grid strong").last).to_have_text("A")
+    delete = page.locator(".effects-grid button", has_text="删除").first
+    watch_motion(page, 'dialog[aria-label="删除效果图"][open]')
+    delete.click()
+    moved(page, 2)
+    expect(button(page, "取消")).to_be_focused()
+    watch_motion(page, 'dialog[aria-label="删除效果图"][inert]')
     button(page, "取消").click()
-    page.locator(".effects-grid button", has_text="删除").last.click()
+    moved(page, 2)
+    delete.click()
+    watch_motion(page, ".effects-grid > div")
     button(page, "确认删除").click()
+    moved(page, 0)
     expect(page.locator(".effects-grid img")).to_have_count(2)
     button(page, "加入 LoRA").click()
     page.locator(".matches button", has_text="B/Mist Temple").click()
@@ -320,8 +475,21 @@ def workbench(browser, url, app, root):
     expect(drawer).to_contain_text("SDXL 与 Flux 可能不兼容")
     button(page, "保存配方").click()
     expect(drawer).to_contain_text("已保存")
+    button(page, "删除配方").click()
+    expect(button(page, "取消")).to_be_focused()
+    button(page, "取消").click()
+    watch_motion(page, ".recipe-drawer[inert]")
     page.get_by_title("关闭配方").click()
+    moved(page, 0)
+    expect(page.locator(".recipe-card", has_text="Blue Hour")).to_be_focused()
     expect(page.locator(".recipe-card")).to_have_count(2)
+    page.locator(".recipe-card", has_text="Blue Hour").click()
+    expect(page.locator(".recipe-card[aria-expanded=true]")).to_contain_text(
+        "Blue Hour"
+    )
+    expect(page.locator(".recipe-drawer[open]")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(page.locator(".recipe-card", has_text="Blue Hour")).to_be_focused()
     capture(page, "cards")
     page.reload()
     button(page, "组合配方").click()
@@ -341,6 +509,11 @@ def workbench(browser, url, app, root):
     expect(page.locator(".recipe-drawer [role=alert]")).to_contain_text("草稿已保留")
     expect(page.get_by_label("公共场景")).to_have_value("draft")
     page.keyboard.press("Escape")
+    expect(button(page, "继续编辑")).to_be_focused()
+    button(page, "继续编辑").click()
+    watch_motion(page, 'dialog[aria-label="未保存的配方"][open]')
+    page.get_by_title("关闭配方").click()
+    moved(page, 2)
     button(page, "放弃修改").click()
     page.locator(".recipe-card", has_text="Legacy").click()
     expect(page.locator(".output pre")).to_have_count(0)
@@ -355,7 +528,10 @@ def workbench(browser, url, app, root):
         stored["loras"][0]["custom"] == "keep"
         and stored["loras"][0]["rel_path"] == "B/Mist Temple.safetensors"
     )
-    page.get_by_title("关闭配方").click()
+    button(page, "删除配方").click()
+    button(page, "确认删除").click()
+    expect(button(page, "新建配方")).to_be_focused()
+    expect(page.locator(".recipe-card")).to_have_count(1)
     print(
         "PASS recipe outputs, shared image revision, compare, reload, 409 and legacy relink"
     )

@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch } from 'vue'
+import {
+  ref,
+  shallowRef,
+  computed,
+  nextTick,
+  watch,
+  type ObjectDirective,
+} from 'vue'
 import { Images, Trash2 } from 'lucide-vue-next'
 import { request, message, Failure } from '../api'
 import { library } from '../stores/library'
 import { type Recipe, preview } from '../stores/recipe'
 import { useLatest } from '../composables/latest'
+import { canAnimate, motion, exitAt } from '../composables/motion'
 import Layer from '../components/Layer.vue'
 import Compare from './Compare.vue'
 const props = defineProps<{ recipe: Recipe; disabled: boolean }>()
@@ -19,9 +27,40 @@ const scope = library.value,
 const { load, data, error, loading, clear } = useLatest<
   { previews: string[] } | Failure
 >()
-const pictures = computed(() =>
-  data.value instanceof Failure ? [] : data.value?.previews || [],
-)
+// useLatest clears data during a read. Keep keyed tiles until the receipt.
+const pictures = shallowRef<string[]>([])
+const hideConfirm = exitAt(0, 0.15, 0.97)
+function mark(el: Element) {
+  motion(el, { scale: 0.97, opacity: 0 }, 0.12)
+}
+// Unlike vertical member rows, a grid move can cross both columns and rows.
+const positions = new Map<Element, DOMRect>()
+const shifts = new WeakMap<Element, ReturnType<typeof motion>>()
+const vTiles: ObjectDirective<HTMLElement, string[]> = {
+  beforeUpdate(root, { value, oldValue }) {
+    if (value === oldValue || !canAnimate()) return
+    for (const tile of root.children)
+      positions.set(tile, tile.getBoundingClientRect())
+  },
+  updated(root, { value, oldValue }) {
+    if (value === oldValue) return
+    if (!positions.size) return
+    for (const tile of root.children) shifts.get(tile)?.kill()
+    const moves = Array.from(root.children, (tile) => {
+      const from = positions.get(tile)
+      const to = tile.getBoundingClientRect()
+      return { tile, from, to }
+    })
+    positions.clear()
+    for (const { tile, from, to } of moves) {
+      if (!from || to.bottom <= 0 || to.top >= innerHeight) continue
+      const x = from.left - to.left,
+        y = from.top - to.top
+      if (x || y)
+        shifts.set(tile, motion(tile, { x, y, ease: 'power2.inOut' }, 0.16))
+    }
+  },
+}
 const pending = ref(''),
   writing = ref(false),
   comparing = ref(false),
@@ -57,8 +96,15 @@ async function refresh() {
       throw e
     }
   })
-  if (!result) return
-  if (result instanceof Failure) return emit('conflict')
+  if (!result) {
+    if (error.value) pictures.value = []
+    return
+  }
+  if (result instanceof Failure) {
+    pictures.value = []
+    return emit('conflict')
+  }
+  pictures.value = result.previews
 
   selection.value = [
     ...new Set([
@@ -147,7 +193,7 @@ function filename(path: string) {
       {{ error }}
       <button @click="refresh">重试</button>
     </p>
-    <div class="effects-grid">
+    <div class="effects-grid" v-tiles="pictures">
       <div v-for="p in pictures" :key="p">
         <button
           :aria-pressed="selection.includes(p)"
@@ -159,9 +205,11 @@ function filename(path: string) {
             :alt="filename(p)"
             loading="lazy"
           />
-          <strong v-if="selection.includes(p)">
-            {{ selection[0] === p ? 'A' : 'B' }}
-          </strong>
+          <Transition :css="false" @enter="mark">
+            <strong v-if="selection.includes(p)" :key="selection.indexOf(p)">
+              {{ selection[0] === p ? 'A' : 'B' }}
+            </strong>
+          </Transition>
         </button>
         <button
           :title="'删除 ' + filename(p)"
@@ -187,14 +235,16 @@ function filename(path: string) {
       <p v-for="(text, i) in feedback" :key="i">{{ text }}</p>
     </div>
   </div>
-  <Layer v-if="pending" label="删除效果图" @close="pending = ''">
-    <h2>删除 {{ filename(pending) }}？</h2>
-    <p>将直接删除图片，无法撤销。</p>
-    <div class="line">
-      <button @click="pending = ''">取消</button>
-      <button class="danger" @click="change()">确认删除</button>
-    </div>
-  </Layer>
+  <Transition :css="false" @leave="hideConfirm">
+    <Layer v-if="pending" label="删除效果图" @close="pending = ''">
+      <h2>删除 {{ filename(pending) }}？</h2>
+      <p>仅删除此配方中的这张效果图，无法撤销。</p>
+      <div class="line">
+        <button autofocus @click="pending = ''">取消</button>
+        <button class="danger" @click="change()">确认删除</button>
+      </div>
+    </Layer>
+  </Transition>
   <Compare
     v-if="comparing"
     v-model="selection"
