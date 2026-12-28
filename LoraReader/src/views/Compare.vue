@@ -7,6 +7,12 @@ import { library } from '../stores/library'
 defineProps<{ pictures: string[]; version: string }>()
 const emit = defineEmits<{ close: [] }>()
 const selected = defineModel<string[]>({ required: true })
+const failed = ref([false, false])
+const attempts = ref([0, 0])
+function retry(i: number) {
+  attempts.value[i]++
+  failed.value[i] = false
+}
 const linked = ref(true)
 const initial = () => ({ scale: 1, x: 0, y: 0 })
 const views = ref([initial(), initial()])
@@ -36,6 +42,8 @@ function sync(i: number) {
   if (linked.value) views.value[1 - i] = { ...views.value[i] }
 }
 function reset(i: number) {
+  failed.value[i] = false
+  attempts.value[i] = 0
   views.value[i] = initial()
   sync(i)
 }
@@ -128,10 +136,18 @@ function wheel(i: number, e: WheelEvent) {
           @pointermove="pan(i, $event)"
           @wheel="wheel(i, $event)"
         >
+          <button v-if="failed[i]" @pointerdown.stop @click="retry(i)">
+            {{ i ? 'B' : 'A' }} 加载失败 · 重试
+          </button>
           <img
+            v-else
             :key="selected[i]"
+            @error="failed[i] = true"
             @load="loaded(i, $event)"
-            :src="preview(selected[i], library, version)"
+            :src="
+              preview(selected[i], library, version) +
+              (attempts[i] ? '&retry=' + attempts[i] : '')
+            "
             :alt="i ? 'B' : 'A'"
             draggable="false"
             :style="{ transform: transform(i) }"

@@ -94,6 +94,16 @@ const search = ref(''),
 const selected = computed(
   () => new Set(rows.value.map((m) => m.asset?.rel_path)),
 )
+const problems = computed(() => {
+  const seen = new Set<string>()
+  return rows.value.map(({ asset, value }) => {
+    if (!asset) return '成员失联'
+    if (seen.has(asset.rel_path)) return '重复成员'
+    seen.add(asset.rel_path)
+    return valid(value) ? '' : '权重无效'
+  })
+})
+const firstProblem = computed(() => problems.value.findIndex(Boolean))
 const results = computed(() =>
   assets.value.filter((a) =>
     [a.rel_path, ...words(a.config.activation_text)]
@@ -215,6 +225,12 @@ const signature = computed(() =>
 )
 const baseline = ref(signature.value),
   dirty = computed(() => baseline.value !== signature.value)
+const saveStatus = computed(() => {
+  if (writing.value) return '保存中'
+  if (conflict.value) return '请重新读取'
+  if (issue.value && dirty.value) return '重试保存'
+  return dirty.value || !saved.value ? '未保存' : '已保存'
+})
 const canSave = computed(
   () =>
     !!name.value.trim() &&
@@ -326,29 +342,21 @@ const top = ref<HTMLElement>(),
         :disabled="writing"
         v-model="name"
       />
-      <small role="status">
-        {{ dirty ? '未保存' : saved ? '已保存' : '新建配方' }}
-      </small>
-      <button
-        class="primary"
-        :aria-busy="writing"
-        :title="!name.trim() ? '请填写配方名称' : undefined"
-        :disabled="!canSave"
-        @click="save"
-      >
-        {{ writing ? '保存中' : issue && !conflict ? '重试保存' : '保存配方' }}
-      </button>
-      <button
-        v-if="saved"
-        class="danger"
-        title="删除配方"
-        aria-label="删除配方"
-        :disabled="locked || conflict"
-        @click="confirming = true"
-      >
-        <Trash2 />
-      </button>
-      <button title="关闭配方" :disabled="locked" @click="close"><X /></button>
+      <small role="status">{{ saveStatus }}</small>
+      <div class="line recipe-actions">
+        <button
+          class="primary"
+          :aria-busy="writing"
+          :title="!name.trim() ? '请填写配方名称' : undefined"
+          :disabled="!canSave"
+          @click="save"
+        >
+          保存配方
+        </button>
+        <button title="关闭配方" :disabled="locked" @click="close">
+          <X />
+        </button>
+      </div>
     </div>
     <p v-if="issue" role="alert" class="danger">
       {{ issue }} · 草稿已保留
@@ -445,9 +453,12 @@ const top = ref<HTMLElement>(),
                       '未设触发词'
                     }}
                   </small>
-                  <button v-if="!m.asset" @click="choose(m)">重新关联</button>
+                  <template v-if="!m.asset || problems[i] === '重复成员'">
+                    <small class="risk">{{ problems[i] }}</small>
+                    <button @click="choose(m)">重新关联</button>
+                  </template>
                 </div>
-                <div class="line">
+                <div class="line member-actions">
                   <button
                     :title="'上移 ' + title(m)"
                     :disabled="!i"
@@ -511,6 +522,16 @@ const top = ref<HTMLElement>(),
             <textarea v-model="note" />
           </label>
         </div>
+        <button
+          v-if="saved"
+          class="danger"
+          title="删除配方"
+          aria-label="删除配方"
+          :disabled="locked || conflict"
+          @click="confirming = true"
+        >
+          <Trash2 /> 删除配方
+        </button>
       </fieldset>
       <section>
         <div class="line">
@@ -538,13 +559,14 @@ const top = ref<HTMLElement>(),
             <p class="risk" v-if="ambiguous">标签不含目录，请核对同名文件</p>
           </Transition>
           <pre v-if="prompt">{{ prompt }}</pre>
-          <p v-else>
-            {{
-              rows.length
-                ? '请检查成员关联、重复项和权重'
-                : '加入 LoRA 后生成提示词'
-            }}
-          </p>
+          <button
+            v-else-if="firstProblem >= 0"
+            class="risk"
+            @click="focusRow(firstProblem)"
+          >
+            定位第 {{ firstProblem + 1 }} 项 · {{ problems[firstProblem] }}
+          </button>
+          <p v-else>加入 LoRA 后生成提示词</p>
           <div class="line">
             <Copy
               class="primary"
@@ -557,7 +579,6 @@ const top = ref<HTMLElement>(),
             <Copy v-if="negative" label="复制负向" :value="negative" />
           </div>
         </div>
-        <h2>效果图</h2>
         <Effects
           v-if="saved"
           :recipe="saved"
@@ -567,7 +588,10 @@ const top = ref<HTMLElement>(),
           @busy="effectsBusy = $event"
           @changed="changed = true"
         />
-        <p v-else class="muted">保存配方后添加效果图</p>
+        <template v-else>
+          <h2>效果图</h2>
+          <p class="muted">保存配方后添加效果图</p>
+        </template>
       </section>
     </div>
     <Transition :css="false" @leave="hideConfirm">
