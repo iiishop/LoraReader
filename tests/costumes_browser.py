@@ -1,0 +1,208 @@
+"""Run against the production build and a fresh synthetic legacy library."""
+
+import json
+import logging
+import os
+import re
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+
+from gallery_browser import button, choose, fixture, mist, settle
+from playwright.sync_api import expect, sync_playwright
+from werkzeug.serving import make_server
+
+from lora_reader import create_app
+
+
+@contextmanager
+def serve(state):
+    with make_server("127.0.0.1", 0, create_app(state), threaded=True) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def capture(page, mode):
+    if folder := os.environ.get("COSTUME_SHOTS"):
+        for width, height in [(1440, 900), (390, 844)]:
+            page.set_viewport_size({"width": width, "height": height})
+            settle(page)
+            page.locator(".costumes").evaluate(
+                "el => el.scrollIntoView({block:'center'})"
+            )
+            assert page.locator(".drawer").evaluate(
+                "el => el.scrollWidth <= el.clientWidth"
+            )
+            page.screenshot(path=Path(folder) / f"{mode}-{width}.png")
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def check(browser, root, state):
+    fixture(root, "Cloud", 3)
+    side = root / "A/Mist Temple.json"
+    main = side.with_suffix(".png")
+    before = main.read_bytes()
+    trigger = "Cloud, cape"
+    prompt = "cape, (cape:1.3), silk"
+    record = {
+        "activation text": trigger,
+        "preferred weight": 0.7,
+        "extra": 42,
+        "notes": "冬装: coat\n冬装：scarf",
+        "costumes": [
+            {
+                "name": "冬装",
+                "prompt": prompt,
+                "previews": [
+                    "/preview?path=old&file=Mist%20Temple.png",
+                    "Mist Temple_1.png",
+                ],
+                "main_preview_index": 1,
+                "extra": {"id": 3},
+            },
+            {
+                "name": "冬装",
+                "prompt": "manual",
+                "previews": ["../bad.png", "gone.png"],
+            },
+        ],
+    }
+    side.write_text(json.dumps(record))
+    raw = side.read_bytes()
+    page = browser.new_page(permissions=["clipboard-read", "clipboard-write"])
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    def click(label):
+        button(page, label).click()
+
+    with serve(state) as url:
+        page.goto(url)
+        choose(page, root)
+        mist(page)
+        image = page.get_by_alt_text("服装预览")
+        expect(image).to_have_attribute("src", re.compile("_1.png"))
+        click("服装图 1")
+        assert "_1.png" not in image.get_attribute("src")
+        click("展开原始备注")
+        expect(page.locator(".drawer")).to_contain_text("scarf")
+        click("收起原始备注")
+        for label, expected in [
+            ("全部复制", trigger),
+            ("复制服装词", prompt),
+            ("复制完整词", "Cloud, cape, (cape:1.3), silk"),
+        ]:
+            page.get_by_text(label, exact=True).click()
+            assert page.evaluate("navigator.clipboard.readText()") == expected
+        assert side.read_bytes() == raw
+        click("2 · 冬装")
+        expect(image).to_have_count(0)
+        click("管理服装")
+        expect(button(page, "保存服装")).to_be_disabled()
+        for _ in range(2):
+            button(page, "解绑").first.click()
+        page.get_by_title("选用 Mist Temple.png", exact=True).click()
+        click("上移")
+        click("从备注追加 2 套")
+        click("从触发词生成默认项")
+        click("新增服装")
+        click("移除此套")
+        click("1 · 冬装")
+        field = page.get_by_label("服装词", exact=True)
+        field.fill("winter wool")
+        page.locator(".costumes input[type=file]").set_input_files(
+            [root / "Night Street.png", root / "A/Iris.png"]
+        )
+        expect(button(page, "解绑")).to_have_count(3)
+        button(page, "设为封面").last.click()
+        page.keyboard.press("Escape")
+        click("继续编辑")
+        page.route(
+            "**/update-config", lambda r: r.fulfill(status=422, json={}), times=1
+        )
+        click("保存服装")
+        expect(page.locator(".drawer [role=alert]")).to_contain_text("操作失败")
+        expect(field).to_have_value("winter wool")
+        click("保存服装")
+        expect(button(page, "管理服装")).to_be_visible()
+        saved = json.loads(side.read_text())
+        rows = saved["costumes"]
+        assert [r["prompt"] for r in rows] == [
+            "winter wool",
+            prompt,
+            "coat",
+            "scarf",
+            trigger,
+        ]
+        assert rows[0]["main_preview_index"] == 2 and len(rows[0]["previews"]) == 3
+        assert rows[1]["extra"] == {"id": 3} and rows[1]["previews"][0] == main.name
+        assert saved["extra"] == 42 and saved["preferred weight"] == 0.7
+        assert main.read_bytes() == before
+        page.get_by_title("关闭详情").click()
+        page.locator('button.card[title="Night Street.safetensors"]').click()
+        expect(button(page, "添加服装")).to_be_visible()
+        expect(image).to_have_count(0)
+        click("添加服装")
+        click("新增服装")
+        field.fill("new outfit")
+        page.get_by_label("服装名称").fill("night")
+
+        def lose_response(route):
+            assert route.request.post_data_json["expected"] == {"costumes": None}
+            assert route.fetch().ok
+            route.abort()
+
+        page.route("**/update-config", lose_response, times=1)
+        click("保存服装")
+        click("刷新核对")
+        expect(field).to_have_value("new outfit")
+        click("保存服装")
+        expect(button(page, "管理服装")).to_be_visible()
+        assert (
+            len(json.loads((root / "Night Street.json").read_text())["costumes"]) == 1
+        )
+    with serve(state) as url:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("winter wool")
+        expect(page.locator(".card")).to_have_count(1)
+        mist(page)
+        expect(image).to_be_visible()
+        assert parse_qs(urlsplit(image.get_attribute("src")).query)["file"] == [
+            rows[0]["previews"][2]
+        ]
+        capture(page, "preview")
+        click("管理服装")
+        capture(page, "edit")
+        field.fill("draft")
+        second = browser.new_page()
+        second.goto(url)
+        mist(second)
+        button(second, "管理服装").click()
+        second.get_by_label("服装词", exact=True).fill("other window")
+        button(second, "保存服装").click()
+        expect(button(second, "管理服装")).to_be_visible()
+        click("保存服装")
+        expect(page.locator(".costumes")).to_contain_text("草稿已保留")
+        expect(field).to_have_value("draft")
+        click("取消修改")
+        expect(page.locator(".costumes")).to_contain_text("other window")
+        second.close()
+    assert not errors, errors
+    page.close()
+
+
+if __name__ == "__main__":
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    with TemporaryDirectory() as tmp, sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+        check(browser, Path(tmp) / "library", Path(tmp) / "state")
+        browser.close()
+        print("PASS legacy costumes, uploads, restart, conflict")

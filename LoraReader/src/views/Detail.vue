@@ -55,6 +55,7 @@ const writing = ref(false),
   issue = ref(''),
   viewer = ref(false),
   dragging = ref(false)
+const alertBox = ref<HTMLElement>()
 const editor = ref<InstanceType<typeof Editor>>(),
   hero = ref<HTMLImageElement>(),
   strip = ref<HTMLElement>(),
@@ -66,6 +67,7 @@ const deletion = ref<Picture>(),
   confirm = ref(false)
 type Upload = {
   file: File
+  bind?: (name: string) => void
   phase: 'waiting' | 'sending' | 'unknown' | 'failed' | 'done' | 'skipped'
   status: string
 }
@@ -114,6 +116,7 @@ async function verifySnapshot() {
         const found = items.value.findIndex((p) => p.image_id === hash)
         if (found >= 0) {
           index.value = found
+          lost.bind?.(items.value[found].filename)
           lost.phase = 'done'
           lost.status = '已核对 · 图集中已有相同内容'
         } else {
@@ -184,9 +187,17 @@ async function write(action: () => Promise<void>) {
   try {
     await action()
   } catch (e) {
-    const conflict = e instanceof Failure && e.message === 'Config field changed'
+    const conflict =
+      e instanceof Failure && e.message === 'Config field changed'
     issue.value = conflict ? '' : message(e)
     if (!(e instanceof Failure) || e.status >= 500) uncertain.value = true
+    if (editor.value?.managing !== undefined && issue.value) {
+      if (e instanceof Failure && e.status === 422) {
+        issue.value = '操作失败，草稿已保留。请核对图集与服装信息'
+        await refresh()
+      }
+      nextTick(() => alertBox.value?.scrollIntoView({ block: 'center' }))
+    }
     if (e instanceof Failure && [409, 404].includes(e.status)) {
       if (
         e.message.startsWith('Preview changed') ||
@@ -238,12 +249,14 @@ function swap() {
 function upload(
   files?: FileList | null,
   phase: 'waiting' | 'failed' = 'waiting',
+  bind?: (name: string) => void,
 ) {
   dragging.value = false
   if (locked.value || uncertain.value) return
   if (files)
     queue.value = Array.from(files, (f) => ({
       file: f,
+      bind,
       status: '等待',
       phase: 'waiting',
     }))
@@ -261,6 +274,7 @@ function upload(
       try {
         last = (await request<{ filename: string }>('upload-preview', id, form))
           .filename
+        item.bind?.(last)
         item.phase = 'done'
         item.status = '完成'
       } catch (e) {
@@ -287,7 +301,7 @@ function save(config: Config, expected: Record<string, unknown>) {
       issue.value = problem.value
       return
     }
-    editor.value?.cancel()
+    editor.value?.saved()
     if (action) action()
   })
 }
@@ -383,7 +397,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
       刷新核对
     </button>
-    <div v-if="issue && !moving" class="danger" role="alert">
+    <div v-if="issue && !moving" ref="alertBox" class="danger" role="alert">
       {{ issue }}
     </div>
     <div v-if="error" class="danger">
@@ -457,13 +471,17 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
         />
         <template v-if="picture">
           {{ index + 1 }} / {{ items.length }}
-          <button v-if="index" :disabled="locked || uncertain" @click="swap">
+          <button
+            v-if="index"
+            :disabled="locked || uncertain || editor?.managing !== undefined"
+            @click="swap"
+          >
             设为主图
           </button>
           <small v-else>主图</small>
           <button
             title="删除预览"
-            :disabled="locked || uncertain"
+            :disabled="locked || uncertain || editor?.managing !== undefined"
             @click="deletion = { ...picture }"
           >
             <Trash2 />
@@ -492,6 +510,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
     <Editor
       ref="editor"
       :asset="current"
+      :pictures="items"
+      @upload="(files, bind) => upload(files, 'waiting', bind)"
       :locked="locked || uncertain"
       @save="save"
     />

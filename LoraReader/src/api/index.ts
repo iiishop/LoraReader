@@ -1,4 +1,5 @@
 export type Config = {
+  costumes?: unknown
   activation_text?: string | string[]
   preferred_weight?: number | string
   notes?: string
