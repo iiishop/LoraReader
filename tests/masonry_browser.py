@@ -434,6 +434,21 @@ def focus_bounds(button):
 def tall_preview(browser, url, settle, size, density, height):
     page = browser.new_page(viewport={"width": 1280, "height": 760})
     page.set_default_timeout(5000)
+    # Enable interception before navigation and keep it across reloads.
+    # Enabling Fetch just before Enter can miss the renderer's image request.
+    pattern = "**/preview?*file=*_1.png*"
+    held = []
+    hold_next = False
+
+    def intercept_preview(route):
+        nonlocal hold_next
+        if hold_next:
+            hold_next = False
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(pattern, intercept_preview)
     page.goto(url)
     page.get_by_label("排序", exact=True).select_option("global_clicks")
     page.get_by_title("瀑布流").click()
@@ -457,9 +472,7 @@ def tall_preview(browser, url, settle, size, density, height):
             page.keyboard.press("Tab")
         expect(button).to_be_focused()
         # Hold the second preview until the placeholder has been laid out.
-        held = []
-        pattern = "**/preview?*file=*_1.png*"
-        page.route(pattern, held.append, times=1)
+        hold_next = True
         with page.expect_request(pattern):
             page.keyboard.press("Enter")
         expect(card.locator(".last")).to_contain_text("2 / 2")
