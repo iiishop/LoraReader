@@ -75,7 +75,7 @@ const warning = ref<HTMLElement>()
 function showConflict() {
   if (outfits.value) return outfits.value.showConflict()
   conflict.value = true
-  nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
+  nextTick(() => warning.value?.focus())
 }
 const editButton = ref<HTMLButtonElement>()
 const addTrigger = ref<HTMLButtonElement>()
@@ -114,7 +114,9 @@ function edit(field?: string | Event) {
     const input =
       form.value?.querySelectorAll('textarea')[field === 'note' ? 1 : 0]
     input?.focus({ preventScroll: true })
-    input?.closest('label')?.scrollIntoView({ block: 'center' })
+    if (field === 'note')
+      input?.closest('label')?.scrollIntoView({ block: 'center' })
+    else form.value?.closest('dialog')?.scrollTo(0, 0)
   })
 }
 function save() {
@@ -140,6 +142,7 @@ function saved() {
 }
 defineExpose({
   focusCard: (source: HTMLElement) => panel.value?.focusCard(source),
+  editing,
   managing,
   dirty,
   save,
@@ -150,30 +153,6 @@ defineExpose({
 })
 </script>
 <template>
-  <template v-if="choice === undefined">
-    <div class="row wrap">
-      <span v-if="ready">
-        推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
-        <small v-if="String(asset.config.preferred_weight) === '0'">
-          请核对权重
-        </small>
-      </span>
-
-      <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
-      <button
-        ref="editButton"
-        v-if="!editing && managing === undefined"
-        :disabled="!ready || locked || !!asset.config.error"
-        @click="edit"
-      >
-        <Pencil />
-        编辑
-      </button>
-    </div>
-    <p v-if="duplicate.has(asset.name)">标签不含目录，请核对目标文件</p>
-    <p class="danger" v-if="asset.config.error">侧车无法读取，请修复后重扫</p>
-    <p class="danger" v-if="asset.metadata.error">模型头无法读取</p>
-  </template>
   <CostumeEditor
     v-if="managing !== undefined"
     ref="outfits"
@@ -193,7 +172,6 @@ defineExpose({
     @before-leave="(el) => ((el as HTMLElement).inert = true)"
     ><form v-if="editing" @submit.prevent="save" ref="form">
       <fieldset :disabled="locked">
-        <strong>{{ dirty ? '未保存' : '编辑信息' }}</strong>
         <label>
           触发词
           <textarea
@@ -211,7 +189,7 @@ defineExpose({
             v-model="draft.preferred_weight"
           />
         </label>
-        <label>
+        <label class="secondary-field">
           备注
           <textarea v-model="draft.notes" />
         </label>
@@ -241,7 +219,13 @@ defineExpose({
           <input type="checkbox" v-model="draft.works_in_illustrious" />
           可用于 Illustrious
         </label>
-        <p v-if="conflict" role="alert" class="danger" ref="warning">
+        <p
+          v-if="conflict"
+          role="alert"
+          class="danger"
+          ref="warning"
+          tabindex="-1"
+        >
           其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
         </p>
         <button class="primary" :disabled="!ready">保存</button>
@@ -249,6 +233,30 @@ defineExpose({
       </fieldset>
     </form></Transition
   >
+  <slot :editing="editing" :managing="managing !== undefined" />
+  <template v-if="choice === undefined && !editing && managing === undefined">
+    <div class="row wrap">
+      <span v-if="ready">
+        推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
+        <small v-if="String(asset.config.preferred_weight) === '0'">
+          请核对权重
+        </small>
+      </span>
+
+      <Copy v-if="ready" :value="tag(asset)" label="复制标签" />
+      <button
+        ref="editButton"
+        :disabled="!ready || locked || !!asset.config.error"
+        @click="edit"
+      >
+        <Pencil />
+        编辑
+      </button>
+    </div>
+    <p v-if="duplicate.has(asset.name)">标签不含目录，请核对目标文件</p>
+    <p class="danger" v-if="asset.config.error">侧车无法读取，请修复后重扫</p>
+    <p class="danger" v-if="asset.metadata.error">模型头无法读取</p>
+  </template>
   <template v-if="!editing && managing === undefined">
     <template v-if="choice === undefined">
       <div class="row wrap">

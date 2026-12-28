@@ -297,7 +297,7 @@ function returnFromViewer(image?: HTMLImageElement) {
     nextTick(() => (shown.value ? slot.value : back.value)?.focus())
     return
   }
-  if (image && hero.value && image.src === hero.value.src)
+  if (image && hero.value?.clientWidth && image.src === hero.value.src)
     flight.fly(
       capture(image, outfit.value ? image.src : coverUrl.value || image.src),
       hero.value,
@@ -476,11 +476,7 @@ async function write(action: () => Promise<void>) {
   } finally {
     writing.value = false
     if (issue.value || error.value)
-      nextTick(() =>
-        (alertBox.value ?? readError.value)?.scrollIntoView({
-          block: 'center',
-        }),
-      )
+      nextTick(() => (alertBox.value ?? readError.value)?.focus())
   }
 }
 async function reloadPictures(identity?: string, filename?: string) {
@@ -738,7 +734,13 @@ defineExpose({ close, key })
         <Badge v-if="!outfit" plain :name="current.metadata.base_model" />
         <small v-if="!outfit && !current.metadata.confidence">待核对</small>
       </div>
-      <details v-if="!outfit">
+      <strong
+        v-if="editor?.editing || editor?.managing !== undefined"
+        class="edit-status"
+      >
+        {{ editor.dirty ? '未保存' : editor.editing ? '编辑信息' : '管理服装' }}
+      </strong>
+      <details v-else-if="!outfit">
         <summary>文件路径</summary>
         <code>{{ model.rel_path }}</code>
       </details>
@@ -755,159 +757,19 @@ defineExpose({ close, key })
     <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
       刷新核对
     </button>
-    <div v-if="issue && !moving" ref="alertBox" class="danger" role="alert">
+    <div
+      v-if="issue && !moving"
+      ref="alertBox"
+      tabindex="-1"
+      class="danger"
+      role="alert"
+    >
       {{ issue }}
     </div>
-    <div v-if="error" ref="readError" class="danger">
+    <div v-if="error" ref="readError" tabindex="-1" class="danger">
       {{ error }}
       <button :disabled="locked" @click="uncertain ? reconcile() : refresh()">
         重试
-      </button>
-    </div>
-    <div
-      :class="{ drop: dragging }"
-      @dragover.prevent="dragging = !outfit && !locked && !uncertain"
-      @dragleave="
-        !($event.currentTarget as HTMLElement).contains(
-          $event.relatedTarget as Node | null,
-        ) && (dragging = false)
-      "
-      @drop.prevent="!outfit && upload($event.dataTransfer?.files)"
-    >
-      <button
-        ref="slot"
-        class="hero"
-        :disabled="locked || uncertain || !data || (!!outfit && !shown)"
-        :title="shown ? '查看大图' : !outfit && data ? '添加预览' : undefined"
-        @click="shown ? (stopZoom(), (viewer = true)) : file?.click()"
-      >
-        <img
-          v-if="shown"
-          :key="shown.url"
-          ref="hero"
-          :src="photo(shown.url, id)"
-          :alt="shown.filename"
-          @error="imageFailed"
-        />
-        <template v-else-if="outfit">{{
-          outfit.previews.length
-            ? '预览缺失 · 请在管理服装中解绑'
-            : '未绑定预览'
-        }}</template>
-        <template v-else>
-          {{
-            loading
-              ? '正在读取预览'
-              : error
-                ? '预览未读取，请重试'
-                : '暂无预览 · 点击添加'
-          }}
-        </template>
-      </button>
-      <div v-show="!outfit">
-        <div class="row" v-if="picture">
-          <button
-            title="上一张"
-            :disabled="locked || uncertain"
-            @click="step(-1)"
-          >
-            <ChevronLeft />
-          </button>
-          <div ref="strip" class="strip thumbnails">
-            <TransitionGroup :css="false" name="swap">
-              <button
-                v-for="({ p, key }, i) in thumbnails"
-                :key="key"
-                :aria-pressed="index === i"
-                :disabled="locked || uncertain"
-                :class="{ on: index === i }"
-                :title="p.filename"
-                @click="index = i"
-              >
-                <img :src="photo(p.url, id)" :alt="p.filename" loading="lazy" />
-                <small v-if="!i">主图</small
-                ><span
-                  v-if="index === i"
-                  class="thumbnail-ring"
-                  aria-hidden="true"
-                /></button
-            ></TransitionGroup>
-          </div>
-          <button
-            title="下一张"
-            :disabled="locked || uncertain"
-            @click="step(1)"
-          >
-            <ChevronRight />
-          </button>
-        </div>
-        <div class="row wrap">
-          <button
-            ref="addPreview"
-            :disabled="locked || uncertain"
-            @click="file?.click()"
-          >
-            <ImagePlus />
-            添加预览
-          </button>
-          <input
-            type="file"
-            ref="file"
-            multiple
-            hidden
-            accept="image/png,image/webp"
-            @change="upload(file?.files)"
-          />
-          <template v-if="picture">
-            {{ index + 1 }} / {{ items.length }}
-            <button
-              v-if="index"
-              :disabled="locked || uncertain || editor?.managing !== undefined"
-              @click="swap"
-            >
-              设为主图
-            </button>
-            <small v-else>主图</small>
-            <button
-              title="删除预览"
-              :disabled="locked || uncertain || editor?.managing !== undefined"
-              @click="deletion = { ...picture }"
-            >
-              <Trash2 />
-            </button>
-          </template>
-        </div>
-        <small v-if="dragging">拖入 PNG / WebP · {{ model.base_name }}</small>
-      </div>
-    </div>
-    <div v-show="!outfit">
-      <p
-        v-for="item in queue"
-        :key="item.key"
-        class="upload-slot"
-        :data-phase="item.phase"
-      >
-        {{ item.file.name }} ·
-        <span role="status"
-          ><Check
-            v-if="item.phase === 'done'"
-            aria-hidden="true"
-            class="confirmed"
-          />{{ item.status }}</span
-        >
-      </p>
-      <button
-        v-if="!uncertain && !locked && queue.some((i) => i.phase === 'waiting')"
-        @click="upload()"
-      >
-        继续上传剩余文件
-      </button>
-      <button
-        v-if="queue.some((i) => i.phase === 'failed')"
-        :disabled="locked || uncertain"
-        @click="upload(null, 'failed')"
-      >
-        重试失败文件
       </button>
     </div>
     <Editor
@@ -923,7 +785,170 @@ defineExpose({ close, key })
       @upload="(files, bind) => upload(files, 'waiting', bind)"
       :locked="locked || (uncertain && !!data)"
       @save="save"
-    />
+      v-slot="{ editing, managing }"
+    >
+      <div
+        v-show="!managing"
+        :class="{ drop: dragging, 'edit-previews': editing }"
+        @dragover.prevent="dragging = !outfit && !locked && !uncertain"
+        @dragleave="
+          !($event.currentTarget as HTMLElement).contains(
+            $event.relatedTarget as Node | null,
+          ) && (dragging = false)
+        "
+        @drop.prevent="!outfit && upload($event.dataTransfer?.files)"
+      >
+        <button
+          ref="slot"
+          class="hero"
+          :disabled="locked || uncertain || !data || (!!outfit && !shown)"
+          :title="shown ? '查看大图' : !outfit && data ? '添加预览' : undefined"
+          @click="shown ? (stopZoom(), (viewer = true)) : file?.click()"
+        >
+          <span v-if="editing && shown">查看大图 · {{ shown.filename }}</span>
+          <img
+            v-if="shown"
+            :key="shown.url"
+            ref="hero"
+            :src="photo(shown.url, id)"
+            :alt="shown.filename"
+            @error="imageFailed"
+          />
+          <template v-else-if="outfit">{{
+            outfit.previews.length
+              ? '预览缺失 · 请在管理服装中解绑'
+              : '未绑定预览'
+          }}</template>
+          <template v-else>
+            {{
+              loading
+                ? '正在读取预览'
+                : error
+                  ? '预览未读取，请重试'
+                  : '暂无预览 · 点击添加'
+            }}
+          </template>
+        </button>
+        <div v-show="!outfit">
+          <div class="row" v-if="picture" v-show="!editing">
+            <button
+              title="上一张"
+              :disabled="locked || uncertain"
+              @click="step(-1)"
+            >
+              <ChevronLeft />
+            </button>
+            <div ref="strip" class="strip thumbnails">
+              <TransitionGroup :css="false" name="swap">
+                <button
+                  v-for="({ p, key }, i) in thumbnails"
+                  :key="key"
+                  :aria-pressed="index === i"
+                  :disabled="locked || uncertain"
+                  :class="{ on: index === i }"
+                  :title="p.filename"
+                  @click="index = i"
+                >
+                  <img
+                    :src="photo(p.url, id)"
+                    :alt="p.filename"
+                    loading="lazy"
+                  />
+                  <small v-if="!i">主图</small
+                  ><span
+                    v-if="index === i"
+                    class="thumbnail-ring"
+                    aria-hidden="true"
+                  /></button
+              ></TransitionGroup>
+            </div>
+            <button
+              title="下一张"
+              :disabled="locked || uncertain"
+              @click="step(1)"
+            >
+              <ChevronRight />
+            </button>
+          </div>
+          <div class="row wrap">
+            <button
+              ref="addPreview"
+              :disabled="locked || uncertain"
+              @click="file?.click()"
+            >
+              <ImagePlus />
+              添加预览
+            </button>
+            <input
+              type="file"
+              ref="file"
+              multiple
+              hidden
+              accept="image/png,image/webp"
+              @change="upload(file?.files)"
+            />
+            <template v-if="picture">
+              <span
+                :style="{
+                  minWidth: String(items.length).length * 2 + 3 + 'ch',
+                }"
+                >{{ index + 1 }} / {{ items.length }}</span
+              >
+              <span class="main-action">
+                <button
+                  v-if="index"
+                  :disabled="locked || uncertain || managing"
+                  @click="swap"
+                >
+                  设为主图
+                </button>
+                <small v-else>主图</small>
+              </span>
+              <button
+                title="删除预览"
+                :disabled="locked || uncertain || managing"
+                @click="deletion = { ...picture }"
+              >
+                <Trash2 />
+              </button>
+            </template>
+          </div>
+          <small v-if="dragging">拖入 PNG / WebP · {{ model.base_name }}</small>
+        </div>
+      </div>
+      <div v-show="!outfit">
+        <p
+          v-for="item in queue"
+          :key="item.key"
+          class="upload-slot"
+          :data-phase="item.phase"
+        >
+          {{ item.file.name }} ·
+          <span role="status"
+            ><Check
+              v-if="item.phase === 'done'"
+              aria-hidden="true"
+              class="confirmed"
+            />{{ item.status }}</span
+          >
+        </p>
+        <button
+          v-if="
+            !uncertain && !locked && queue.some((i) => i.phase === 'waiting')
+          "
+          @click="upload()"
+        >
+          继续上传剩余文件
+        </button>
+        <button
+          v-if="queue.some((i) => i.phase === 'failed')"
+          :disabled="locked || uncertain"
+          @click="upload(null, 'failed')"
+        >
+          重试失败文件
+        </button>
+      </div>
+    </Editor>
     <button
       v-show="!outfit"
       :disabled="!data || locked || uncertain"
@@ -973,9 +998,8 @@ defineExpose({ close, key })
     <Layer v-if="moving" label="移动到" @close="!locked && (moving = false)">
       <h2>移动到</h2>
       <p>
-        {{ model.rel_path }} · {{ items.length }} 张预览{{
-          current.has_config ? ' · JSON 侧车' : ''
-        }}
+        来源 · {{ model.rel_path }}<br />随模型移动 ·
+        {{ items.length }} 张预览{{ current.has_config ? ' · JSON 侧车' : '' }}
       </p>
       <select
         v-model="destination"
@@ -984,6 +1008,7 @@ defineExpose({ close, key })
       >
         <option v-for="p in folders" :value="p" :key="p">{{ p || '/' }}</option>
       </select>
+      <p>目标 · {{ destination || '/' }} · 同名文件不会覆盖</p>
       <p role="alert" class="danger">{{ issue }}</p>
       <button :disabled="locked" @click="moving = false">取消</button>
       <button

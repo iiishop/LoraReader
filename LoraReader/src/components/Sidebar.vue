@@ -157,12 +157,14 @@ function key(e: KeyboardEvent, i: number) {
           <button
             class="folder"
             :title="n.path"
+            :aria-label="n.path + ' · ' + n.count"
             :aria-current="filters.folder === n.path ? 'page' : undefined"
             @keydown="key($event, i)"
             @click="emit('navigate', '全部 LoRA', n.path)"
           >
             <Folder />
             <span class="cut">{{ n.name }}</span>
+            <span class="folder-path">{{ n.path }}</span>
             <small>{{ n.count }}</small>
           </button>
         </div></TransitionGroup

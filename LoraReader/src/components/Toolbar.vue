@@ -182,10 +182,12 @@ watch(
         <Search />
         <input
           type="search"
+          aria-keyshortcuts="Control+k Meta+k"
           v-model="query"
           placeholder="搜索名称、触发词或备注"
           aria-label="搜索"
           @compositionstart="composing = true"
+          @keydown="composing && $event.stopPropagation()"
           @compositionend="composing = false"
           @keydown.enter="submit"
         />

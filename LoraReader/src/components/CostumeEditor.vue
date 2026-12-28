@@ -170,12 +170,17 @@ function upload() {
 }
 function showConflict() {
   conflict.value = true
-  nextTick(() => warning.value?.scrollIntoView({ block: 'center' }))
+  nextTick(() => warning.value?.focus())
 }
 function save() {
   if (!props.ready) return
   if (missing.value >= 0) {
     selected.value = missing.value
+    nextTick(() =>
+      bound.value
+        ?.querySelector<HTMLButtonElement>('.danger ~ .unbind')
+        ?.focus(),
+    )
     return
   }
   if (!props.locked && dirty.value && !conflict.value)
@@ -322,7 +327,13 @@ defineExpose({ dirty, save, showConflict, selected })
         第
         {{ missing + 1 }} 套有缺图或图片已变化，草稿已保留。请解绑后重新选图。
       </p>
-      <p v-if="conflict" class="danger" role="alert" ref="warning">
+      <p
+        v-if="conflict"
+        class="danger"
+        role="alert"
+        ref="warning"
+        tabindex="-1"
+      >
         其他窗口已修改服装，草稿已保留。请先复制草稿，再取消修改核对最新值。
       </p>
       <div class="row wrap">

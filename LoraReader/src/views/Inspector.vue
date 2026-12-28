@@ -119,6 +119,7 @@ function original() {
 let dx = 0,
   dy = 0
 function down(e: PointerEvent) {
+  if ((e.target as Element).closest('button')) return
   flight.stop()
   canvas.value?.setPointerCapture(e.pointerId)
   dx = e.clientX - x.value
@@ -180,23 +181,30 @@ watch(panel, () => {
 <template>
   <Layer kind="viewer" label="大图检查器" @close="close" @keydown.stop="key">
     <div class="row wrap tools">
-      <button autofocus @click="close">
-        <ArrowLeft />
-        返回
-      </button>
-      <button title="上一张" @click="emit('step', -1)"><ChevronLeft /></button>
-      {{ index + 1 }} / {{ total }}
-      <button title="下一张" @click="emit('step', 1)">
-        <ChevronRight />
-      </button>
-      <button @click="reset">
-        <Scan />
-        适合窗口
-      </button>
-      <button @click="original">100%</button>
-      <button title="缩小" @click="zoom(scale / 1.25)"><Minus /></button>
-      <button title="放大" @click="zoom(scale * 1.25)"><Plus /></button>
+      <div class="row wrap" role="group" aria-label="返回与图序">
+        <button autofocus @click="close">
+          <ArrowLeft />
+          返回
+        </button>
+        <button title="上一张" @click="emit('step', -1)">
+          <ChevronLeft />
+        </button>
+        {{ index + 1 }} / {{ total }}
+        <button title="下一张" @click="emit('step', 1)">
+          <ChevronRight />
+        </button>
+      </div>
+      <div class="row wrap" role="group" aria-label="缩放">
+        <button @click="reset">
+          <Scan />
+          适合窗口
+        </button>
+        <button @click="original">100%</button>
+        <button title="缩小" @click="zoom(scale / 1.25)"><Minus /></button>
+        <button title="放大" @click="zoom(scale * 1.25)"><Plus /></button>
+      </div>
       <button
+        :aria-expanded="panel"
         ref="button"
         class="last"
         :class="{ on: panel }"
@@ -229,15 +237,20 @@ watch(panel, () => {
         <button v-else @click="broken = false">预览无法读取 · 重试</button>
       </div>
       <Transition :css="false" @leave="leave">
-        <section v-if="panel" class="info" ref="info" tabindex="-1">
-          <h2>生成参数</h2>
-          <code>{{ picture.filename }}</code>
+        <section
+          v-if="panel"
+          class="info"
+          ref="info"
+          tabindex="-1"
+          aria-label="生成参数"
+        >
+          <h2>{{ picture.filename }}</h2>
           <p v-if="loading">正在读取参数</p>
           <p v-else-if="error" class="danger">
             {{ error }}
             <button @click="read">重试</button>
           </p>
-          <template v-else-if="data">
+          <template v-else-if="data" :key="picture.url">
             <p v-if="!data.raw && !all && !data.loras?.length">
               这张图没有生成参数
             </p>

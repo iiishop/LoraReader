@@ -11,6 +11,58 @@ from PIL import Image, ImageDraw
 from playwright.sync_api import expect
 
 
+def stalled_masonry(browser, url, settle):
+    page = browser.new_page(
+        viewport={"width": 1440, "height": 900}, reduced_motion="reduce"
+    )
+    page.add_init_script("localStorage.setItem('gallery.mode','masonry')")
+    held = []
+    holding = True
+
+    def delay(route):
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/preview?*", delay)
+    page.goto(url, wait_until="domcontentloaded")
+    expect(page.locator(".title b")).to_have_text("1200")
+    expect(page.locator(".grid img")).to_have_count(6)
+    page.wait_for_function("document.querySelector('.grid.masonry .card')")
+    assert "加载中" not in page.locator(".grid").inner_text()
+    expect(page.locator(".cover[aria-busy=true]").first).to_be_visible()
+    first = page.locator('[data-card="0"]')
+    first.focus()
+    first.hover()
+    settle_layout = """()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))"""
+    page.evaluate(settle_layout)
+    targets = """()=>Object.fromEntries([...document.querySelectorAll('article')].flatMap(el=>{
+        const r=el.getBoundingClientRect()
+        if(r.top>=innerHeight || r.bottom<=0)return []
+        const b=el.querySelector('.quick .copy').getBoundingClientRect()
+        return [[el.dataset.path,[r.left,r.top,r.height,b.left,b.top]]]
+    }))"""
+    before = page.evaluate(targets)
+    assert len(before) > 6 and len(held) == 6
+    holding = False
+    for route in reversed(held):
+        route.continue_()
+    settle(page)
+    expect(first).to_be_focused()
+    assert page.evaluate(targets) == before
+    expect(first.locator("img")).to_have_css("object-fit", "contain")
+    # Apply cached dimensions only when the user asks for a new layout.
+    page.get_by_label("列密度").select_option("紧凑")
+    settle(page)
+    assert first.evaluate("""e=>{
+      const box=e.querySelector('.cover').getBoundingClientRect(),i=e.querySelector('img')
+      return Math.abs(box.height-box.width*i.naturalHeight/i.naturalWidth)<1
+    }""")
+    page.close()
+    print("PASS cold masonry slots, delayed images and cached density reflow")
+
+
 def large_gallery(browser, url, app, root, fixture, settle):
     fixture(root, "gallery", 15)
     originals = sorted(root.rglob("*.png"))
@@ -157,6 +209,7 @@ def large_gallery(browser, url, app, root, fixture, settle):
     sample("grid")
     assert 1 < peak <= 6, peak
     print("first screen peak", peak)
+    stalled_masonry(browser, url, settle)
     detail_positions(page, "grid")
     page.get_by_title("瀑布流").click()
     changes = page.evaluate("""async()=>{
@@ -214,6 +267,10 @@ def large_gallery(browser, url, app, root, fixture, settle):
     resize_return("masonry")
     expect(page.get_by_text("预览无法读取", exact=False).first).to_be_visible()
     broken = page.locator(".card", has_text="预览无法读取").first
+    with page.expect_request("**/preview?*"):
+        broken.locator("..").locator(".retry-cover").click()
+    expect(page.locator(".model-detail")).to_have_count(0)
+    expect(broken).to_be_focused()
     broken.locator("strong").click()
     expect(page.locator(".model-detail[open]")).to_be_visible()
     assert not page.locator(".image-flight").count()
@@ -481,11 +538,13 @@ def tall_preview(browser, url, settle, size, density, height):
             scroller.evaluate("s=>s.scrollTop=24")
             page.evaluate("()=>new Promise(requestAnimationFrame)")
         before = scroller.evaluate("s=>s.scrollTop")
+        frame = card.bounding_box()
         held.pop().continue_()
         page.wait_for_function(
             "h=>document.querySelector('.card img')?.naturalHeight===h", arg=height
         )
         settle(page)
+        assert card.bounding_box() == frame
         if move_focus:
             expect(sort).to_be_focused()
             assert scroller.evaluate("s=>s.scrollTop") == before
