@@ -695,6 +695,7 @@ def competing_switch(page, url, client, original, destination, latest, mode):
         for window, target in ((page, destination), (second, latest)):
             window.goto(url)
             expect(window.locator(".title b")).to_have_text("6")
+            settle(window)  # Finish old-library previews before measuring conflicts.
             button(window, "设置").click()
             window.locator(".setup input").fill(str(target))
         page.route("**/config", intercept)
