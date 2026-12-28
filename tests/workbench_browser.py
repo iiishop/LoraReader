@@ -117,6 +117,72 @@ def check_selection(page):
     expect(tiles.last).not_to_contain_text("B")
 
 
+def cancel_drag(page, repeat, expected):
+    slider = page.get_by_role("slider", name="Night Street 权重")
+    weight = page.get_by_label("Night Street 精调")
+    output = page.locator(".output pre")
+    before = output.text_content()
+    slider.scroll_into_view_if_needed()
+    box = slider.bounding_box()
+    y = box["y"] + box["height"] / 2
+    page.mouse.move(box["x"] + 30, y)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] * 0.4, y)
+    expect(weight).not_to_have_value(expected)
+    if repeat:
+        page.keyboard.down("Escape")
+        page.keyboard.down("Escape")
+        page.keyboard.up("Escape")
+    else:
+        page.keyboard.press("Escape")
+        page.keyboard.press("Shift")
+    page.mouse.move(box["x"] + box["width"] * 0.6, y)
+    page.mouse.up()
+    expect(page.locator("dialog[open]")).to_have_count(1)
+    expect(slider).to_be_focused()
+    expect(weight).to_have_value(expected)
+    expect(slider).to_have_value(str(float(expected)))
+    assert output.text_content() == before
+
+
+def check_compare_return(page):
+    source = button(page, "对比 A / B")
+    tiles = page.locator(".effects-grid button:first-child")
+    tiles.last.click()
+    drawer = page.locator(".recipe-drawer")
+    for escape in (True, False):
+        page.set_viewport_size({"width": 1440, "height": 900})
+        drawer.evaluate("el => el.scrollTop = 0")
+        source.press("Enter")
+        expect(button(page, "返回配方")).to_be_focused()
+        page.set_viewport_size({"width": 540, "height": 340})
+        if escape:
+            page.keyboard.press("Escape")
+        else:
+            button(page, "返回配方").click()
+        expect(source).to_be_focused()
+        box = source.bounding_box()
+        assert 3 <= box["y"] <= 337 - box["height"], box
+        expect(tiles.first).to_contain_text("A")
+        expect(tiles.last).to_contain_text("B")
+        expect(tiles.first).to_be_in_viewport(ratio=1)
+        expect(tiles.last).to_be_in_viewport(ratio=1)
+        expect(source).to_have_css("outline-width", "2px")
+        if escape:
+            expect(source).to_be_in_viewport(ratio=1)
+            assert source.evaluate("el => el.matches(':focus-visible')")
+        print("PASS resized compare return", "Esc" if escape else "button", box)
+        if folder := os.getenv("WORKBENCH_SHOTS"):
+            page.screenshot(path=Path(folder) / f"return-{escape}.png")
+        before = drawer.evaluate("el => el.scrollTop")
+        source.press("Enter")
+        page.keyboard.press("Escape")
+        expect(source).to_be_focused()
+        assert drawer.evaluate("el => el.scrollTop") == before
+    page.set_viewport_size({"width": 1440, "height": 900})
+    tiles.nth(1).click()
+
+
 def capture(page, label):
     folder = os.getenv("WORKBENCH_SHOTS")
     if not folder:
@@ -377,6 +443,11 @@ def workbench(browser, url, app, root):
     expect(weight).to_have_value("1.50")
     slider.press("ArrowLeft")
     expect(weight).to_have_value("1.45")
+    cancel_drag(page, False, "1.45")
+    cancel_drag(page, True, "1.45")
+    slider.press("ArrowLeft")
+    expect(weight).to_have_value("1.40")
+    slider.press("ArrowRight")
     box = slider.bounding_box()
     page.mouse.move(box["x"] + 30, box["y"] + box["height"] / 2)
     page.mouse.down()
@@ -440,6 +511,12 @@ def workbench(browser, url, app, root):
     page.locator(".recipe-title .primary").dblclick()
     expect(drawer).to_contain_text("已保存")
     assert page.locator(".member").first.evaluate("el => el === firstMember")
+    expect(button(page, "撤销移除 Night Street")).to_have_count(0)
+    cancel_drag(page, True, "0.60")
+    page.keyboard.press("Escape")
+    expect(page.locator(".recipe-card", has_text="Blue Hour")).to_be_focused()
+    page.locator(".recipe-card", has_text="Blue Hour").click()
+    print("PASS drag cancellation through Shift and repeated Esc, independent exit")
     expect(page.locator(".drop-zone")).to_be_enabled()
     page.locator(".effects input").set_input_files([first, second, root / "A/Iris.png"])
     expect(page.locator(".effects-grid img")).to_have_count(3)
@@ -447,6 +524,7 @@ def workbench(browser, url, app, root):
     page.get_by_label("配方名称").focus()
     expect(button(page, "撤销移除 Night Street")).to_have_count(0)
     check_selection(page)
+    check_compare_return(page)
     capture(page, "recipe")
     watch_motion(page, ".compare-tools")
     button(page, "对比 A / B").click()

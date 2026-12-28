@@ -458,3 +458,7 @@
   z-index: 2;
   pointer-events: none;
 }
+.compare-trigger:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

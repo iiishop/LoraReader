@@ -71,6 +71,25 @@ const selection = ref<string[]>([]),
 const locked = computed(
   () => props.disabled || writing.value || loading.value || !!error.value,
 )
+const compareButton = ref<HTMLButtonElement>()
+async function closeCompare() {
+  comparing.value = false
+  await nextTick()
+  // Native dialog close restores focus without scrolling. A resize may have
+  // moved the effects section from a sticky column into the drawer flow.
+  const button = compareButton.value
+  if (!button?.isConnected || comparing.value) return
+  button.focus({ preventScroll: true })
+  const box = button.getBoundingClientRect()
+  const column = button.closest('section')!.getBoundingClientRect()
+  const header = button
+    .closest('.recipe-drawer')!
+    .querySelector('.recipe-title')!
+  const top = Math.max(0, column.top, header.getBoundingClientRect().bottom)
+  const bottom = Math.min(innerHeight, column.bottom)
+  if (box.top < top + 4 || box.bottom > bottom - 4)
+    button.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+}
 function current(path: string) {
   return path + '?revision=' + encodeURIComponent(version.value)
 }
@@ -225,6 +244,8 @@ function filename(path: string) {
       保留最后一张，再添加一张即可对比
     </p>
     <button
+      ref="compareButton"
+      class="compare-trigger"
       v-if="pictures.length >= 2"
       :disabled="locked || selection.length !== 2"
       @click="comparing = true"
@@ -250,6 +271,6 @@ function filename(path: string) {
     v-model="selection"
     :pictures="pictures"
     :version="version"
-    @close="comparing = false"
+    @close="closeCompare"
   />
 </template>
