@@ -3,6 +3,7 @@ import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
 import { FolderOpen, RefreshCw, Menu } from 'lucide-vue-next'
 import {
   leaveDetail,
+  type CardOrigin,
   leave,
   useFlight,
   capture,
@@ -35,8 +36,7 @@ const selection = shallowRef<{
   asset: Asset
   repair?: string
   initial: number
-  origin: HTMLImageElement | null
-  card?: HTMLElement
+  origin: CardOrigin | null
 }>()
 const diagnostics = ref<InstanceType<typeof Diagnostics>>()
 const gallery = ref<InstanceType<typeof Gallery>>(),
@@ -82,14 +82,9 @@ async function pick() {
     picking.value = false
   }
 }
-function open(
-  a: Asset,
-  i: number,
-  origin: HTMLImageElement | null,
-  card?: HTMLElement,
-) {
+function open(a: Asset, i: number, origin: CardOrigin | null) {
   if (busy.value || selection.value) return
-  selection.value = { asset: a, initial: i, origin, card }
+  selection.value = { asset: a, initial: i, origin }
   const scope = library.value
   request<{ global_clicks: number }>('lora-click', scope, {
     lora_name: a.name,
@@ -277,7 +272,7 @@ scan()
         v-if="selection"
         kind="model-detail"
         class="drawer"
-        :anchor="selection.card"
+        :anchor="selection.origin"
         :label="selection.asset.base_name"
         @close="detail?.close()"
         @keydown="detail?.key($event)"

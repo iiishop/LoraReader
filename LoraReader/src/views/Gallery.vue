@@ -35,18 +35,20 @@ import {
   type Density,
   type Tile,
 } from '../galleryLayout'
-import { capture, flipVisible, inView, stopFlight } from '../composables/motion'
+import {
+  cardOrigin,
+  type CardOrigin,
+  capture,
+  flipVisible,
+  inView,
+  stopFlight,
+} from '../composables/motion'
 import Copy from '../components/Copy.vue'
 import Badge from '../components/Badge.vue'
 import Toolbar from '../components/Toolbar.vue'
 const props = defineProps<{ covered: boolean }>()
 const emit = defineEmits<{
-  open: [
-    a: Asset,
-    index: number,
-    source: HTMLImageElement | null,
-    card: HTMLElement,
-  ]
+  open: [a: Asset, index: number, source: CardOrigin]
 }>()
 const grid = ref<HTMLElement>(),
   scroller = ref<HTMLElement>(),
@@ -84,15 +86,12 @@ function open(a: Asset, i: number, e: Event) {
     offset: s.scrollTop - inset.value - plan.value.items[i].y,
     scroll: s.scrollTop,
   }
-  const img = (e.currentTarget as HTMLElement).querySelector('img')
-  cancelFlip()
-  emit(
-    'open',
-    a,
-    pic(a),
-    img && inView(img, s) ? img : null,
+  const origin = cardOrigin(
     e.currentTarget as HTMLElement,
+    a.covers.length ? src(a) : '',
   )
+  cancelFlip()
+  emit('open', a, pic(a), origin)
 }
 const masonry = ref(false),
   density = ref<Density>('标准')

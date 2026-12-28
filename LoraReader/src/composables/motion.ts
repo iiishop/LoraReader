@@ -197,9 +197,13 @@ type Box = {
   dy?: number
 }
 function clipped(el: Element, box: DOMRect): Box {
-  const scroll = el
-    .closest<HTMLElement>('.grid')
-    ?.closest<HTMLElement>('.scroll')
+  // A nested viewer is a separate top-layer dialog. Only its own canvas
+  // clips the zoomed image, never the model detail underneath it.
+  const dialog = el.closest('dialog')
+  const scroll = dialog?.matches('.model-detail')
+    ? dialog
+    : (el.closest<HTMLElement>('.canvas') ??
+      el.closest<HTMLElement>('.grid')?.closest<HTMLElement>('.scroll'))
   if (!scroll) return box
   const view = bounds(scroll)
   const left = Math.max(view.left, box.left),
@@ -325,23 +329,27 @@ export function capture(
   fromFit: Fit = 'contain',
 ): Shot | undefined {
   if (!canAnimate() || !image?.isConnected) return
-  const box = image.getBoundingClientRect()
-  if (
-    !box.width ||
-    !box.height ||
-    box.bottom <= 0 ||
-    box.top >= innerHeight ||
-    box.right <= 0 ||
-    box.left >= innerWidth
-  )
-    return
+  const bitmap = image.getBoundingClientRect()
+  const moving =
+    image.style.objectFit === 'fill' ? image.closest('.cover') : null
+  const box = moving ? moving.getBoundingClientRect() : bitmap
+  const visible = clipped(image, box)
+  if (!visible.width || !visible.height) return
   const current = currentFlight(key)
   if (current) return current
   if (!image.complete || !image.naturalWidth || image.currentSrc !== image.src)
     return
-  const visible = clipped(image, box)
-  if (!visible.width || !visible.height) return
-  return { image, key, box: visible, scale: fit(box, image, fromFit) }
+  const scale = moving
+    ? bitmap.width / image.naturalWidth
+    : fit(box, image, fromFit)
+  // A contain box can intersect the scrollport only in its letterbox.
+  if (
+    Math.abs(visible.dy ?? 0) * 2 >=
+      visible.height + image.naturalHeight * scale ||
+    Math.abs(visible.dx ?? 0) * 2 >= visible.width + image.naturalWidth * scale
+  )
+    return
+  return { image, key, box: visible, scale }
 }
 export function useFlight() {
   let own: gsap.core.Tween | undefined
@@ -575,6 +583,27 @@ function anchorBox(card?: HTMLElement | null) {
   const box = clipped(card, card.getBoundingClientRect())
   if (box.width && box.height) return box
 }
+// Read both the moving crop and the unscaled caption before killing FLIP.
+// The button itself already has its destination dimensions at click time.
+export function cardOrigin(card: HTMLElement, key: string) {
+  const cover = card.querySelector<HTMLElement>('.cover')!
+  const image = cover.querySelector('img')
+  const rect = card.getBoundingClientRect()
+  if (cover.style.transform) {
+    const crop = cover.getBoundingClientRect()
+    rect.width = crop.width
+    rect.height += crop.height - parseFloat(getComputedStyle(cover).height)
+  }
+  const box = clipped(card, rect)
+  const shot = capture(
+    image,
+    key,
+    card.closest('.masonry') ? 'contain' : 'cover',
+  )
+  return { card, image, box: box.width && box.height ? box : undefined, shot }
+}
+export type CardOrigin = ReturnType<typeof cardOrigin>
+
 type Surface = {
   el: HTMLElement
   shade: HTMLElement
@@ -623,10 +652,11 @@ function resetSurface(s: Surface, base: Box) {
   content.style.removeProperty('opacity')
   s.shade.style.removeProperty('opacity')
 }
-export function mountDetail(el: HTMLDialogElement, card?: HTMLElement | null) {
+export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
+  const card = origin?.card
   const old = surface
   const same = old && old.card === card && card
-  const start = same ? old.box : anchorBox(card)
+  const start = same ? old.box : origin?.box
   const progress = same ? old.progress : 0
   if (old) {
     owners.get(old.el)?.kill()
@@ -638,10 +668,10 @@ export function mountDetail(el: HTMLDialogElement, card?: HTMLElement | null) {
   shade.className = 'detail-shade'
   shade.setAttribute('aria-hidden', 'true')
   document.body.append(shade)
-  function position() {
+  function position(anchor = anchorBox(card)) {
     owners.get(el)?.kill()
     const { left, top } = detailPosition(
-      anchorBox(card) ?? start,
+      anchor ?? start,
       innerWidth,
       innerHeight,
       el.offsetWidth,
@@ -651,7 +681,7 @@ export function mountDetail(el: HTMLDialogElement, card?: HTMLElement | null) {
     el.style.top = top + 'px'
     return el.getBoundingClientRect()
   }
-  const base = position()
+  const base = position(origin?.box)
   const s: Surface = { el, shade, card, box: base, progress: 1 }
   surface = s
   let frame = 0

@@ -34,6 +34,7 @@ import {
 import { useLatest } from '../composables/latest'
 import {
   useFlight,
+  type CardOrigin,
   capture,
   currentFlight,
   inView,
@@ -46,7 +47,7 @@ const props = defineProps<{
   asset: Asset
   repair?: string
   initial: number
-  origin: HTMLImageElement | null
+  origin: CardOrigin | null
 }>()
 const emit = defineEmits<{
   lookup: [target: Asset | string]
@@ -92,9 +93,9 @@ const queue = ref<Upload[]>([])
 const flight = useFlight()
 const version = revision.value
 const initial = model.covers[props.initial]
-const origin = props.origin
+const origin = props.origin?.image
 const initialUrl = initial && photo(initial, id, version)
-function validOrigin() {
+function validOrigin(opening = false) {
   const scroll = origin?.closest<HTMLElement>('.scroll')
   return (
     origin &&
@@ -106,7 +107,7 @@ function validOrigin() {
     version === revision.value &&
     origin.closest('article')?.dataset.path === model.rel_path &&
     origin.getAttribute('src') === initialUrl &&
-    inView(origin, scroll)
+    (opening ? props.origin?.shot?.key === initialUrl : inView(origin, scroll))
   )
 }
 const coverUrl = computed(() => {
@@ -480,15 +481,13 @@ onMounted(async () => {
   const pending = refresh()
   // Layer.showModal runs in the parent mount hook. Never wait for I/O here.
   await nextTick()
-  if (validOrigin() && slot.value && initialUrl === coverUrl.value) {
-    const panel = slot.value.closest('dialog')!
-    const shot = capture(
-      origin,
-      initialUrl,
-      origin?.closest('.masonry') ? 'contain' : 'cover',
-    )
-    if (panel.open) flight.fly(shot, slot.value, 0.24)
-  }
+  if (
+    validOrigin(true) &&
+    slot.value &&
+    initialUrl === coverUrl.value &&
+    slot.value.closest('dialog')?.open
+  )
+    flight.fly(props.origin?.shot, slot.value, 0.24)
   await pending
   if (!picture.value) flight.stop()
   if (props.repair === 'preview') addPreview.value?.focus()

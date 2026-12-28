@@ -505,6 +505,102 @@ def keyboard_layout(browser, url, app, root):
     print("PASS keyboard motion, focus hit testing, large typography")
 
 
+def detail_edges(browser, url, app, root):
+    fixture(root, "edges", 15)
+    Image.new("RGB", (800, 320), "teal").save(root / "A/Valley.png")
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.set_default_timeout(5000)
+    page.goto(url)
+    settle(page)
+    valley = page.locator('.card[title="A/Valley.safetensors"]')
+    # Sample in one browser task so no animation frame can run between the
+    # click and the Vue commit. Compare both the crop and the bitmap inside.
+    for change in ["density", "mode"]:
+        deltas = valley.evaluate(
+            """async (card,change)=>{
+          const rect=el=>{
+            const r=el.getBoundingClientRect()
+            return [r.left,r.top,r.width,r.height]
+          }
+          const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve()}
+          const copy=()=>document.querySelector('.image-flight')
+          const detail=()=>document.querySelector('.model-detail')
+          if(change==='density'){
+            const density=document.querySelector('[aria-label="列密度"]')
+            density.value='紧凑'
+            density.dispatchEvent(new Event('change',{bubbles:true}))
+          }else document.querySelector('[title="瀑布流"]').click()
+          await flush()
+          const crop=card.querySelector('.cover')
+          if(!crop.style.transform) throw Error('not in FLIP')
+          const start=rect(crop),pixels=rect(crop.querySelector('img'))
+          card.click()
+          await flush()
+          const delta=(a,b)=>Math.max(...a.map((n,i)=>Math.abs(n-b[i])))
+          const entry=[delta(start,rect(copy())),delta(pixels,rect(copy().firstChild)),
+            delta(start.slice(0,3),rect(detail()))]
+          await new Promise(requestAnimationFrame)
+          const midway=rect(copy()),shell=rect(detail())
+          detail().querySelector('.close-detail').click()
+          await flush()
+          return [...entry,delta(midway,rect(copy())),delta(shell,rect(detail()))]
+        }""",
+            change,
+        )
+        print("moving cover, bitmap, shell, reverse cover and shell", change, deltas)
+        assert max(deltas) < 2
+        expect(valley).to_be_focused()
+        expect(page.locator(".detail-shade,.image-flight")).to_have_count(0)
+        settle(page)
+    page.get_by_title("网格", exact=True).click()
+    page.get_by_label("列密度").select_option("标准")
+    expect(page.locator(".grid article[style*=transform]")).to_have_count(0)
+    card = page.locator('[data-card="10"]')
+    panel = page.locator(".model-detail[open]")
+    for hidden in (False, True):
+        card.click()
+        expect(panel).to_have_css("transform", "none")
+        expect(panel.locator(".hero img")).to_have_js_property("complete", True)
+        if hidden:
+            button(page, "编辑").click()
+            panel.evaluate("el=>el.scrollTop=el.scrollHeight")
+        else:
+            panel.evaluate("el=>el.scrollTop=180")
+        visible = panel.evaluate("""el=>{
+          const h=el.querySelector('.hero img').getBoundingClientRect()
+          const r=el.getBoundingClientRect()
+          window.flights=[]
+          window.probe=new MutationObserver(()=>{
+            const copy=document.querySelector('.image-flight')
+            if(!copy)return
+            const box=copy.getBoundingClientRect(),img=copy.firstChild.getBoundingClientRect()
+            flights.push([box.top,box.height,img.top+img.height/2])
+          })
+          probe.observe(document.body,{childList:true})
+          return [r.top,h.bottom-r.top,h.top+h.height/2,h.height]
+        }""")
+        page.mouse.click(8, 8)
+        expect(card).to_be_focused()
+        expect(page.locator(".detail-shade,.image-flight")).to_have_count(0)
+        flights = page.evaluate("()=>{probe.disconnect();return flights}")
+        if hidden:
+            assert visible[1] <= 0 and not flights, (visible, flights)
+        else:
+            assert 0 < visible[1] < visible[3] and flights, (visible, flights)
+            assert all(
+                abs(a - b) < 2 for a, b in zip(visible[:3], flights[0], strict=True)
+            )
+        print("hero visible height and return frames", max(0, visible[1]), flights)
+    assert not errors, errors
+    page.close()
+
+
 def run():
     from masonry_browser import card_legibility, large_gallery
     from workbench_browser import workbench
@@ -532,6 +628,7 @@ def run():
                     "batch offline",
                 ]:
                     recovery(browser, url, app, Path(tmp), case)
+                detail_edges(browser, url, app, Path(tmp) / "edges")
                 keyboard_layout(browser, url, app, Path(tmp) / "layout")
                 workbench(browser, url, app, Path(tmp) / "workbench")
                 card_legibility(

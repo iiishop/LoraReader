@@ -24,11 +24,11 @@ function rewind() {
 </script>
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { motion, mountDetail } from '../composables/motion'
+import { motion, mountDetail, type CardOrigin } from '../composables/motion'
 const props = defineProps<{
   label: string
   kind?: string
-  anchor?: HTMLElement | null
+  anchor?: CardOrigin | null
 }>()
 const emit = defineEmits<{ close: [] }>()
 const root = ref<HTMLDialogElement>()
