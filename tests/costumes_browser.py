@@ -107,7 +107,9 @@ def check(browser, root, state):
         assert side.read_bytes() == raw
         click("2 · 冬装")
         expect(image).to_have_count(0)
+        expect(page.locator(".costume-fan")).to_be_visible()
         click("管理服装")
+        expect(page.locator(".costume-fan")).to_have_count(0)
         expect(button(page, "保存服装")).to_be_disabled()
         for _ in range(2):
             button(page, "解绑").first.click()

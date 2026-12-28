@@ -244,9 +244,19 @@ function close() {
         img &&
         picture.value &&
         img.getAttribute('src') === photo(picture.value.url, id)
-      )
-        shot = capture(img, coverUrl.value)
-      else if (loading.value) shot = currentFlight(coverUrl.value)
+      ) {
+        shot = currentFlight(coverUrl.value)
+        if (!shot) {
+          shot = capture(img, coverUrl.value)
+          // Keep the visible crop, but measure contain pixels before rotation.
+          // A tilted bounding rect includes empty space at all four corners.
+          if (shot)
+            shot.scale = Math.min(
+              img.clientWidth / img.naturalWidth,
+              img.clientHeight / img.naturalHeight,
+            )
+        }
+      } else if (loading.value) shot = currentFlight(coverUrl.value)
     }
     emit('close', index.value, shot)
   })
@@ -533,8 +543,12 @@ onMounted(async () => {
     slot.value &&
     initialUrl === coverUrl.value &&
     slot.value.closest('dialog')?.open
-  )
+  ) {
+    // The shared flight measures the axis-aligned destination slot.
+    slot.value.style.rotate = 'none'
     flight.fly(props.origin?.shot, slot.value, 0.24)
+    slot.value.style.removeProperty('rotate')
+  }
   await pending
   if (!picture.value) flight.stop()
   if (props.repair === 'preview') addPreview.value?.focus()
