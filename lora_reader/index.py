@@ -6,8 +6,11 @@ import os
 import re
 import sqlite3
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
+from stat import S_ISREG
 
 from werkzeug.exceptions import BadRequest
 
@@ -71,6 +74,110 @@ def scan(root, state, args, folder=None, *, ephemeral=False, directories=None):
             db_path.unlink(missing_ok=True)
 
 
+MAX_WORKERS = 2
+
+
+@dataclass(slots=True)
+class ScanJob:
+    path: Path
+    rel: str
+    stat: os.stat_result
+    side: Path | None
+    old: tuple | None
+    changed: bool
+    pics: list[str]
+
+
+def search_values(value):
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from search_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from search_values(child)
+    elif value is not None:
+        yield str(value)
+
+
+def prepare(job):
+    path, rel, stat = job.path, job.rel, job.stat
+    if job.changed:
+        if path.resolve() != path:
+            raise OSError("Model path changed during scan")
+        meta, digest = parse(path)
+        raw = json.dumps(meta)
+    else:
+        raw, digest = job.old[4:6]
+        meta = json.loads(raw)
+    if job.side and job.side.resolve() != job.side:
+        raise OSError("Sidecar path changed during scan")
+    config = sidecar(job.side, meta)
+    auto = {key: meta[key] for key in ("base_model", "model_info", "confidence")}
+    if isinstance(config.get("base_model"), str) and config["base_model"]:
+        meta.update(
+            base_model=config["base_model"],
+            confidence=1,
+            model_info=["sidecar.base_model"],
+        )
+    elif meta["base_model"] in ("Unknown", "SDXL") and config.get("notes"):
+        inferred = identify({"notes": config["notes"]}, [])
+        if inferred["confidence"]:
+            meta.update(inferred)
+    if config.get("works_in_illustrious"):
+        meta["model_info"] = [*meta["model_info"], "SDXL-Illustrious"]
+    meta.update(created_time=stat.st_ctime, modified_time=stat.st_mtime)
+    body = " ".join(
+        str(v)
+        for v in (
+            rel,
+            meta["base_model"],
+            meta.get("ss_training_comment", ""),
+            *search_values(config),
+        )
+    ).casefold()
+
+    relative, pics = rel.rpartition("/")[0], job.pics
+    item = {
+        "name": path.name,
+        "base_name": path.stem,
+        "rel_path": rel,
+        "relative_path": relative,
+        "file_size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "metadata": meta,
+        "config": config,
+        "has_config": job.side is not None,
+        "has_preview": bool(pics),
+        "automatic": auto,
+        "covers": [preview_url(relative, n) for n in pics],
+        "preview_path": preview_url(relative, pics[0]) if pics else None,
+        "header_hash": digest,
+    }
+    return job, item, raw, body
+
+
+def prepare_batch(jobs):
+    return [prepare(job) for job in jobs]
+
+
+def prepare_all(jobs):
+    # Distribute header misses first, even when most jobs only refresh sidecars.
+    pending = [job for job in jobs if job.changed]
+    pending.extend(job for job in jobs if not job.changed and job.side)
+    if len(pending) <= 1:
+        return map(prepare, jobs)
+    # Stripe the flattened library across a bounded number of futures.
+    workers = min(MAX_WORKERS, len(pending))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        batches = [
+            pool.submit(prepare_batch, pending[i::workers]) for i in range(workers)
+        ]
+        ready = [prepare(job) for job in jobs if not job.changed and not job.side]
+        for batch in batches:
+            ready.extend(batch.result())
+    return ready
+
+
 def synchronize(db, root, state, args, folder, directories):
     db.execute(
         "CREATE TABLE IF NOT EXISTS assets(path TEXT PRIMARY KEY,mtime INTEGER,size INTEGER,meta TEXT,digest TEXT,body TEXT)"
@@ -81,6 +188,7 @@ def synchronize(db, root, state, args, folder, directories):
     cache = {row[1]: row for row in db.execute("SELECT rowid,* FROM assets")}
     counts = clicks(state)
     hits = counts["search"].get(term(args.get("search_term")), {})
+    jobs = []
     results = {}
 
     def fail(exc):
@@ -96,86 +204,52 @@ def synchronize(db, root, state, args, folder, directories):
             and (here / d).resolve() == here / d
         ]
         files = {
-            n for n in names if not (here / n).is_symlink() and (here / n).is_file()
+            n: info for n in names if S_ISREG((info := (here / n).lstat()).st_mode)
         }
-        previews = images(files)
+        previews = images(files.keys())
         relative = here.relative_to(root).as_posix() if here != root else ""
         if directories is not None:
             directories.add(relative)
-        for name in files:
+        for name, stat in files.items():
             if not name.endswith(".safetensors"):
                 continue
             path = here / name
-            if not path.resolve().is_relative_to(root):
-                continue
             rel = path.relative_to(root).as_posix()
-            stat = path.stat()
             signature = (stat.st_mtime_ns, stat.st_size)
             old = cache.pop(rel, None)
             changed = (
                 not old or old[2:4] != signature or args.get("force") in ("1", "true")
             )
-            if changed:
-                meta, digest = parse(path)
-                raw = json.dumps(meta)
-            else:
-                raw, digest = old[4:6]
-                meta = json.loads(raw)
             side = path.with_suffix(".json")
-            has_config = side.name in files and side.resolve().is_relative_to(root)
-            config = sidecar(side if has_config else None, meta)
-            auto = {
-                key: meta[key] for key in ("base_model", "model_info", "confidence")
-            }
-            if isinstance(config.get("base_model"), str) and config["base_model"]:
-                meta.update(
-                    base_model=config["base_model"],
-                    confidence=1,
-                    model_info=["sidecar.base_model"],
+            if side.name not in files:
+                side = None
+            jobs.append(
+                ScanJob(
+                    path, rel, stat, side, old, changed, previews.get(path.stem, [])
                 )
-            elif meta["base_model"] in ("Unknown", "SDXL") and config.get("notes"):
-                inferred = identify({"notes": config["notes"]}, [])
-                if inferred["confidence"]:
-                    meta.update(inferred)
-            if config.get("works_in_illustrious"):
-                meta["model_info"] = [*meta["model_info"], "SDXL-Illustrious"]
-            meta.update(created_time=stat.st_ctime, modified_time=stat.st_mtime)
-            body = " ".join(
-                str(v)
-                for v in (
-                    rel,
-                    meta["base_model"],
-                    meta.get("ss_training_comment", ""),
-                    *config.values(),
-                )
-            ).casefold()
-            if changed or old[6] != body:
-                if old:
-                    db.execute("DELETE FROM search WHERE rowid=?", (old[0],))
-                row = db.execute(
-                    "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?)",
-                    (rel, *signature, raw, digest, body),
-                ).lastrowid
-                db.execute("INSERT INTO search(rowid,body) VALUES (?,?)", (row, body))
-            pics = previews.get(path.stem, [])
-            results[rel] = {
-                "name": name,
-                "base_name": path.stem,
-                "rel_path": rel,
-                "relative_path": relative,
-                "file_size": stat.st_size,
-                "mtime_ns": stat.st_mtime_ns,
-                "metadata": meta,
-                "config": config,
-                "has_config": has_config,
-                "has_preview": bool(pics),
-                "automatic": auto,
-                "covers": [preview_url(relative, n) for n in pics],
-                "preview_path": preview_url(relative, pics[0]) if pics else None,
-                "global_clicks": counts["global"].get(name, 0),
-                "search_clicks": hits.get(name, 0),
-                "header_hash": digest,
-            }
+            )
+
+    for job, item, raw, body in prepare_all(jobs):
+        old = job.old
+        if job.changed or old[6] != body:
+            if old:
+                db.execute("DELETE FROM search WHERE rowid=?", (old[0],))
+            row = db.execute(
+                "INSERT OR REPLACE INTO assets VALUES (?,?,?,?,?,?)",
+                (
+                    job.rel,
+                    job.stat.st_mtime_ns,
+                    job.stat.st_size,
+                    raw,
+                    item["header_hash"],
+                    body,
+                ),
+            ).lastrowid
+            db.execute("INSERT INTO search(rowid,body) VALUES (?,?)", (row, body))
+
+        item["global_clicks"] = counts["global"].get(job.path.name, 0)
+        item["search_clicks"] = hits.get(job.path.name, 0)
+        results[job.rel] = item
     for row in cache.values():
         db.execute("DELETE FROM search WHERE rowid=?", (row[0],))
         db.execute("DELETE FROM assets WHERE rowid=?", (row[0],))

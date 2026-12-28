@@ -993,3 +993,111 @@ def test_trigger_presence_matches_editor(library, value, missing):
     (root / "fox.json").write_text(json.dumps({"activation text": value}))
     assert bool(client.get("/api/health").json["missing_trigger"]) == missing
     assert bool(scan(client, has_trigger="0")) == missing
+
+
+@pytest.mark.parametrize("folder", [None, "dst"])
+def test_parallel_scan(library, monkeypatch, folder):
+    from threading import Barrier, current_thread
+
+    from lora_reader import index
+
+    root, _, c = library
+    if folder:
+        (root / "fox.safetensors").rename(root / "dst/fox.safetensors")
+    (root / "dst/bad.safetensors").write_bytes(b"bad")
+    (root / "dst/bad.json").write_text("{")
+    gate = Barrier(2, timeout=3)
+    workers = []
+
+    def read(path):
+        workers.append(current_thread())
+        gate.wait()
+        return read_header(path)
+
+    monkeypatch.setattr(index, "read_header", read)
+    url = "/lora-files?path=dst" if folder else "/scan-all-loras"
+    response = c.get(url)
+    assert response.status_code == 200
+    bad, fox = response.json["lora_files"]
+    assert bad["metadata"]["error"] == "invalid_header"
+    assert bad["config"]["error"] == "invalid_sidecar"
+    assert fox["name"] == "fox.safetensors"
+    assert len(set(workers)) == 2 and all(not t.is_alive() for t in workers)
+    monkeypatch.setattr(index, "read_header", lambda p: pytest.fail("cache miss"))
+    assert c.get(url).json == response.json
+
+
+def test_nested_sidecar_search_and_library_switch(library):
+    root, _, c = library
+    side = root / "fox.json"
+    side.write_text(json.dumps({"items": [{"internalKey": ["violet"]}]}))
+    assert len(scan(c, q="violet")) == 1
+    assert scan(c, q="internalKey") == []
+    side.write_text(json.dumps({"items": [{"internalKey": ["green"]}]}))
+    assert scan(c, q="violet") == []
+    assert len(scan(c, q="green")) == 1
+    other = root.parent / "other"
+    other.mkdir()
+    model(other / "fox.safetensors")
+    assert c.post("/config", json={"lora_path": str(other)}).status_code == 200
+    assert scan(c, q="green") == []
+    assert len(scan(c)) == 1
+
+
+def test_scan_io_failure_preserves_index(library, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from lora_reader import index
+
+    root, state, c = library
+    scan(c)
+    (root / "fox.safetensors").unlink()
+    for name in ("a", "b"):
+        model(root / f"{name}.safetensors")
+
+    def fail(path):
+        if path.stem == "b":
+            raise OSError("read failed")
+        return read_header(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(index, "read_header", fail)
+        with pytest.raises(OSError, match="read failed"):
+            index.scan(root, state, {})
+    with closing(sqlite3.connect(next(state.glob("*.sqlite")))) as db:
+        assert db.execute("SELECT path FROM assets").fetchall() == [
+            ("fox.safetensors",)
+        ]
+        assert db.execute("SELECT count(*) FROM search").fetchone() == (1,)
+    assert [item["base_name"] for item in scan(c)] == ["a", "b"]
+    assert scan(c, q="fox") == []
+
+
+def test_single_io_job_skips_pool(library, monkeypatch):
+    from lora_reader import index
+
+    root, _, c = library
+    monkeypatch.setattr(index, "ThreadPoolExecutor", lambda **kw: pytest.fail("pool"))
+    scan(c)
+    (root / "fox.json").unlink()
+    model(root / "dst/second.safetensors")
+    assert len(scan(c)) == 2
+    assert len(scan(c)) == 2
+
+
+def test_concurrent_refresh(library):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root, _, c = library
+    model(root / "dst/fox.safetensors")
+
+    def refresh(_):
+        with c.application.test_client() as client:
+            return [item["rel_path"] for item in scan(client, force="1")]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert (
+            list(pool.map(refresh, range(8)))
+            == [["dst/fox.safetensors", "fox.safetensors"]] * 8
+        )
