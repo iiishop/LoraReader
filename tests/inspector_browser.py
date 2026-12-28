@@ -126,7 +126,20 @@ def check(page):
         page.evaluate("navigator.clipboard.readText()")
         == "<lora:IRIS:0> <lora:Night Street:-0.3> <lora:Horizon:1>"
     )
-    page.locator(".lookup").first.click()
+    page.evaluate("""() => {
+        window.choiceMotion = []
+        document.addEventListener('transitionrun', e => {
+            if(e.target.matches('.choices') && e.propertyName==='transform')
+                choiceMotion.push(e.target.className)
+        })
+    }""")
+    first = page.locator(".lookup").first
+    first.click()
+    page.wait_for_function("choiceMotion.some(c=>c.includes('enter-active'))")
+    first.click()
+    page.wait_for_function("choiceMotion.some(c=>c.includes('leave-active'))")
+    expect(page.locator(".choices")).to_have_count(0)
+    first.click()
     expect(page.locator(".choices .badge")).to_have_count(2)
     held = []
     page.route(

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, nextTick } from 'vue'
+import { motion, canAnimate, inView } from '../composables/motion'
 import { ArrowUp, ArrowDown, ImagePlus } from 'lucide-vue-next'
 import { photo, type Config, type Picture, type PreviewBinding } from '../api'
 import { library } from '../stores/library'
@@ -58,10 +59,64 @@ for (const entry of rows.value) {
   for (const name of entry.previews)
     versions(entry).set(name, byName.value.get(name)?.image_id ?? '')
 }
-function bind(entry: Costume, p: PreviewBinding) {
+// Opaque draft identities stay out of the serialized sidecar, including
+// distinct slots for legacy references that all resolve to an empty name.
+const identities = new WeakMap<Costume, { key: symbol; slots: symbol[] }>()
+function identity(entry: Costume) {
+  let id = identities.get(entry)
+  if (!id) {
+    id = { key: Symbol(), slots: entry.previews.map(() => Symbol()) }
+    identities.set(entry, id)
+  }
+  return id
+}
+const tabs = ref<HTMLElement>()
+const bound = ref<HTMLElement>()
+function focusSelection() {
+  nextTick(() =>
+    (
+      tabs.value?.querySelector<HTMLElement>('[aria-pressed=true]') ??
+      addButton.value
+    )?.focus(),
+  )
+}
+function unbind(entry: Costume, i: number) {
+  identity(entry).slots.splice(i, 1)
+  detach(entry, i)
+  nextTick(() => {
+    const buttons = bound.value?.querySelectorAll<HTMLButtonElement>('.unbind')
+    const next = buttons?.[Math.min(i, buttons.length - 1)]
+    if (next) next.focus()
+    else focusSelection()
+  })
+}
+let guide: ReturnType<typeof motion>
+function bind(entry: Costume, p: PreviewBinding, source?: HTMLElement) {
   if (!rows.value.includes(entry) || entry.previews.includes(p.filename)) return
   versions(entry).set(p.filename, p.image_id)
+  identity(entry).slots.push(Symbol())
   entry.previews.push(p.filename)
+  if (!source) return
+  guide?.kill()
+  const a = source.getBoundingClientRect()
+  nextTick(() => {
+    const target = bound.value?.lastElementChild?.querySelector('img')
+    const dialog = source.closest('dialog')
+    if (
+      !target ||
+      !dialog ||
+      row.value !== entry ||
+      !canAnimate() ||
+      !inView(target, dialog)
+    )
+      return
+    const b = target.getBoundingClientRect()
+    guide = motion(
+      target,
+      { x: a.left - b.left, y: a.top - b.top, opacity: 0.5 },
+      0.18,
+    )
+  })
 }
 function matches(entry: Costume, name: string) {
   return (
@@ -100,10 +155,12 @@ function move(delta: number) {
   const [item] = rows.value.splice(i, 1)
   selected.value += delta
   rows.value.splice(selected.value, 0, item)
+  focusSelection()
 }
 function remove() {
   rows.value.splice(selected.value, 1)
   selected.value = Math.max(0, Math.min(selected.value, rows.value.length - 1))
+  focusSelection()
 }
 function upload() {
   const target = row.value
@@ -167,16 +224,24 @@ defineExpose({ dirty, save, showConflict, selected })
           {{ imported ? '已追加' : '从备注追加' }} {{ suggestions.length }} 套
         </button>
       </div>
-      <div class="row wrap">
-        <button
-          v-for="(entry, i) in rows"
-          :key="i"
-          type="button"
-          :aria-pressed="selected === i"
-          @click="selected = i"
+      <div class="row wrap" ref="tabs">
+        <TransitionGroup
+          :css="false"
+          @enter="
+            (el) => motion(el.firstElementChild!, { y: -4, opacity: 0 }, 0.16)
+          "
+          name="draft"
         >
-          {{ i + 1 }} · {{ entry.name || '未命名' }}
-        </button>
+          <button
+            v-for="(entry, i) in rows"
+            :key="identity(entry).key"
+            type="button"
+            :aria-pressed="selected === i"
+            @click="selected = i"
+          >
+            <span>{{ i + 1 }} · {{ entry.name || '未命名' }}</span>
+          </button>
+        </TransitionGroup>
       </div>
       <template v-if="row">
         <div class="row wrap">
@@ -194,27 +259,33 @@ defineExpose({ dirty, save, showConflict, selected })
         </div>
         <label>服装名称<input ref="input" v-model="row.name" /></label>
         <label>服装词<textarea v-model="row.prompt" /></label>
-        <div
-          class="row wrap"
-          v-for="(name, i) in ready ? row.previews : []"
-          :key="i"
-        >
-          <img
-            v-if="matches(row, name)"
-            class="swatch"
-            :src="photo(byName.get(name)!.url, library)"
-            :alt="name"
-          />
-          <span v-else class="danger">缺图</span>
-          <button
-            type="button"
-            :aria-pressed="row.main_preview_index === i"
-            :disabled="!matches(row, name)"
-            @click="row.main_preview_index = i"
-          >
-            {{ row.main_preview_index === i ? '服装封面' : '设为封面' }}
-          </button>
-          <button type="button" @click="detach(row, i)">解绑</button>
+        <div ref="bound" :key="identity(row).key">
+          <TransitionGroup :css="false" name="draft"
+            ><div
+              class="row wrap"
+              v-for="(name, i) in ready ? row.previews : []"
+              :key="identity(row).slots[i]"
+            >
+              <img
+                v-if="matches(row, name)"
+                class="swatch"
+                :src="photo(byName.get(name)!.url, library)"
+                :alt="name"
+              />
+              <span v-else class="danger">缺图</span>
+              <button
+                type="button"
+                :aria-pressed="row.main_preview_index === i"
+                :disabled="!matches(row, name)"
+                @click="row.main_preview_index = i"
+              >
+                {{ row.main_preview_index === i ? '服装封面' : '设为封面' }}
+              </button>
+              <button type="button" class="unbind" @click="unbind(row, i)">
+                解绑
+              </button>
+            </div>
+          </TransitionGroup>
         </div>
         <strong>从模型图集选用</strong>
         <div class="strip" v-if="pictures.length">
@@ -224,10 +295,12 @@ defineExpose({ dirty, save, showConflict, selected })
             type="button"
             :title="'选用 ' + p.filename"
             :disabled="row.previews.includes(p.filename)"
-            @click="bind(row, p)"
+            @click="bind(row, p, $event.currentTarget as HTMLElement)"
           >
             <img :src="photo(p.url, library)" alt="" loading="lazy" />
-            <small v-if="row.previews.includes(p.filename)">已选</small>
+            <small class="confirmed" v-if="row.previews.includes(p.filename)"
+              >已选</small
+            >
           </button>
         </div>
         <div class="row wrap">

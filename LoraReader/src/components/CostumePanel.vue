@@ -1,5 +1,44 @@
-<script setup lang="ts">
+<script lang="ts">
 import { computed, ref, watch } from 'vue'
+import { motion, canAnimate, usePlate, inView } from '../composables/motion'
+
+// Both strips move only the ring. Never interpolate a change of collection.
+export function useThumbnailRing(
+  collection: () => unknown,
+  index: () => number,
+) {
+  const strip = ref<HTMLElement>()
+  let last = -Infinity
+  watch(
+    [collection, index],
+    ([group, to], [previous, from], cleanup) => {
+      const now = performance.now()
+      const rapid = now - last < 100
+      last = group === previous ? now : -Infinity
+      const root = strip.value
+      if (!root || group !== previous || rapid || !canAnimate()) return
+      const buttons = root.querySelectorAll('button')
+      const ring = buttons[to]?.querySelector('.thumbnail-ring')
+      const dialog = root.closest('dialog')
+      if (!buttons[from] || !ring || !dialog || !inView(root, dialog)) return
+      const a = buttons[from].getBoundingClientRect()
+      const b = buttons[to].getBoundingClientRect()
+      const bounds = root.getBoundingClientRect()
+      if (
+        Math.abs(a.top - b.top) > 1 ||
+        Math.min(a.left, b.left) < bounds.left ||
+        Math.max(a.right, b.right) > bounds.right
+      )
+        return
+      const tween = motion(ring, { x: a.left - b.left }, 0.1)
+      cleanup(() => tween?.kill())
+    },
+    { flush: 'post' },
+  )
+  return strip
+}
+</script>
+<script setup lang="ts">
 import { Shirt, Check } from 'lucide-vue-next'
 import { photo, type Picture, type Config } from '../api'
 import { library } from '../stores/library'
@@ -20,6 +59,35 @@ defineExpose({ focusManage: () => manage.value?.focus() })
 const selected = defineModel<number>('selected', { required: true })
 const row = computed(() => props.rows[selected.value] ?? props.rows[0])
 const index = ref(0)
+const strip = useThumbnailRing(
+  () => row.value,
+  () => index.value,
+)
+const tabs = ref<HTMLElement>()
+const plate = ref<HTMLElement>()
+const place = usePlate()
+watch(
+  [selected, tabs],
+  (_, __, cleanup) => {
+    const button = tabs.value?.querySelector<HTMLElement>('[aria-pressed=true]')
+    const el = plate.value
+    if (!el || !button) return
+    place(el, button)
+    const observer = new ResizeObserver(() => {
+      if (
+        el.offsetLeft !== button.offsetLeft ||
+        el.offsetTop !== button.offsetTop ||
+        el.offsetWidth !== button.offsetWidth ||
+        el.offsetHeight !== button.offsetHeight
+      )
+        place(el, button)
+    })
+    observer.observe(tabs.value!)
+    observer.observe(button)
+    cleanup(() => observer.disconnect())
+  },
+  { flush: 'post', immediate: true },
+)
 const images = computed(() =>
   row.value?.previews.map((name) =>
     props.pictures.find((p) => p.filename === name),
@@ -45,7 +113,8 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
       </button>
     </div>
     <template v-if="row">
-      <div class="row wrap">
+      <div ref="tabs" class="row wrap outfit-tabs">
+        <span aria-hidden="true" ref="plate" class="outfit-plate" />
         <button
           v-for="(item, i) in rows"
           :key="i"
@@ -67,7 +136,12 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
         }}</small>
         <pre>{{ row.prompt || '暂无服装词' }}</pre>
       </div>
-      <div v-if="images.length" class="strip">
+      <div
+        v-if="images.length"
+        :key="selected"
+        class="strip thumbnails"
+        ref="strip"
+      >
         <button
           v-for="(p, i) in images"
           :key="i"
@@ -79,7 +153,11 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
           <img v-if="p" :src="photo(p.url, library)" alt="" loading="lazy" />
           <span v-else>缺图</span>
           <small v-if="i === row.main_preview_index">封面</small>
-          <Check v-if="index === i" aria-hidden="true" />
+          <span
+            v-if="index === i"
+            class="thumbnail-ring"
+            aria-hidden="true"
+          /><Check v-if="index === i" aria-hidden="true" />
         </button>
       </div>
       <div v-if="row.prompt.trim()" class="row wrap">
