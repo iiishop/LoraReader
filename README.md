@@ -20,6 +20,8 @@
 在本机浏览 `.safetensors`，按基模型、维度和触发词找到候选，放大检查 PNG / WebP 参数，再把多枚 LoRA 组合成带权重、场景和效果图的配方。无需 PyTorch、GPU 或推理服务。
 
 - **画廊** · 在网格和原比例瀑布流间切换，用「列密度」调整每行数量。目录范围可选「仅当前目录」或「包含子目录」。Illustrious 筛选也包含旧 SDXL-Illustrious 和手动勾选「可用于 Illustrious」的模型。
+- **原位详情** · 切换布局或密度时，可见卡片跟着重排。点卡片原位展开详情，按 Esc 逐层返回。开启系统减弱动效可跳过过渡。
+- **扇形选装** · 在详情的扇形卡片上滚动选装，点图查看。向左拖至提示松开，复制本体和服装词，向右拖只复制服装词。
 - **服装** · 搜索服装词，进入详情展开或收起原始备注。「管理服装」可增改、排序、选封面。「复制完整词」合并触发词与服装词，保留带权重的写法。
 - **反查** · 大图 → 生成参数 → 已用 LoRA。点击名称跳到库内模型，同名时选路径。识别结果取决于图片保存的标签或节点。
 
@@ -36,6 +38,8 @@
 A local desktop gallery and recipe book for `.safetensors`. Search a folder, inspect an image, then keep the exact order, weights and prompts behind a mix. No GPU or inference service required.
 
 - **Browse** · Switch between grid and original-aspect masonry (瀑布流). Adjust column density (列密度) and include subfolders or limit results to the current folder. Illustrious also matches legacy SDXL-Illustrious and models marked compatible in the editor.
+- **Inspect in place** · Visible cards move into position when you change layout or density. Click a card to expand it in place. Press Esc to go back one layer at a time. System reduced motion skips transitions.
+- **Pick a costume** · Scroll over the fan in model details and click a card to inspect it. Drag until the release hint appears. Drag left to copy model triggers with the costume prompt or right for the costume prompt alone.
 - **Manage costumes** · Search costume prompts, expand or collapse the original notes, then add, edit, reorder or choose covers in 管理服装. 复制完整词 merges triggers and costume prompts while preserving weighted tokens.
 - **Trace a preview** · Open 生成参数 → 已用 LoRA and click a detected name to jump to its model. Choose a path for duplicates. Detection depends on embedded tags or workflow nodes.
 
@@ -128,9 +132,16 @@ uv run ruff format --check
 uv run pytest -q
 (cd LoraReader && npm ci && npm run typecheck && npm test && npm run build)
 uv run --locked --with playwright==1.66.1 playwright install chromium
-for suite in gallery costumes inspector parity legacy_integration; do
+for suite in gallery costumes fan inspector parity legacy_integration; do
   PYTHONPATH=. uv run --locked --with playwright==1.66.1 python "tests/${suite}_browser.py"
 done
+```
+
+On Linux, record the 1,200-asset run outside the repository with FFmpeg and libx264 installed. Use a fresh directory for each run. / Linux 下安装带 libx264 的 FFmpeg 后，可在仓库外录制 1200 张合成资产的动效并采集指标。每次使用新目录。
+
+```bash
+PYTHONPATH=. uv run --locked --with playwright==1.66.1 python tests/motion_baseline.py \
+  --label after --record-video --out-dir ../motion-after
 ```
 
 ### Roadmap & license / 路线与许可
