@@ -44,6 +44,9 @@ def parse(path):
 def sidecar(path, meta):
     try:
         config = load(path, {}) if path else {}
+        # JSON escapes can decode to lone surrogates that SQLite TEXT rejects.
+        for value in search_values(config):
+            value.encode("utf-8")
     except (ValueError, RecursionError):
         return {"error": "invalid_sidecar"}
     for key, alias in ALIASES.items():

@@ -1101,3 +1101,34 @@ def test_concurrent_refresh(library):
             list(pool.map(refresh, range(8)))
             == [["dst/fox.safetensors", "fox.safetensors"]] * 8
         )
+
+
+@pytest.mark.parametrize("surrogate", [0xD800, 0xDFFF])
+def test_invalid_nested_unicode_isolated_and_repaired(library, surrogate):
+    root, _, c = library
+    model(root / "other.safetensors")
+    side = root / "other.json"
+    side.write_text(json.dumps({"items": [{"label": "previous"}]}))
+    assert len(scan(c, q="previous")) == 1
+
+    broken = json.dumps({"items": [{"label": chr(surrogate)}]}).encode()
+    side.write_bytes(broken)
+    for url in (
+        "/scan-all-loras",
+        "/api/lora-files",
+        "/api/health",
+        "/api/lora-combinations",
+    ):
+        assert c.get(url).status_code == 200
+    assert [item["base_name"] for item in scan(c, q="old")] == ["fox"]
+    assert scan(c, q="other")[0]["config"] == {"error": "invalid_sidecar"}
+    assert scan(c, q="previous") == []
+    assert side.read_bytes() == broken
+
+    label = "星空🦊"
+    repaired = json.dumps({"items": [{"label": label}]}).encode()
+    side.write_bytes(repaired)
+    assert [item["base_name"] for item in scan(c, q=label)] == ["other"]
+    assert scan(c, q="invalid_sidecar") == []
+    assert scan(c, q="previous") == []
+    assert side.read_bytes() == repaired
