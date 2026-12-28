@@ -540,6 +540,87 @@ def retry_after_library_change(page, url, app, root):
         second.close()
 
 
+def retry_directory_switch(page, url, app, root):
+    original = root / "original"
+    destination = root / "destination"
+    fixture(original, "old", 6)
+    fixture(destination, "new", 2)
+    client = app.test_client()
+
+    def attempt(committed):
+        assert (
+            client.post("/config", json={"lora_path": str(original)}).status_code == 200
+        )
+        page.goto(url)
+        count = page.locator(".title b")
+        expect(count).to_have_text("6")
+        button(page, "设置").click()
+        page.locator(".setup input").fill(str(destination))
+        requests = []
+
+        def interrupt(route):
+            requests.append(route.request.method)
+            if len(requests) == 1:
+                assert route.request.method == "POST"
+                if committed:
+                    # Real commit, but the browser never receives the response.
+                    assert route.fetch().status == 200
+                route.abort()
+            elif not committed and len(requests) == 2:
+                # If reconciliation itself fails, keep the intent but do not write.
+                route.abort()
+            else:
+                route.continue_()
+
+        page.route("**/config", interrupt)
+        try:
+            button(page, "切换目录").click()
+            alert = page.locator(".banner.danger")
+            retry = button(alert, "重试")
+            expect(retry).to_be_visible()
+            before = client.get("/config").json
+            assert before["lora_path"] == str(destination if committed else original)
+            if committed:
+                second = page.context.browser.new_page(
+                    viewport={"width": 1440, "height": 900}
+                )
+                try:
+                    second.goto(url)
+                    expect(second.locator(".title b")).to_have_text("2")
+                    statuses = []
+                    second.on("response", lambda r: statuses.append(r.status))
+                    retry.click()
+                    expect(count).to_have_text("2")
+                    mist(second)
+                    settle(second)
+                    assert 409 not in statuses, statuses
+                    expect(button(second, "编辑")).to_be_enabled()
+                    assert (
+                        client.get("/config").json["library_id"] == before["library_id"]
+                    )
+                    assert requests == ["POST", "GET"], requests
+                finally:
+                    second.close()
+            else:
+                with page.expect_event(
+                    "requestfailed", predicate=lambda r: r.url.endswith("/config")
+                ):
+                    retry.click()
+                expect(retry).to_be_enabled()
+                assert requests == ["POST", "GET"], requests
+                assert client.get("/config").json == before
+                retry.click()
+                expect(count).to_have_text("2")
+                assert requests == ["POST", "GET", "GET", "POST", "GET"], requests
+            expect(alert).to_have_count(0)
+            print("PASS directory switch recovery, committed", committed, requests)
+        finally:
+            page.unroute("**/config", interrupt)
+
+    attempt(True)
+    attempt(False)
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -565,6 +646,12 @@ def run():
                     f"http://127.0.0.1:{server.server_port}",
                     app,
                     Path(tmp) / "original",
+                )
+                retry_directory_switch(
+                    page,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "switch",
                 )
                 assert not errors, errors
                 browser.close()

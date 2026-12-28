@@ -63,18 +63,31 @@ export async function scan(
   action = path ? 'path' : force ? 'force' : '',
 ) {
   scanAction.value = action
+  const verifySwitch = path && path === retryArgs.path
   retryArgs = { force, path }
   const turn = ++generation
   busy.value = path ? '正在切换目录' : '正在扫描'
   problem.value = ''
   try {
-    if (path) {
+    // Every POST creates a new library ID, even for the same directory.
+    // After a lost response, only replay if the original library is still
+    // current. A changed ID also covers canonical paths and another window.
+    let config: Settings | undefined
+    if (verifySwitch) {
+      const current = await request<Settings>('config')
+      if (turn !== generation) return
+      if (
+        current.lora_path === path ||
+        (current.library_id ?? '') !== library.value
+      )
+        config = current
+    }
+    if (path && !config) {
       await request('config', '', { lora_path: path })
       if (turn !== generation) return
-      // A later read failure must not replay a committed directory change.
-      retryArgs = { force }
     }
-    const config = await request<Settings>('config')
+    retryArgs = { force }
+    config ??= await request<Settings>('config')
     if (turn !== generation) return
     if (expected && config.library_id !== expected)
       throw new Failure(409, 'Library changed')
