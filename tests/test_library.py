@@ -232,6 +232,7 @@ def test_info(library, ext):
         "model": "sample",
         "raw": raw,
         "blocks": {"parameters": raw},
+        "loras": [],
     }
 
 
