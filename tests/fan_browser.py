@@ -12,6 +12,111 @@ from gallery_browser import button, choose, fixture, settle
 from playwright.sync_api import expect, sync_playwright
 
 
+def gallery_top(page):
+    return page.locator(".scroll").evaluate("el=>el.scrollTop")
+
+
+def focused_in_view(page, name, anchor):
+    # Do not let Playwright scroll the focused card into view for us.
+    card = page.locator(".fan-card[aria-current=true]")
+    expect(card).to_have_text(name)
+    expect(card).to_be_focused()
+    assert card.evaluate("""el=>{
+        const box=el.getBoundingClientRect()
+        const view=el.closest("dialog").getBoundingClientRect()
+        return box.top>=view.top && box.bottom<=view.bottom
+    }"""), (card.bounding_box(), page.locator(".model-detail").bounding_box())
+    assert gallery_top(page) == anchor, (anchor, gallery_top(page))
+
+
+def check_focus(page, shot):
+    card = page.locator(".fan-card[aria-current=true]")
+    second = button(page, "查看服装 2 月白")
+    drawer = page.locator(".model-detail")
+    source = page.locator('.card[title="A/Mist Temple.safetensors"]')
+
+    def resize(w, h):
+        page.set_viewport_size({"width": w, "height": h})
+        settle(page)
+
+    def start(model=source):
+        resize(1440, 900)
+        model.click()
+        expect(card).to_be_visible()
+        for _ in range(60):
+            if card.evaluate("e=>e===document.activeElement"):
+                break
+            page.keyboard.press("Tab")
+        expect(card).to_be_focused()
+        page.keyboard.press("Home")
+        for _ in range(3):
+            page.keyboard.press("ArrowDown")
+        expect(card).to_have_text("银杏")
+
+    # Use the leading model for a direct resize. Changing column count
+    # otherwise repacks the gallery around its existing nonzero anchor.
+    start(page.locator('.card[title="A/Cove.safetensors"]'))
+    anchor = gallery_top(page)
+    resize(390, 844)
+    focused_in_view(page, "银杏", anchor)
+    shot("direct-resize")
+    page.keyboard.press("Escape")
+    expect(drawer).to_have_count(0)
+
+    for w, h in [
+        (820, 844),
+        (819, 844),
+        (390, 844),
+        (390, 600),
+        (1440, 389),
+        (390, 560),
+    ]:
+        start()
+        if h == 560:
+            second.click()
+        else:
+            page.keyboard.press("Enter")
+        expect(page.locator(".fan-sheet h2")).to_have_text(
+            "月白" if h == 560 else "银杏"
+        )
+        resize(w, h)
+        anchor = gallery_top(page)
+        if h == 600:
+            button(page, "返回").click()
+        else:
+            page.keyboard.press("Escape")
+        focused_in_view(page, "银杏", anchor)
+        if w == 390:
+            expect(card).to_have_css("transform", "none")
+            shot(f"return-{w}-{h}")
+        page.keyboard.press("ArrowDown")
+        focused_in_view(page, "海风", anchor)
+        if h == 844 and w == 390:
+            for key, name in [
+                ("ArrowUp", "银杏"),
+                ("End", "暂无封面夜幕"),
+                ("Home", "晨雾"),
+            ]:
+                drawer.evaluate("el=>el.scrollTop=0")
+                page.keyboard.press(key)
+                focused_in_view(page, name, anchor)
+        page.keyboard.press("Escape")
+        expect(drawer).to_have_count(0)
+
+    start()
+    second.click()
+    page.keyboard.press("Escape")
+    expect(second).to_be_focused()
+    resize(1280, 569)
+    anchor = gallery_top(page)
+    focused_in_view(page, "银杏", anchor)
+    page.keyboard.press("ArrowDown")
+    focused_in_view(page, "海风", anchor)
+    page.keyboard.press("Escape")
+    expect(drawer).to_have_count(0)
+    print("PASS Tab, return, direct resize and offscreen keyboard navigation")
+
+
 def check_resize(page, shot):
     drawer = page.locator(".model-detail")
     card = page.locator(".fan-card[aria-current=true]")
@@ -327,6 +432,7 @@ def check(browser, root, state):
             assert read() == "Cloud, cape, silk 5"
         assert page.evaluate("window.writes") == 5
         page.keyboard.press("Escape")
+        check_focus(page, shot)
         check_resize(page, shot)
         source.click()
         expect(card).to_be_visible()
@@ -348,9 +454,10 @@ def check(browser, root, state):
         page.keyboard.press("Enter")
         expect(sheet.locator("h2")).to_have_text(names[1])
         page.set_viewport_size({"width": 390, "height": 844})
+        settle(page)
+        anchor = gallery_top(page)
         page.keyboard.press("Escape")
-        expect(card).to_be_focused()
-        card.scroll_into_view_if_needed()
+        focused_in_view(page, names[1], anchor)
         shot("narrow")
         card.click()
         page.mouse.click(3, 3)

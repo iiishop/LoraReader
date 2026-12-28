@@ -68,14 +68,62 @@ const above = ref(false)
 const inline = ref(false)
 const bounds = ref<Record<string, string>>({})
 function placeFeedback(event: Event) {
+  placeFeedbackFor(event.currentTarget as HTMLElement)
+}
+function placeFeedbackFor(card: HTMLElement) {
   if (!inline.value || drag.value) return
-  const target = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const target = card.getBoundingClientRect()
   const dialog = root.value!.closest('dialog')!.getBoundingClientRect()
   above.value = target.top - dialog.top > dialog.bottom - target.bottom
 }
 
+// Fixed cards sit outside the scrollport. Only inline cards need revealing,
+// and only the model dialog may scroll (never its gallery or the document).
+function revealInDialog(target: HTMLElement) {
+  if (!inline.value) return
+  const dialog = target.closest('dialog')
+  if (!dialog) return
+  const view = dialog.getBoundingClientRect()
+  const box = target.getBoundingClientRect()
+  const padding = Math.max(12, view.height * 0.15)
+  if (
+    box.top >= view.top + Math.min(68, padding) &&
+    box.bottom <= view.bottom - Math.min(64, padding)
+  )
+    return
+
+  const offset = box.top + box.height / 2 - (view.top + view.height / 2)
+  dialog.scrollTop = Math.max(
+    0,
+    Math.min(
+      dialog.scrollHeight - dialog.clientHeight,
+      dialog.scrollTop + offset,
+    ),
+  )
+}
+
+function focusCard(preferred?: HTMLElement | null) {
+  const fan = root.value
+  if (!fan?.isConnected) return
+  const card =
+    preferred?.isConnected &&
+    fan.contains(preferred) &&
+    !preferred.closest('[inert]')
+      ? preferred
+      : fan.querySelector<HTMLElement>('.fan-card[aria-current=true]')
+  if (!card) return
+  revealInDialog(card)
+  card.focus({ preventScroll: true })
+  if (document.activeElement !== card) return
+  placeFeedbackFor(card)
+  return card
+}
+defineExpose({ focusCard })
+
+let restoring = false
 function layout() {
   cancel()
+  const active = root.value?.querySelector<HTMLElement>('.fan-card:focus')
   const dialog = root.value!.closest('dialog')!
   const right = innerWidth - dialog.offsetLeft - dialog.offsetWidth
   side.value = right >= dialog.offsetLeft ? 1 : -1
@@ -106,17 +154,29 @@ function layout() {
   left.value = edge + side.value * inset - size.value / 2
   bounds.value['--feedback-offset'] =
     side.value * (Math.min(inset, room / 2) - inset) + 'px'
+  if (active && !restoring) {
+    restoring = true
+    nextTick(() => {
+      restoring = false
+      if (
+        !root.value ||
+        (document.activeElement !== active &&
+          document.activeElement !== document.body)
+      )
+        return
+      if (!active.isConnected || active.closest('[inert]')) focusCard()
+      else if (inline.value) {
+        revealInDialog(active)
+        placeFeedbackFor(active)
+      }
+    })
+  }
 }
 function move(i: number) {
   cancel()
   const focus = root.value?.querySelector('.fan-card:focus')
   selected.value = Math.min(props.rows.length - 1, Math.max(0, i))
-  if (focus)
-    nextTick(() =>
-      root.value
-        ?.querySelector<HTMLButtonElement>('[aria-current=true]')
-        ?.focus({ preventScroll: true }),
-    )
+  if (focus) nextTick(() => focusCard())
 }
 let delta = 0,
   last = 0

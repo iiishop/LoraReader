@@ -121,6 +121,7 @@ const current = computed(() => {
 watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
   immediate: true,
 })
+const fan = ref<InstanceType<typeof CostumeFan>>()
 const source = shallowRef<HTMLElement>()
 const sheet = ref<HTMLElement>()
 const choice = ref(0)
@@ -153,18 +154,10 @@ function dismiss() {
   zoom?.kill()
   source.value = undefined
   nextTick(() => {
-    if (!button.isConnected || source.value) return
-    if (button.closest('[inert]')) {
-      // A shorter window can turn the source into a non-interactive buffer.
-      button
-        .closest('.costume-fan')
-        ?.querySelector<HTMLElement>('.fan-card[aria-current=true]')
-        ?.focus()
-      return
-    }
-    button.focus({ preventScroll: true })
-    if (!a) return
-    const b = button.getBoundingClientRect()
+    if (source.value) return
+    const target = fan.value?.focusCard(button)
+    if (target !== button || !a) return
+    const b = target.getBoundingClientRect()
     if (!b.width) return
     zoom = motion(
       button,
@@ -201,6 +194,7 @@ watch(source, (_, __, cleanup) => {
 </script>
 <template>
   <CostumeFan
+    ref="fan"
     v-if="ready && rows.length && !single"
     :rows="rows"
     :pictures="pictures"
