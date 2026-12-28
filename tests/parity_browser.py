@@ -799,6 +799,93 @@ def competing_switch(page, url, client, original, destination, latest, mode):
         second.close()
 
 
+def deep_folder(browser, url, app, root):
+    path = "B/Illustrious-XL/Character-Costumes-2026"
+    fixture(root, "mist", 15)
+    (root / path).mkdir(parents=True)
+    for file in (root / "A").glob("Mist Temple*"):
+        file.rename(root / path / file.name)
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+
+    def shot(name):
+        if folder := os.getenv("FILTER_SHOTS"):
+            page.screenshot(path=Path(folder) / f"{name}.png")
+
+    for width, height in [(1280, 760), (390, 600)]:
+        page = browser.new_page(
+            viewport={"width": width, "height": height}, reduced_motion="reduce"
+        )
+        page.set_default_timeout(5000)
+        page.goto(url)
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        expect(page.locator(".title b")).to_have_text("15")
+        if width == 390:
+            page.locator("main > .mobile").click()
+        page.locator('.folder[title="B"]').focus()
+        for key in ["ArrowRight", "ArrowDown", "ArrowRight", "ArrowDown"]:
+            page.keyboard.press(key)
+        folder = page.locator(f'.folder[title="{path}"]')
+        expect(folder).to_be_focused()
+        expect(folder.locator(".folder-path")).to_have_text(path)
+        expect(folder.locator("small")).to_have_text("1")
+        if width == 1280:
+            shot("focused")
+            assert folder.evaluate("""e=>{
+              const t=e.closest('.tree'),r=t.getBoundingClientRect(),b=e.getBoundingClientRect()
+              const css=getComputedStyle(e),edge=parseFloat(css.outlineWidth)+parseFloat(css.outlineOffset)
+              return t.scrollWidth===t.clientWidth && t.scrollLeft===0 &&
+                parseFloat(css.outlineWidth)>=2 && b.right+edge<=r.right && b.left-edge>=r.left &&
+                [...e.querySelectorAll('.folder-path,small')].every(n=>{
+                  const a=n.getBoundingClientRect()
+                  return n.scrollWidth<=n.clientWidth && a.left>=r.left && a.right<=r.right &&
+                    a.top>=r.top && a.bottom<=r.bottom
+                })
+            }""")
+            print(
+                "tree",
+                page.locator(".tree").evaluate("e=>[e.clientWidth,e.scrollWidth]"),
+            )
+            page.close()
+            continue
+        page.keyboard.press("Enter")
+        expect(page.locator("main > .mobile")).to_be_focused()
+        trigger = page.locator(".conditions .mobile")
+        trigger.click()
+        page.locator(".menu").get_by_label("Flux", exact=True).check()
+        page.keyboard.press("Escape")
+        expect(trigger).to_be_focused()
+        expect(trigger).to_have_text("筛选 · 1")
+        expect(page.locator(".title b")).to_have_text("1")
+        scroll = page.locator(".scroll")
+        settle(page)
+        shot("filtered")
+        scroll.evaluate("e=>e.scrollTop=e.scrollHeight")
+        settle(page)
+        shot("scrolled")
+        print(
+            "filtered",
+            scroll.evaluate(
+                "e=>[e.clientHeight,e.querySelector('header').offsetHeight,e.querySelectorAll('.card').length]"
+            ),
+        )
+        card = page.locator(".card")
+        expect(page.locator("header")).to_have_css("position", "relative")
+        expect(card).to_be_in_viewport(ratio=0.75)
+        card.click()
+        expect(page.locator(".model-detail h2")).to_have_text("Mist Temple")
+        page.keyboard.press("Escape")
+        expect(card).to_be_focused()
+        expect(card).to_be_in_viewport()
+        expect(page.locator("h1")).to_have_text(path)
+        expect(trigger).to_have_text("筛选 · 1")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        expect(page.locator("header")).to_have_css("position", "sticky")
+        page.close()
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -832,6 +919,12 @@ def run():
                     Path(tmp) / "switch",
                 )
                 assert not errors, errors
+                deep_folder(
+                    browser,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "deep",
+                )
                 browser.close()
             finally:
                 server.shutdown()

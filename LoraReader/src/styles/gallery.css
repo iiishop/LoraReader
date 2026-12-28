@@ -275,6 +275,9 @@ header {
   padding-bottom: 16px;
   z-index: 2;
 }
+header.scroll-away {
+  position: relative;
+}
 .title {
   min-height: 64px;
   gap: 16px;
@@ -1141,8 +1144,21 @@ aside button:not([aria-current]) {
 .tree .row > :is(.indent, button[aria-expanded]) {
   flex: 0 0 36px;
 }
-.tree .folder {
-  min-width: 6em;
+.tree .folder small {
+  flex: none;
+}
+.tree button:focus-visible {
+  outline-offset: -2px;
+}
+.folder.nested:focus-visible {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.folder.nested:focus-visible .folder-path {
+  order: 1;
+  flex: 0 0 100%;
+  font-size: 0.8125rem;
+  line-height: 1.35;
 }
 .folder-path,
 .folder:focus-visible .cut {

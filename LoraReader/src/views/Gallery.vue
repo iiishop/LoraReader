@@ -171,10 +171,27 @@ const top = ref(0),
 // image) must not invalidate the layout underneath the current interaction.
 const ratios = new Map<string, number>()
 const slots = shallowRef<number[]>([])
+const layoutInputs = computed(() => [
+  library.value,
+  masonry.value,
+  density.value,
+  width.value,
+  rem.value,
+])
 watch(
-  [results, masonry, density, width, rem, revision],
-  () => {
-    slots.value = results.value.map((a) =>
+  [results, layoutInputs, revision],
+  ([rows, inputs, version], [previous, oldInputs, oldVersion]) => {
+    // A same-library rescan invalidates image URLs. Preserve only the slots
+    // when the layout and model order are unchanged, and reload the pixels.
+    if (
+      masonry.value &&
+      version !== oldVersion &&
+      inputs === oldInputs &&
+      rows.length === previous?.length &&
+      rows.every((a, i) => a.rel_path === previous[i].rel_path)
+    )
+      return
+    slots.value = rows.map((a) =>
       masonry.value && a.covers.length ? (ratios.get(src(a)) ?? 1.25) : 1.25,
     )
   },
@@ -321,6 +338,11 @@ function measure() {
   const style = getComputedStyle(el)
   rem.value = parseFloat(getComputedStyle(document.documentElement).fontSize)
   const header = s.querySelector('header')!
+  // Leave room for at least the card caption and a usable image target.
+  header.classList.toggle(
+    'scroll-away',
+    s.clientHeight - header.offsetHeight < 6 * rem.value,
+  )
   const sticky =
     getComputedStyle(header).position === 'sticky' ? header.offsetHeight : 0
   s.style.setProperty('--sticky-height', sticky + 'px')

@@ -156,6 +156,7 @@ function key(e: KeyboardEvent, i: number) {
           <span v-else class="indent" />
           <button
             class="folder"
+            :class="{ nested: n.depth > 0 }"
             :title="n.path"
             :aria-label="n.path + ' · ' + n.count"
             :aria-current="filters.folder === n.path ? 'page' : undefined"

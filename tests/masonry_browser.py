@@ -346,6 +346,55 @@ def large_gallery(browser, url, app, root, fixture, settle):
     assert not errors, errors
     page.close()
     app.wsgi_app = original
+    saved_anchor(browser, url, app, root.with_name("saved"), fixture, settle)
+
+
+def saved_anchor(browser, url, app, root, fixture, settle):
+    fixture(root, "anchor", 15)
+    for image in root.rglob("*.png"):
+        Image.new("RGB", (360, 120)).save(image)
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page = browser.new_page(
+        viewport={"width": 1440, "height": 900}, reduced_motion="reduce"
+    )
+    page.set_default_timeout(5000)
+    page.goto(url)
+    settle(page)
+    page.get_by_title("瀑布流").click()
+    settle(page)
+    path = page.locator('[data-card="6"]').get_attribute("title")
+    card = page.locator(f'.card[title="{path}"]')
+    before = card.bounding_box()
+    assert before["height"] < before["width"]
+    writes = []
+    page.on(
+        "request",
+        lambda r: writes.append(r) if r.url.endswith("/update-config") else None,
+    )
+    for i, height in enumerate([120, 360], 1):
+        card.click()
+        button = page.get_by_role("button", name="编辑", exact=True)
+        button.click()
+        page.get_by_label("备注", exact=True).fill(f"note {i}")
+        if i == 2:
+            # Same path, new pixels. Preserving geometry must not retain the old image.
+            Image.new("RGB", (120, 360)).save((root / path).with_suffix(".png"))
+        page.get_by_role("button", name="保存", exact=True).evaluate(
+            "e=>{e.click();e.click()}"
+        )
+        expect(button).to_be_enabled()
+        settle(page)
+        assert len(writes) == i and card.bounding_box() == before
+        page.keyboard.press("Escape")
+        settle(page)
+        expect(card).to_be_focused()
+        expect(card.locator("img")).to_have_js_property("naturalHeight", height)
+        assert card.bounding_box() == before
+    page.close()
+    print("PASS masonry note save, same-name image refresh and return anchor", before)
 
 
 def card_legibility(browser, url, app, root, fixture, settle):
