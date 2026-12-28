@@ -6,7 +6,6 @@ import {
   Search,
   ChevronDown,
   ArrowUp,
-  ArrowDown,
   X,
   SlidersHorizontal,
 } from 'lucide-vue-next'
@@ -19,10 +18,18 @@ import {
   type Facet,
 } from '../stores/catalog'
 import Badge from './Badge.vue'
-import { motion, usePlate } from '../composables/motion'
+import {
+  motion,
+  usePlate,
+  useSelection,
+  rollDigits,
+  exitAt,
+} from '../composables/motion'
 import { densities, type Density } from '../galleryLayout'
 const masonry = defineModel<boolean>('masonry', { required: true })
 const density = defineModel<Density>('density', { required: true })
+const vLayout = useSelection('[aria-pressed=true]')
+const hideMenu = exitAt(0, 0.15, 0.97)
 const plate = ref<HTMLElement>(),
   move = usePlate()
 const popup = ref<Facet | '全部' | ''>(''),
@@ -61,7 +68,11 @@ function close() {
 }
 window.addEventListener('resize', close)
 function outside(e: Event) {
-  if (!box.value?.contains(e.target as Node)) close()
+  if (
+    !(e.target as Element).closest('.menu,[aria-expanded]') ||
+    !box.value?.contains(e.target as Node)
+  )
+    close()
 }
 document.addEventListener('pointerdown', outside)
 onBeforeUnmount(() => {
@@ -70,27 +81,45 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', outside)
 })
 async function show(e: Event, key: typeof popup.value) {
-  trigger.value = e.currentTarget as HTMLButtonElement
+  const current = e.currentTarget as HTMLButtonElement
+  trigger.value = current
   popup.value = popup.value === key ? '' : key
   await nextTick()
-  const el = box.value?.querySelector<HTMLElement>('.menu')
+  if (!popup.value || trigger.value !== current) return
+  const el = box.value?.querySelector<HTMLElement>('.menu:not([inert])')
   if (!el) return
   if (plate.value) move(plate.value, trigger.value)
-  const r = trigger.value.getBoundingClientRect()
-  el.style.left =
-    Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 12)) + 'px'
-  el.style.top = Math.min(innerHeight - 120, r.bottom + 4) + 'px'
-  el.style.maxHeight = innerHeight - el.getBoundingClientRect().top - 10 + 'px'
+  position(el)
   motion(el, { scale: 0.97, opacity: 0 }, 0.18)
-  el.focus()
+  el.focus({ preventScroll: true })
+}
+function position(el: HTMLElement) {
+  const r = trigger.value!.getBoundingClientRect()
+  const below = innerHeight - r.bottom - 14,
+    above = r.top - 14
+  const flip = below < el.scrollHeight && above > below
+  const left = Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 12))
+  el.style.left = left + 'px'
+  el.style.maxHeight = Math.max(0, flip ? above : below) + 'px'
+  el.style.top = (flip ? r.top - 4 - el.offsetHeight : r.bottom + 4) + 'px'
+  el.style.transformOrigin =
+    Math.min(el.offsetWidth, Math.max(0, r.left + r.width / 2 - left)) +
+    'px ' +
+    (flip ? 'bottom' : 'top')
 }
 watch(
   count,
   () => {
-    if (plate.value && trigger.value) move(plate.value, trigger.value)
+    const el = box.value?.querySelector<HTMLElement>('.menu:not([inert])')
+    if (el && plate.value && trigger.value) {
+      move(plate.value, trigger.value)
+      position(el)
+    }
   },
   { flush: 'post' },
 )
+let lastChange = -Infinity
+let previousQuery = f.q
 const numbers = computed(() =>
   String(results.value.length).padStart(
     String(assets.value.length).length,
@@ -100,11 +129,16 @@ const numbers = computed(() =>
 watch(
   numbers,
   (n, old) => {
-    if (query.value === f.q && !query.value)
-      digits.value?.querySelectorAll('i').forEach((el, i) => {
-        if (n[i] !== old[i])
-          motion(el, { yPercent: +n > +old ? 100 : -100 }, 0.14)
-      })
+    const now = performance.now()
+    const direct =
+      now - lastChange < 140 ||
+      f.q !== previousQuery ||
+      query.value !== f.q ||
+      document.activeElement?.matches('input[type=search]') ||
+      !box.value?.contains(document.activeElement)
+    previousQuery = f.q
+    lastChange = now
+    rollDigits(digits.value?.querySelectorAll('i') ?? [], old, n, !!direct)
   },
   { flush: 'post' },
 )
@@ -135,7 +169,7 @@ watch(
           @compositionend="composing = false"
           @keydown.enter="submit"
         />
-        <kbd v-if="!query">Ctrl K</kbd>
+        <kbd :class="{ hidden: query }">Ctrl K</kbd>
       </label>
     </div>
     <div class="row wrap conditions" ref="box">
@@ -168,7 +202,13 @@ watch(
         <X />
         清空筛选
       </button>
-      <div class="row views" role="group" aria-label="画廊布局">
+      <div
+        v-layout="masonry"
+        class="row views"
+        role="group"
+        aria-label="画廊布局"
+      >
+        <span class="plate" />
         <button
           title="网格"
           aria-label="网格"
@@ -199,41 +239,42 @@ watch(
           <option value="file_size">大小</option>
         </select>
         <button :title="f.asc ? '升序' : '降序'" @click="f.asc = !f.asc">
-          <ArrowUp v-if="f.asc" />
-          <ArrowDown v-else />
+          <ArrowUp :class="{ descending: !f.asc }" />
         </button>
       </div>
-      <div
-        v-if="popup"
-        class="menu"
-        tabindex="-1"
-        @focusout="
-          (e) => {
-            if (e.relatedTarget && !box?.contains(e.relatedTarget as Node))
-              close()
-          }
-        "
+      <Transition :css="false" @leave="hideMenu"
+        ><div
+          v-if="popup"
+          class="menu"
+          tabindex="-1"
+          @focusout="
+            (e) => {
+              if (e.relatedTarget && !box?.contains(e.relatedTarget as Node))
+                close()
+            }
+          "
+        >
+          <template v-for="(k, i) in facets" :key="k">
+            <section v-if="popup === k || popup === '全部'">
+              <strong>{{ k }}</strong>
+              <label
+                v-for="v in options[i]"
+                :key="v"
+                :class="{ on: f[k].includes(v) }"
+              >
+                <input type="checkbox" :value="v" v-model="f[k]" />
+                <Badge v-if="k === '基模型'" :name="v" />
+                <template v-else>{{ v }}</template>
+              </label>
+            </section>
+          </template>
+          <label v-if="popup === '全部'">
+            <input type="checkbox" v-model="f.missing" />
+            无预览图
+          </label>
+          <button @click="finish">完成</button>
+        </div></Transition
       >
-        <template v-for="(k, i) in facets" :key="k">
-          <section v-if="popup === k || popup === '全部'">
-            <strong>{{ k }}</strong>
-            <label
-              v-for="v in options[i]"
-              :key="v"
-              :class="{ on: f[k].includes(v) }"
-            >
-              <input type="checkbox" :value="v" v-model="f[k]" />
-              <Badge v-if="k === '基模型'" :name="v" />
-              <template v-else>{{ v }}</template>
-            </label>
-          </section>
-        </template>
-        <label v-if="popup === '全部'">
-          <input type="checkbox" v-model="f.missing" />
-          无预览图
-        </label>
-        <button @click="finish">完成</button>
-      </div>
     </div>
     <small v-if="f.sort === 'global_clicks'">
       按详情点击次数统计 · 同名文件共享热度

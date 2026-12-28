@@ -8,6 +8,7 @@
   --accent: #ffc56b;
   --pad: 24px;
   --nav: 224px;
+  --rail-scale: 0.285714;
   --detail: 440px;
   --info: 384px;
   --minimum: 11.75;
@@ -174,20 +175,14 @@ hr {
 aside {
   width: 64px;
   flex: none;
-  background: var(--panel);
-  border-right: 1px solid var(--line);
   padding: 0 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  overflow: auto;
   z-index: 3;
 }
 aside.open {
   width: var(--nav);
-}
-aside:not(.open) .navlabel {
-  display: none;
 }
 aside button {
   background: transparent;
@@ -708,6 +703,7 @@ summary {
   :root {
     --pad: 20px;
     --nav: 208px;
+    --rail-scale: 0.307692;
     --detail: 408px;
     --info: 352px;
   }
@@ -738,7 +734,7 @@ summary {
   }
   aside:not(.open),
   .wide,
-  .toast:not(:last-child) {
+  .notices > [data-shift]:not(:last-child) {
     display: none;
   }
   .mobile {
@@ -929,4 +925,168 @@ dialog.model-detail {
 .card.detail-source,
 article:has(.detail-source) .quick {
   opacity: 0;
+}
+
+/* Commit the main column once. Only the panel skin and selection stretch. */
+aside,
+.tree,
+.views,
+.issues > .line {
+  position: relative;
+  isolation: isolate;
+}
+aside::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--nav);
+  box-sizing: border-box;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  transform-origin: left;
+  z-index: -2;
+  pointer-events: none;
+}
+aside:not(.open)::before {
+  transform: scaleX(var(--rail-scale));
+}
+aside > button:active:not(:disabled, .card, .hero) {
+  transform: none;
+}
+aside > button {
+  white-space: nowrap;
+}
+aside .navlabel {
+  flex: none;
+  pointer-events: none;
+}
+aside:not(.open) .navlabel {
+  display: inline;
+  opacity: 0;
+  transform: translateX(-8px);
+}
+aside [aria-current],
+.views button.on,
+.issues > .line button[aria-pressed='true'] {
+  background: transparent !important;
+  color: var(--accent);
+}
+aside button:hover:not(:disabled, .card, .hero, .primary) {
+  background: transparent;
+}
+aside button {
+  position: relative;
+}
+aside button::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: #343942;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+aside button:not([aria-current]) {
+  isolation: isolate;
+}
+@media (hover: hover) and (pointer: fine) {
+  html:not([data-keyboard]) aside button:not([aria-current]):hover::before {
+    opacity: 1;
+  }
+}
+.tree .row {
+  width: 100%;
+}
+.empty[inert] {
+  position: absolute;
+  pointer-events: none;
+  inset-inline: 0;
+}
+.search:focus-within kbd,
+.search kbd.hidden {
+  transform: translateX(4px);
+  opacity: 0;
+}
+.sort .descending {
+  transform: rotate(180deg);
+}
+.views button,
+.conditions:has(> .plate) > button[aria-expanded],
+.issues > .line button {
+  background: transparent;
+}
+.issues .line b {
+  display: inline-flex;
+  overflow: hidden;
+  font-weight: inherit;
+}
+.issues .line i {
+  font-style: normal;
+  width: 1ch;
+}
+.bar b {
+  transform-origin: left;
+}
+.notices {
+  width: min(336px, 90vw);
+}
+.notices:has(> [data-shift]:nth-child(4)) > [inert] {
+  display: none;
+}
+.toast button {
+  margin-left: auto;
+}
+@media (min-width: 960px) and (max-width: 1199px) {
+  aside.open + main {
+    margin-left: 64px;
+  }
+}
+@media (max-height: 350px) {
+  aside {
+    overflow: auto;
+    background: var(--panel);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-keyboard]) {
+    aside:not([data-snap])::before,
+    aside:not([data-snap]) .navlabel {
+      transition:
+        transform 0.18s var(--ease),
+        opacity 0.18s var(--ease);
+    }
+    aside.open:not([data-snap])::before,
+    aside.open:not([data-snap]) .navlabel {
+      transition-duration: 0.22s;
+    }
+    aside button::before {
+      transition: opacity 0.12s var(--ease);
+    }
+    .tree [aria-expanded] svg,
+    .sort svg {
+      transition: transform 0.14s var(--ease);
+    }
+    .branch-enter-active,
+    .branch-leave-active,
+    .search kbd {
+      transition:
+        transform 0.12s var(--ease),
+        opacity 0.12s var(--ease);
+    }
+    .branch-enter-active {
+      transition-duration: 0.16s;
+    }
+    .branch-enter-from,
+    .branch-leave-to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    .bar b {
+      transition: transform 0.18s var(--ease);
+    }
+    .scan-icon {
+      animation: pick 0.12s var(--ease);
+    }
+  }
 }

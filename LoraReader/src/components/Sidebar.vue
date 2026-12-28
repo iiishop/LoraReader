@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   PanelLeft,
   Folder,
@@ -12,7 +12,7 @@ import {
   Folders,
 } from 'lucide-vue-next'
 import { assets, folders, page, filters, library } from '../stores/library'
-import { motion } from '../composables/motion'
+import { useSelection } from '../composables/motion'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
   toggle: []
@@ -27,17 +27,17 @@ const nav = [
 const tree = ref<HTMLElement>(),
   expanded = ref(new Set<string>())
 watch(library, () => expanded.value.clear())
+const vNav = useSelection(':scope > [aria-current]')
+const vFolder = useSelection('.row:not([inert]) .folder[aria-current]')
 watch(
   () => props.open,
   (open) => {
-    if (!open && tree.value && innerWidth >= 960)
-      motion(tree.value, { opacity: 0.65 }, 0.18)
-    if (open)
-      nextTick(() =>
-        tree.value
-          ?.querySelectorAll('.navlabel')
-          .forEach((el) => motion(el, { x: -8, opacity: 0 }, 0.22)),
-      )
+    const root = tree.value
+    if (!root || !root.contains(document.activeElement)) return
+    if (!open && innerWidth < 960)
+      document.querySelector<HTMLElement>('main > .mobile')?.focus()
+    else if (document.activeElement?.closest('.tree,.rail-folder'))
+      root.querySelector<HTMLElement>('.brand')?.focus()
   },
 )
 const nodes = computed(() => {
@@ -98,12 +98,23 @@ function key(e: KeyboardEvent, i: number) {
     e.key === 'ArrowLeft'
       ? visible.value.findIndex((v) => v.path === n.parent)
       : i + (e.key === 'ArrowUp' ? -1 : 1)
-  tree.value?.querySelectorAll<HTMLButtonElement>('.folder')[j]?.focus()
+  tree.value
+    ?.querySelectorAll<HTMLButtonElement>(
+      '.row:not(.branch-leave-active) .folder',
+    )
+    [j]?.focus()
 }
 </script>
 <template>
-  <aside ref="tree" :class="{ open }">
+  <aside
+    v-nav="[page, filters.folder, open].join('|')"
+    ref="tree"
+    :class="{ open }"
+  >
+    <span class="plate" />
     <button
+      :aria-expanded="open"
+      :aria-label="open ? '折叠侧栏' : '展开侧栏'"
       class="brand"
       :title="open ? '折叠侧栏' : '展开侧栏'"
       @click="emit('toggle')"
@@ -116,43 +127,57 @@ function key(e: KeyboardEvent, i: number) {
       :key="name"
       :aria-current="page === name && !filters.folder ? 'page' : undefined"
       :title="name"
+      :aria-label="name"
       @click="emit('navigate', name)"
     >
       <component :is="icon" />
       <span class="navlabel">{{ name }}</span>
     </button>
-    <div class="tree" v-if="open">
+    <div class="tree" v-if="open" v-folder="[filters.folder, visible]">
+      <span class="plate" />
       <p class="muted">文件夹</p>
-      <div
-        v-for="(n, i) in visible"
-        :key="n.path"
-        class="row"
-        :style="{ paddingLeft: n.depth * 16 + 'px' }"
+      <TransitionGroup
+        name="branch"
+        @before-leave="(el) => ((el as HTMLElement).inert = true)"
+        ><div
+          v-for="(n, i) in visible"
+          :key="n.path"
+          class="row"
+          :style="{ paddingLeft: n.depth * 16 + 'px' }"
+        >
+          <button
+            v-if="n.branch"
+            :aria-expanded="expanded.has(n.path)"
+            :aria-label="'展开 ' + n.name"
+            @click="toggle(n.path)"
+          >
+            <ChevronRight />
+          </button>
+          <span v-else class="indent" />
+          <button
+            class="folder"
+            :title="n.path"
+            :aria-current="filters.folder === n.path ? 'page' : undefined"
+            @keydown="key($event, i)"
+            @click="emit('navigate', '全部 LoRA', n.path)"
+          >
+            <Folder />
+            <span class="cut">{{ n.name }}</span>
+            <small>{{ n.count }}</small>
+          </button>
+        </div></TransitionGroup
       >
-        <button
-          v-if="n.branch"
-          :aria-expanded="expanded.has(n.path)"
-          :aria-label="'展开 ' + n.name"
-          @click="toggle(n.path)"
-        >
-          <ChevronRight />
-        </button>
-        <span v-else class="indent" />
-        <button
-          class="folder"
-          :title="n.path"
-          :aria-current="filters.folder === n.path ? 'page' : undefined"
-          @keydown="key($event, i)"
-          @click="emit('navigate', '全部 LoRA', n.path)"
-        >
-          <Folder />
-          <span class="cut">{{ n.name }}</span>
-          <small>{{ n.count }}</small>
-        </button>
-      </div>
     </div>
-    <button v-else title="文件夹" @click="emit('toggle')"><Folders /></button>
-    <button class="settings" title="设置" @click="emit('navigate', '设置')">
+    <button v-else class="rail-folder" title="文件夹" @click="emit('toggle')">
+      <Folders />
+    </button>
+    <button
+      class="settings"
+      :aria-current="page === '设置' ? 'page' : undefined"
+      title="设置"
+      aria-label="设置"
+      @click="emit('navigate', '设置')"
+    >
       <Settings />
       <span class="navlabel">设置</span>
     </button>

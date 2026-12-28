@@ -116,3 +116,28 @@ it('centers on the visible card and clamps only overflowing axes', async () => {
     top: 12,
   })
 })
+
+it('places a resized rail immediately and rolls decreasing counts down', () => {
+  const scope = effectScope()
+  const move = scope.run(usePlate)!
+  const plate = {
+    style: {},
+    getBoundingClientRect: () => ({ width: 190, x: 8, y: 10 }),
+  } as HTMLElement
+  move(
+    plate,
+    {
+      offsetWidth: 48,
+      offsetHeight: 40,
+      offsetLeft: 8,
+      offsetTop: 10,
+    } as HTMLElement,
+    true,
+  )
+  expect(plate.style.width).toBe('48px')
+  const digits = [{ yPercent: 0, clearProps: '' }]
+  const stop = rollDigits(digits as unknown as HTMLElement[], '10', '9')
+  expect(digits[0].yPercent).toBe(-100)
+  stop()
+  scope.stop()
+})

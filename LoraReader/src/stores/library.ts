@@ -47,13 +47,30 @@ let serial = 0
 export function notify(text: string) {
   notices.value = [...notices.value.slice(-2), { id: ++serial, text }]
 }
+export const scanAction = ref('')
+let retryArgs: [boolean, string?, string?] = [false]
+export function retryScan() {
+  if (!busy.value) return scan(...retryArgs, 'retry')
+}
 let generation = 0
-export async function scan(force = false, path?: string, expected?: string) {
+export async function scan(
+  force = false,
+  path?: string,
+  expected?: string,
+  action = path ? 'path' : force ? 'force' : '',
+) {
+  scanAction.value = action
+  retryArgs = [force, path, expected]
   const turn = ++generation
   busy.value = path ? '正在切换目录' : '正在扫描'
   problem.value = ''
   try {
-    if (path) await request('config', '', { lora_path: path })
+    if (path) {
+      await request('config', '', { lora_path: path })
+      if (turn !== generation) return
+      // A later read failure must not replay a committed directory change.
+      retryArgs = [force, undefined, expected]
+    }
     const config = await request<Settings>('config')
     if (turn !== generation) return
     if (expected && config.library_id !== expected)
@@ -78,12 +95,14 @@ export async function scan(force = false, path?: string, expected?: string) {
       'scan-all-loras' + (force ? '?force=1' : ''),
       library.value,
     )
-    if (turn !== generation || response.library_id !== library.value) return
+    if (turn !== generation) return
+    if (response.library_id !== library.value)
+      throw new Failure(409, 'Library changed')
     assets.value = response.lora_files
     folders.value = response.directories
     revision.value++
-    if (path || force) {
-      if (path || page.value !== '库体检') page.value = '全部 LoRA'
+    if (path || force || action === 'retry') {
+      if (path || (force && page.value !== '库体检')) page.value = '全部 LoRA'
       notify('扫描完成 · ' + assets.value.length + ' 枚')
     }
   } catch (e) {
@@ -91,6 +110,9 @@ export async function scan(force = false, path?: string, expected?: string) {
       problem.value =
         message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
   } finally {
-    if (turn === generation) busy.value = ''
+    if (turn === generation) {
+      busy.value = ''
+      scanAction.value = ''
+    }
   }
 }

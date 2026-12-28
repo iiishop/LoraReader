@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, shallowRef, onBeforeUnmount, nextTick, watch } from 'vue'
-import { FolderOpen, RefreshCw, Menu } from 'lucide-vue-next'
+import { FolderOpen, RefreshCw, Menu, Loader } from 'lucide-vue-next'
 import {
   leaveDetail,
   type CardOrigin,
-  leave,
+  vReflow,
+  exitAt,
   useFlight,
   capture,
   stopFlight,
@@ -21,6 +22,8 @@ import {
   settings,
   library,
   busy,
+  scanAction,
+  retryScan,
   problem,
   notices,
   page,
@@ -42,12 +45,32 @@ const diagnostics = ref<InstanceType<typeof Diagnostics>>()
 const gallery = ref<InstanceType<typeof Gallery>>(),
   path = ref(''),
   picking = ref(false)
+const dismiss = exitAt(8, 0.16)
+const mobile = matchMedia('(max-width:959px)')
+const spacious = matchMedia('(min-width:1400px)')
 const wide = matchMedia('(min-width:1200px)'),
   expanded = ref(wide.matches)
-function resize() {
-  expanded.value = wide.matches
+function snap() {
+  const rail = document.querySelector('aside')
+  rail?.setAttribute('data-snap', '')
+  nextTick(() => {
+    rail?.getBoundingClientRect()
+    rail?.removeAttribute('data-snap')
+  })
 }
+function resize() {
+  const active = document.activeElement
+  const rail = document.querySelector('aside')
+  if (mobile.matches && rail?.contains(active))
+    document.querySelector<HTMLElement>('main > .mobile')?.focus()
+  else if (active?.matches('main > .mobile'))
+    rail?.querySelector<HTMLElement>('.brand')?.focus()
+  expanded.value = wide.matches
+  snap()
+}
+spacious.addEventListener('change', snap)
 wide.addEventListener('change', resize)
+mobile.addEventListener('change', resize)
 watch(library, () => {
   stopFlight()
   selection.value = undefined
@@ -68,7 +91,19 @@ function navigate(name: string, folder = '') {
   page.value = name
   if (!wide.matches) expanded.value = false
 }
+const picker = ref<HTMLButtonElement>()
+const pickFailed = ref(false)
+async function reselect() {
+  page.value = '设置'
+  problem.value = ''
+  await nextTick()
+  if (picker.value) picker.value.focus()
+  else document.querySelector<HTMLInputElement>('.setup input')?.select()
+}
 async function pick() {
+  if (picking.value || busy.value) return
+  pickFailed.value = false
+  problem.value = ''
   picking.value = true
   try {
     const result = await request<{ path: string }>('select-folder')
@@ -77,9 +112,14 @@ async function pick() {
       await scan(false, path.value)
     }
   } catch {
-    problem.value = '未能选择文件夹，请检查目录权限'
+    pickFailed.value = true
+    problem.value =
+      '未能选择文件夹，请检查目录权限' +
+      (assets.value.length ? ' · 仍显示上次扫描结果' : '')
   } finally {
     picking.value = false
+    await nextTick()
+    picker.value?.focus()
   }
 }
 function open(a: Asset, i: number, origin: CardOrigin | null) {
@@ -180,7 +220,9 @@ function keys(e: KeyboardEvent) {
 window.addEventListener('keydown', keys)
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', keys)
+  spacious.removeEventListener('change', snap)
   wide.removeEventListener('change', resize)
+  mobile.removeEventListener('change', resize)
 })
 scan()
 </script>
@@ -203,14 +245,27 @@ scan()
         <Menu />
         菜单
       </button>
-      <div v-if="busy" class="banner" role="status">
-        {{ busy }}
+      <div v-if="busy || picking" class="banner" role="status">
+        {{ busy || '正在选择目录' }}
         <span v-if="assets.length">· 更新中</span>
       </div>
-      <div v-if="problem" class="banner danger" role="alert">
+      <div
+        v-if="problem || scanAction === 'retry'"
+        class="banner danger"
+        :role="problem ? 'alert' : undefined"
+      >
         {{ problem }}
-        <button @click="scan()">重试</button>
-        <button @click="page = '设置'">重新选择</button>
+        <button
+          :disabled="picking || !!busy"
+          @click="pickFailed ? pick() : retryScan()"
+        >
+          <Loader v-if="scanAction === 'retry'" class="scan-icon" />{{
+            scanAction === 'retry' ? busy : '重试'
+          }}
+        </button>
+        <button :disabled="!!busy || picking" @click="reselect">
+          重新选择
+        </button>
       </div>
       <div v-if="!library || page === '设置'" class="center">
         <section class="setup">
@@ -226,25 +281,52 @@ scan()
               本机路径
               <input
                 v-model="path"
+                :disabled="!!busy"
                 required
                 placeholder="输入文件夹的绝对路径"
               />
             </label>
             <button class="primary" :disabled="!!busy || !path">
-              {{ library ? '切换目录' : '开始扫描' }}
+              <component
+                :is="scanAction === 'path' ? Loader : FolderOpen"
+                class="scan-icon"
+              />
+              {{
+                scanAction === 'path' ? busy : library ? '切换目录' : '开始扫描'
+              }}
             </button>
           </form>
           <button
             v-else
             class="primary"
             :disabled="!!busy || picking"
+            ref="picker"
             @click="pick"
           >
-            {{ library ? '切换目录' : '选择 LoRA 文件夹' }}
+            <component
+              :is="picking || scanAction === 'path' ? Loader : FolderOpen"
+              class="scan-icon"
+            />
+            {{
+              picking
+                ? '正在选择目录'
+                : scanAction === 'path'
+                  ? busy
+                  : library
+                    ? '切换目录'
+                    : '选择 LoRA 文件夹'
+            }}
           </button>
-          <button v-if="library" :disabled="!!busy" @click="scan(true)">
-            <RefreshCw />
-            强制重扫
+          <button
+            v-if="library"
+            :disabled="!!busy || picking"
+            @click="scan(true)"
+          >
+            <component
+              :is="scanAction === 'force' ? Loader : RefreshCw"
+              class="scan-icon"
+            />
+            {{ scanAction === 'force' ? busy : '强制重扫' }}
           </button>
         </section>
       </div>
@@ -289,15 +371,13 @@ scan()
         />
       </Layer>
     </Transition>
-    <div class="notices" role="status">
-      <TransitionGroup :css="false" @leave="leave">
-        <Toast
-          v-for="n in notices"
-          :key="n.id"
-          @dismiss="notices = notices.filter((x) => x !== n)"
-        >
-          {{ n.text }}
-        </Toast>
+    <div class="notices" :key="library" v-reflow="notices" role="status">
+      <TransitionGroup :css="false" @leave="dismiss">
+        <div data-shift v-for="n in notices" :key="n.id">
+          <Toast @dismiss="notices = notices.filter((x) => x !== n)">
+            {{ n.text }}
+          </Toast>
+        </div>
       </TransitionGroup>
     </div>
   </div>

@@ -19,11 +19,37 @@ let lastWrite = 0,
   turn = 0
 function reset() {
   if (activeReset === reset) activeReset = undefined
+  selection?.disconnect()
+  selection = undefined
   turn++
   clearTimeout(timer)
   state.value = ''
 }
-watch(() => props.value, reset, { flush: 'sync' })
+const button = ref<HTMLButtonElement>()
+// Reused slots can have identical text across selections. Observe only the
+// owning selection while a write or receipt is active, including keyboard
+// and programmatic changes that do not dispatch a click.
+let selection: MutationObserver | undefined
+function watchSelection() {
+  const owner = button.value?.closest('.costumes,.output')
+  if (!owner) return
+  const selected = () => owner.querySelector('[aria-pressed=true]')
+  const source = selected()
+  selection = new MutationObserver(() => {
+    if (source !== selected()) reset()
+  })
+  selection.observe(owner, {
+    attributes: true,
+    attributeFilter: ['aria-pressed'],
+    childList: true,
+    subtree: true,
+  })
+}
+function close() {
+  reset()
+  nextTick(() => button.value?.focus({ preventScroll: true }))
+}
+watch([() => props.value, () => props.label], reset, { flush: 'sync' })
 onBeforeUnmount(reset)
 async function copy() {
   if (state.value === 'pending') return
@@ -34,6 +60,7 @@ async function copy() {
   }
   activeReset?.()
   activeReset = reset
+  watchSelection()
   const id = ++turn
   state.value = 'pending'
   try {
@@ -55,6 +82,8 @@ async function copy() {
     v-bind="$attrs"
     type="button"
     class="copy"
+    ref="button"
+    :aria-busy="state === 'pending'"
     :title="(label || '复制') + ' ' + value"
     :aria-label="(label || '复制') + ' ' + value"
     @click.stop="copy"
@@ -66,10 +95,10 @@ async function copy() {
     <small v-if="state === 'ok'" role="status">已复制</small>
   </button>
   <Teleport to="body">
-    <Layer v-if="state === 'error'" label="手动复制" @close="reset">
+    <Layer v-if="state === 'error'" label="手动复制" @close="close">
       <h2>未能写入剪贴板</h2>
       <textarea readonly ref="fallback" :value="value" />
-      <button @click="reset">关闭</button>
+      <button @click="close">关闭</button>
     </Layer>
   </Teleport>
 </template>

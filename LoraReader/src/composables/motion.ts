@@ -1,6 +1,7 @@
 import { gsap } from 'gsap'
 import {
   nextTick,
+  type ObjectDirective,
   getCurrentScope,
   onScopeDispose,
   type EffectScope,
@@ -138,7 +139,12 @@ export function leave(element: Element, done: () => void) {
 export function usePlate() {
   let tween: gsap.core.Tween | undefined
   onScopeDispose(() => tween?.kill())
-  return (plate: HTMLElement, button: HTMLElement) => {
+  return (
+    plate: HTMLElement,
+    button: HTMLElement,
+    direct = false,
+    duration = 0.16,
+  ) => {
     const a = plate.getBoundingClientRect()
     tween?.kill()
     const {
@@ -154,7 +160,12 @@ export function usePlate() {
       top: y + 'px',
     })
     const b = plate.getBoundingClientRect()
-    if (a.width && b.width)
+    if (
+      !direct &&
+      a.width &&
+      b.width &&
+      (a.x !== b.x || a.y !== b.y || a.width !== b.width)
+    )
       tween = motion(
         plate,
         {
@@ -163,8 +174,138 @@ export function usePlate() {
           scaleX: a.width / b.width,
           ease: 'power2.inOut',
         },
-        0.16,
+        duration,
       )
+  }
+}
+
+// The plate is a sibling, so only its background stretches. Resize changes
+// (including wrapped controls) are layout corrections, not selections.
+export function useSelection(
+  selector: string,
+): ObjectDirective<HTMLElement, unknown> {
+  const move = usePlate()
+  let previous: HTMLElement | undefined
+  let observer: ResizeObserver
+  function place(root: HTMLElement, direct = false) {
+    const plate = root.querySelector<HTMLElement>(':scope > .plate')!
+    const target = root.querySelector<HTMLElement>(selector)
+    plate.hidden = !target
+    if (target) {
+      const same = target === previous
+      const far =
+        previous && Math.abs(previous.offsetTop - target.offsetTop) > 144
+      move(
+        plate,
+        target,
+        direct ||
+          root.matches('[data-snap]') ||
+          !previous ||
+          !!far ||
+          previous.matches('.settings') !== target.matches('.settings'),
+        same && root.matches('aside')
+          ? root.matches('.open')
+            ? 0.22
+            : 0.18
+          : 0.16,
+      )
+    }
+    previous = target ?? undefined
+  }
+  return {
+    mounted(root) {
+      place(root, true)
+      let width = root.clientWidth
+      observer = new ResizeObserver(() => {
+        if (width === root.clientWidth) return
+        width = root.clientWidth
+        // A user collapse is already animating to this width. A breakpoint
+        // changes the button dimensions independently of Vue.
+        const plate = root.querySelector<HTMLElement>(':scope > .plate')
+        if (
+          !root.matches('aside') ||
+          plate?.offsetWidth !== previous?.offsetWidth
+        )
+          place(root, true)
+      })
+      observer.observe(root)
+    },
+    updated(root, binding) {
+      if (binding.value !== binding.oldValue) place(root)
+    },
+    unmounted() {
+      observer.disconnect()
+    },
+  }
+}
+
+// Save keyed nodes before Vue patches a list. Absolute exits no longer
+// participate in layout, including in a bottom-anchored notification stack.
+const positions = new WeakMap<HTMLElement, DOMRect>()
+export const vReflow: ObjectDirective<HTMLElement, unknown> = {
+  beforeUpdate(root, binding) {
+    if (binding.value === binding.oldValue || !canAnimate()) return
+    for (const el of root.querySelectorAll<HTMLElement>(
+      ':scope > [data-shift]:not([inert])',
+    ))
+      positions.set(el, el.getBoundingClientRect())
+  },
+  updated(root, binding) {
+    if (binding.value === binding.oldValue) return
+    const moves: [HTMLElement, number][] = []
+    for (const el of root.querySelectorAll<HTMLElement>(
+      ':scope > [data-shift]:not([inert])',
+    )) {
+      const before = positions.get(el)
+      positions.delete(el)
+      if (!before) continue
+      owners.get(el)?.kill()
+      const after = el.getBoundingClientRect()
+      if (
+        after.height &&
+        after.top !== before.top &&
+        after.bottom > 0 &&
+        after.top < innerHeight
+      )
+        moves.push([el, before.top - after.top])
+    }
+    for (const [el, y] of moves) motion(el, { y, ease: 'power2.inOut' }, 0.16)
+  },
+}
+export function exitAt(y: number, duration: number, scale = 1) {
+  return (element: Element, done: () => void) => {
+    const el = element as HTMLElement
+    el.inert = true
+    const box = positions.get(el)
+    // A quick dismissal starts at the currently rendered entrance frame.
+    const style =
+      !box && owners.has(el)
+        ? { transform: el.style.transform, opacity: el.style.opacity }
+        : undefined
+    owners.get(el)?.kill()
+    if (style) Object.assign(el.style, style)
+    if (!canAnimate()) return done()
+    if (box && (!box.height || box.bottom < 0 || box.top > innerHeight))
+      return done()
+    if (box)
+      Object.assign(el.style, {
+        position: 'fixed',
+        left: box.left + 'px',
+        top: box.top + 'px',
+        width: box.width + 'px',
+      })
+    play(
+      el,
+      gsap.to(el, {
+        y,
+        scale,
+        opacity: 0,
+        duration,
+        ease: 'power3.out',
+        paused: true,
+      }),
+      { onCleanup: done },
+    )
   }
 }
 

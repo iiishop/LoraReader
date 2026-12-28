@@ -216,6 +216,179 @@ def parity(page, url, app, root):
     print("PASS cancel, real 409, revision refresh, double submit and image isolation")
 
 
+def motion_feedback(page, root):
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.reload()
+    expect(page.locator(".title b")).to_have_text("7")
+    brand = page.locator(".brand")
+    brand.click()
+    assert brand.evaluate("""async el=>{
+      const x=()=>el.querySelector('svg').getBoundingClientRect().left+9
+      const label=el.querySelector('.navlabel')
+      const alpha=()=>Number(getComputedStyle(label).opacity)
+      for(const a of label.getAnimations()){a.pause();a.currentTime=65}
+      const before=alpha()
+      el.click()
+      await Promise.resolve()
+      return x()===32 && before>0 && before<1 && Math.abs(before-alpha())<.08
+    }""")
+    branch = button(page, "展开 B")
+    branch.click()
+    child = page.locator('.folder[title="B/nested"]')
+    expect(child).to_be_visible()
+    assert branch.evaluate(
+        "e=>getComputedStyle(e.querySelector('svg')).transitionDuration==='0.14s'"
+    )
+    assert branch.evaluate("""async e=>{
+      e.click();await Promise.resolve()
+      return !!document.querySelector('.branch-leave-active[inert]')
+    }""")
+    expect(child).to_have_count(0)
+    branch.focus()
+    page.set_viewport_size({"width": 1080, "height": 680})
+    expect(brand).to_be_focused()
+    left = page.locator("main").bounding_box()["x"]
+    brand.click()
+    expect(branch).to_be_visible()
+    assert left == page.locator("main").bounding_box()["x"] == 64
+    branch.focus()
+    page.set_viewport_size({"width": 720, "height": 450})
+    expect(page.locator("main > .mobile")).to_be_focused()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(branch).to_be_visible()
+    search = page.get_by_role("searchbox")
+    search.click()
+    expect(page.locator("kbd")).to_have_css("opacity", "0")
+    search.fill("missing item")
+    page.keyboard.press("Enter")
+    expect(page.locator(".title b")).to_have_text("0")
+    assert page.locator(".title i").evaluate("e=>!e.style.transform")
+    button(page, "清除搜索").click()
+    expect(page.locator(".title b")).to_have_text("7")
+    button(page, "瀑布流").click()
+    assert page.locator(".views .plate").evaluate("e=>!!e.style.transform")
+    page.emulate_media(reduced_motion="reduce")
+    expect(page.locator(".views .plate")).to_have_css("transform", "none")
+    button(page, "网格").click()
+    page.emulate_media(reduced_motion="no-preference")
+    trigger = button(page, "基模型")
+    trigger.evaluate("e=>e.style.transform='translateY(660px)'")
+    trigger.click()
+    menu = page.locator(".menu")
+    assert menu.evaluate(
+        "e=>e.style.transformOrigin.endsWith('100%') || e.style.transformOrigin.endsWith('bottom')"
+    )
+    assert button(page, "完成").evaluate("""async e=>{
+      e.click(); await Promise.resolve()
+      return !!document.querySelector('.menu[inert]') && document.activeElement.matches('.wide')
+    }""")
+    expect(menu).to_have_count(0)
+    trigger.evaluate("e=>e.style.transform=''")
+    trigger.click()
+    flux = menu.get_by_label("Flux", exact=True)
+    flux.check()
+    assert page.locator(".title i").evaluate("e=>!!e.style.transform")
+    page.keyboard.press("Space")
+    expect(page.locator(".title b")).to_have_text("7")
+    assert page.locator(".title i").evaluate("e=>!e.style.transform")
+    page.keyboard.press("Escape")
+    print(
+        "PASS rail reversal, tree, breakpoint focus, menu flip/exit, layout plate and digit policy"
+    )
+
+    side = root / "Night Street.json"
+    side.write_text(
+        json.dumps(
+            {
+                "costumes": [
+                    {"name": name, "prompt": "silk", "previews": []}
+                    for name in ("one", "two")
+                ]
+            }
+        )
+    )
+    page.reload()
+    page.locator('.card[title="Night Street.safetensors"]').click()
+    copy = page.locator(".costumes .copy").first
+    page.evaluate(
+        "Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})"
+    )
+    copy.click()
+    expect(copy).to_contain_text("已复制")
+    button(page, "2 · two").click()
+    expect(copy).not_to_contain_text("已复制", timeout=500)
+    page.evaluate("()=>{navigator.clipboard.writeText=async()=>{throw Error()}}")
+    copy.click()
+    expect(page.locator("dialog textarea[readonly]")).to_be_focused()
+    assert page.evaluate("document.activeElement.selectionEnd===4")
+    button(page.get_by_role("dialog", name="手动复制"), "关闭").click()
+    expect(copy).to_be_focused()
+    page.keyboard.press("Escape")
+    print("PASS same-text selection reset and denied clipboard focus (mock clipboard)")
+
+    source = root / "Night Street.png"
+    preview = source.read_bytes()
+    source.unlink()
+    (root / "Frost.png").unlink()
+    page.reload()
+    button(page, "库体检").click()
+    rows = page.locator(".findings article:not([inert])")
+    expect(rows).to_have_count(3)
+    first = rows.first.locator("code").inner_text()
+    (root / first).with_suffix(".png").write_bytes(preview)
+    (root / "extra.safetensors").write_bytes(
+        (root / "Night Street.safetensors").read_bytes()
+    )
+    page.evaluate("""()=>{
+      window.seen=new Set()
+      new MutationObserver(()=>{
+        for(const selector of ['.findings article:not([inert])','.notices > div:not([inert])','.issues b i']){
+          if([...document.querySelectorAll(selector)].some(e=>e.style.transform))seen.add(selector)
+        }
+      }).observe(document.body,{attributes:true,subtree:true,attributeFilter:['style']})
+      document.addEventListener('transitionrun',e=>{
+        if(e.target.matches('.bar b'))seen.add('bar')
+      })
+    }""")
+    scan = button(page, "重新扫描")
+    scan.click()
+    expect(page.locator(".desk > .line")).to_contain_text("8 枚")
+    expect(page.locator(".findings")).not_to_contain_text(first)
+    page.wait_for_function(
+        "seen.has('bar') && seen.has('.findings article:not([inert])')"
+    )
+    page.route("**/scan-all-loras?force=1", lambda r: r.abort(), times=1)
+    scan.click()
+    expect(page.locator(".banner.danger")).to_contain_text("仍显示上次扫描结果")
+    with page.expect_request("**/scan-all-loras?force=1"):
+        button(page, "重试").click()
+    toasts = page.locator(".notices > div:not([inert]) .toast")
+    expect(toasts).to_have_count(2)
+    assert page.evaluate("seen.has('.notices > div:not([inert])')")
+
+    def drag(dx):
+        box = toasts.last.bounding_box()
+        x, y = box["x"] + 70, box["y"] + 16
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + dx, y)
+        assert (
+            toasts.last.evaluate("e=>new DOMMatrix(getComputedStyle(e).transform).m41")
+            == dx
+        )
+        page.mouse.up()
+
+    drag(-50)
+    expect(toasts.last).to_have_css("transform", "none")
+    page.evaluate("seen.clear()")
+    drag(-145)
+    expect(toasts).to_have_count(1)
+    assert page.evaluate("seen.has('.notices > div:not([inert])')")
+    print(
+        "PASS actual rescan, distribution, resolved rows, force retry, stack shifts and drag"
+    )
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -235,6 +408,7 @@ def run():
                     app,
                     Path(tmp) / "library",
                 )
+                motion_feedback(page, Path(tmp) / "library")
                 assert not errors, errors
                 browser.close()
             finally:
