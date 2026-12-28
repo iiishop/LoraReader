@@ -39,6 +39,9 @@ export function useThumbnailRing(
 }
 </script>
 <script setup lang="ts">
+import { nextTick, shallowRef } from 'vue'
+import CostumeFan from './CostumeFan.vue'
+import Layer from './Layer.vue'
 import { Shirt, Check } from 'lucide-vue-next'
 import { photo, type Picture, type Config } from '../api'
 import { library } from '../stores/library'
@@ -52,8 +55,9 @@ const props = defineProps<{
   trigger: Config['activation_text']
   locked: boolean
   ready: boolean
+  single?: boolean
 }>()
-defineEmits<{ manage: [index: number] }>()
+const emit = defineEmits<{ manage: [index: number] }>()
 const manage = ref<HTMLButtonElement>()
 defineExpose({ focusManage: () => manage.value?.focus() })
 const selected = defineModel<number>('selected', { required: true })
@@ -109,16 +113,124 @@ const images = computed(() =>
     props.pictures.find((p) => p.filename === name),
   ),
 )
-const current = computed(() => images.value?.[index.value])
+const failed = ref<string>()
+const current = computed(() => {
+  const image = images.value?.[index.value]
+  return image?.url === failed.value ? undefined : image
+})
 watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
   immediate: true,
 })
+const fan = ref<InstanceType<typeof CostumeFan>>()
+const source = shallowRef<HTMLElement>()
+const sheet = ref<HTMLElement>()
+const choice = ref(0)
+const singleIndex = ref(0)
+let zoom: ReturnType<typeof motion>
+async function open(i: number, button: HTMLElement) {
+  const a = button.getBoundingClientRect()
+  source.value = button
+  choice.value = i
+  await nextTick()
+  const el = sheet.value
+  if (!el) return
+  el.style.setProperty('--anchor', a.left + a.width / 2 + 'px')
+  const b = el.getBoundingClientRect()
+  zoom = motion(
+    el,
+    {
+      x: a.left + a.width / 2 - b.left - b.width / 2,
+      y: a.top + a.height / 2 - b.top - b.height / 2,
+      scale: Math.min(1, a.width / b.width),
+      opacity: 0.35,
+    },
+    0.24,
+  )
+}
+function dismiss() {
+  const button = source.value
+  if (!button) return
+  const a = sheet.value?.getBoundingClientRect()
+  zoom?.kill()
+  source.value = undefined
+  nextTick(() => {
+    if (source.value) return
+    const target = fan.value?.focusCard(button)
+    if (target !== button || !a) return
+    const b = target.getBoundingClientRect()
+    if (!b.width) return
+    zoom = motion(
+      button,
+      {
+        x: a.left + a.width / 2 - b.left - b.width / 2,
+        y: a.top + a.height / 2 - b.top - b.height / 2,
+        scale: Math.min(2, a.width / b.width),
+        opacity: 0.5,
+      },
+      0.18,
+    )
+  })
+}
+function manageChoice() {
+  selected.value = choice.value
+  dismiss()
+  emit('manage', choice.value)
+}
+watch(
+  () => props.rows,
+  () => {
+    zoom?.kill()
+    source.value = undefined
+  },
+)
+watch(source, (_, __, cleanup) => {
+  const resize = () => zoom?.kill()
+  window.addEventListener('resize', resize)
+  cleanup(() => {
+    window.removeEventListener('resize', resize)
+    resize()
+  })
+})
 </script>
 <template>
+  <CostumeFan
+    ref="fan"
+    v-if="ready && rows.length && !single"
+    :rows="rows"
+    :pictures="pictures"
+    :trigger="trigger"
+    v-model:selected="selected"
+    @open="open"
+  />
+  <Layer
+    v-if="source && rows[choice]"
+    kind="viewer"
+    class="costume-layer"
+    label="服装详情"
+    @close="dismiss"
+    @keydown.stop
+  >
+    <div class="fan-shade" @click.self="dismiss">
+      <div ref="sheet" class="fan-sheet">
+        <button autofocus class="close-detail" @click="dismiss">返回</button>
+        <h2>{{ rows[choice].name || '未命名' }}</h2>
+        <CostumePanel
+          single
+          :rows="[rows[choice]]"
+          :pictures="pictures"
+          :trigger="trigger"
+          :locked="locked"
+          :ready="ready"
+          v-model:selected="singleIndex"
+          @manage="manageChoice"
+        />
+      </div>
+    </div>
+  </Layer>
   <button v-if="!ready" disabled>管理服装</button>
   <section v-else class="costumes" aria-label="服装">
     <div class="row wrap">
-      <Shirt /><strong>服装 · {{ rows.length }}</strong>
+      <Shirt /><strong v-if="!single">服装 · {{ rows.length }}</strong>
       <button
         class="manage"
         ref="manage"
@@ -129,7 +241,7 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
       </button>
     </div>
     <template v-if="row">
-      <div ref="tabs" class="row wrap outfit-tabs">
+      <div v-if="!single" ref="tabs" class="row wrap outfit-tabs">
         <span aria-hidden="true" ref="plate" class="outfit-plate" />
         <button
           v-for="(item, i) in rows"
@@ -146,6 +258,7 @@ watch(row, (value) => (index.value = value?.main_preview_index ?? 0), {
           :key="current.url"
           :src="photo(current.url, library)"
           alt="服装预览"
+          @error="failed = current?.url"
         />
         <small v-else>{{
           images.length ? '预览缺失 · 请在管理服装中解绑' : '未绑定预览'
