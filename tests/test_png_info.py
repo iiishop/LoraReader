@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from PIL import Image, PngImagePlugin
 
 from lora_reader.png_info import info
@@ -141,6 +142,42 @@ def test_workflow_widgets(tmp_path):
         entry("Z", 0.8, 0.6),
         entry("N", 0.5),
         entry("A", 0.2),
+    ]
+
+
+@pytest.mark.parametrize("sampler", ["KSampler", "CustomSampler"])
+def test_execution_without_lora_is_authoritative(tmp_path, sampler):
+    prompt = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "base"}},
+        "2": {"class_type": sampler, "inputs": {"model": ["1", 0], "seed": 42}},
+    }
+    workflow = {
+        "nodes": [
+            {"id": 3, "type": "LoraLoader", "widgets_values": ["unused", 0.6, 1]},
+            {"id": 2, "type": "KSampler", "widgets_values": [99, "fixed", 20]},
+        ],
+        "links": [],
+    }
+    result = png(tmp_path, prompt=prompt, workflow=workflow)
+    assert result["loras"] == []
+    assert result["seed"] == (42 if sampler == "KSampler" else 99)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"prompt": "{"},
+        {"prompt": {}},
+        {"prompt": {"1": {"inputs": []}}},
+    ],
+)
+def test_workflow_when_execution_unavailable(tmp_path, fields):
+    workflow = {
+        "nodes": [{"id": 3, "type": "LoraLoader", "widgets_values": ["active", 0.6, 1]}]
+    }
+    assert png(tmp_path, workflow=workflow, **fields)["loras"] == [
+        entry("active", 0.6, 1)
     ]
 
 

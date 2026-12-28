@@ -276,23 +276,29 @@ def info(path):
                 pass
         result["loras"] = _a1111_loras(raw)
         return result
-    values_found = False
+    # An execution graph can authoritatively report zero LoRAs even when
+    # its sampler is unknown and other parameters need the UI workflow.
+    loras_resolved = False
     for key in ("prompt", "workflow"):
         if key not in fields:
             continue
-        if not values_found:
-            result["raw"] = fields[key]
+        result["raw"] = fields[key]
         try:
             graph = json.loads(fields[key])
-            if not result["loras"]:
-                nodes = graph.get("nodes", []) if key == "workflow" else graph.values()
-                result["loras"] = list(_comfy_loras(nodes))
-            if not values_found:
-                values = comfy(workflow_graph(graph) if key == "workflow" else graph)
-                if values:
-                    result.update(values)
-                    values_found = True
-            if values_found and result["loras"]:
+            if key == "prompt":
+                if not any(
+                    isinstance(node, dict) and isinstance(node.get("inputs"), dict)
+                    for node in graph.values()
+                ):
+                    continue
+                result["loras"] = list(_comfy_loras(graph.values()))
+                loras_resolved = True
+            else:
+                if not loras_resolved:
+                    result["loras"] = list(_comfy_loras(graph.get("nodes", [])))
+                graph = workflow_graph(graph)
+            if values := comfy(graph):
+                result.update(values)
                 break
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
