@@ -293,7 +293,10 @@
   margin: 12px 0;
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 92px), 1fr));
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, var(--tile-min, 92px)), 1fr)
+  );
 }
 .effects-grid > div {
   position: relative;
@@ -315,6 +318,10 @@
   }
 }
 @media (pointer: coarse) {
+  .effects-grid {
+    /* Keep the image center clear of the 44px delete target and 4px inset. */
+    --tile-min: 120px;
+  }
   .recipe-drawer button,
   .compare button,
   .compare-tools button {

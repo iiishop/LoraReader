@@ -137,6 +137,47 @@ def check_layout(page):
     expect(page.locator(".recipe-title small")).to_have_text("已保存")
 
 
+def check_touch_selection(browser, url):
+    page = browser.new_page(has_touch=True, reduced_motion="reduce")
+    page.goto(url)
+    button(page, "组合配方").click()
+    page.locator(".recipe-card", has_text="Blue Hour").click()
+    tiles = page.locator(".effects-grid button:first-child")
+    image = tiles.last.locator("img")
+    delete = page.locator(".tile-delete").last
+    confirm = page.get_by_role("dialog", name="删除效果图")
+    expect(tiles).to_have_text(["A", "B", ""])
+    for width, height, font in (
+        (640, 800, 100),
+        (640, 800, 200),
+        (540, 340, 100),
+        (1440, 900, 100),
+    ):
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate(
+            "size => document.documentElement.style.fontSize = size", f"{font}%"
+        )
+        image.scroll_into_view_if_needed()
+        box = image.bounding_box()
+        expect(delete).to_have_css("opacity", "1")
+        target = delete.bounding_box()
+        assert min(target["width"], target["height"]) >= 44
+        # A locator tap checks for interception before dispatching the touch.
+        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        expect(confirm).to_have_count(0)
+        expect(tiles).to_have_text(["A", "", "B"])
+        delete.tap()
+        expect(confirm).to_be_visible()
+        button(page, "取消").tap()
+        expect(confirm).to_have_count(0)
+        expect(tiles).to_have_text(["A", "", "B"])
+        assert image.bounding_box()["height"] == box["height"]
+        tiles.nth(1).tap()
+        expect(tiles).to_have_text(["A", "B", ""])
+        print("PASS touch selection and delete cancel", width, height, font)
+    page.close()
+
+
 def check_selection(page):
     tiles = page.locator(".effects-grid button:first-child")
     watch_motion(page, ".effects-grid strong")
@@ -620,6 +661,7 @@ def workbench(browser, url, app, root):
     page.get_by_label("配方名称").focus()
     expect(button(page, "撤销移除 Night Street")).to_have_count(0)
     check_layout(page)
+    check_touch_selection(browser, url)
     check_selection(page)
     check_compare_return(page)
     capture(page, "recipe")
