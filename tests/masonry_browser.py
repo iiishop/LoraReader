@@ -1,0 +1,426 @@
+"""Production gallery with a large disposable library and delayed previews."""
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from threading import Lock
+
+from PIL import Image, ImageDraw
+from playwright.sync_api import expect
+
+
+def large_gallery(browser, url, app, root, fixture, settle):
+    fixture(root, "gallery", 15)
+    originals = sorted(root.rglob("*.png"))
+    shapes = [(320, 180), (180, 320), (240, 240), (144, 432), (360, 240)]
+    samples = []
+    for i, path in enumerate(originals):
+        w, h = shapes[i % len(shapes)]
+        img = Image.new("RGB", (w, h))
+        draw = ImageDraw.Draw(img)
+        for y in range(h):
+            light = int(110 * y / h)
+            draw.line(
+                (0, y, w, y),
+                fill=(55 + i * 31 % 95 + light, 65 + i * 13 % 60 + light, 105 + light),
+            )
+        x, y, r = int(w * (0.3 + 0.1 * (i % 5))), h // 3, min(w, h) // 8
+        draw.ellipse((x - r, y - r, x + r, y + r), fill="#ffdfac")
+        for n, color in enumerate(["#52617a", "#31415b", "#18263a"]):
+            ridge = int(h * (0.54 + n * 0.16))
+            draw.polygon(
+                [
+                    (0, ridge),
+                    (w // 4, ridge - h // 10),
+                    (w // 2, ridge),
+                    (3 * w // 4, ridge - h // 7),
+                    (w, ridge),
+                    (w, h),
+                    (0, h),
+                ],
+                fill=color,
+            )
+        img.save(path)
+        samples.append(path.read_bytes())
+    header = json.dumps({"__metadata__": {"ss_base_model_version": "Flux"}}).encode()
+    for i in range(1185):
+        stem = root / f"Study {i:04d}"
+        stem.with_suffix(".safetensors").write_bytes(
+            len(header).to_bytes(8, "little") + header
+        )
+        if i % 17:
+            stem.with_suffix(".png").write_bytes(samples[i % len(samples)])
+    (root / "Study 0001.png").write_bytes(b"broken")
+    for path in root.rglob("*.safetensors"):
+        os.utime(path, (1700000000, 1700000000))
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+
+    active = peak = 0
+    lock = Lock()
+    original = app.wsgi_app
+
+    def delayed(environ, start_response):
+        nonlocal active, peak
+        if not environ["PATH_INFO"].endswith("/preview"):
+            return original(environ, start_response)
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.18 if "Mist" in environ["QUERY_STRING"] else 0.035)
+            return original(environ, start_response)
+        finally:
+            with lock:
+                active -= 1
+
+    app.wsgi_app = delayed
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.set_default_timeout(8000)
+    page.goto(url)
+    expect(page.locator(".title b")).to_have_text("1200")
+    grid = page.locator(".grid")
+
+    def sample(name):
+        settle(page)
+        # A completed batch can change column heights and admit more images.
+        page.wait_for_function("""()=>{
+          const grid=document.querySelector('.grid')
+          const signature=[...grid.querySelectorAll('article')].map(el=>
+            el.style.cssText+el.querySelector('.card').title).join('|')
+          if(signature!==window.previousLayout || grid.innerText.includes('加载中') ||
+            [...grid.querySelectorAll('img')].some(img=>!img.complete || !img.naturalWidth)){
+            window.previousLayout=signature
+            window.stableFrames=0
+            return false
+          }
+          if(++window.stableFrames < 5) return false
+          window.stableFrames=0
+          return true
+        }""")
+        metrics = grid.evaluate("""el=>{
+          const cards=[...el.querySelectorAll('.card')]
+          const top=document.querySelector('header').getBoundingClientRect().bottom
+          const rects=cards.map(c=>c.getBoundingClientRect())
+          const visible=rects.filter(r=>r.bottom>top && r.top<innerHeight)
+          for(const [i,r] of rects.entries()){
+            if(rects.slice(i+1).some(t=>t.x===r.x && t.top<r.bottom)) throw Error('overlap')
+            const img=cards[i].querySelector('img')
+            if(!img) continue
+            if(!img.naturalWidth) throw Error('pending')
+            const file=new URL(img.src).searchParams.get('file')
+            if(!file.startsWith(cards[i].title.split('/').pop().split('.')[0])) throw Error('wrong image')
+            if(el.matches('.masonry') && Math.abs(img.height-img.width*img.naturalHeight/img.naturalWidth)>3)
+              throw Error('cropped')
+          }
+          const first=visible[0]
+          return [visible.length,cards.length,cards[rects.indexOf(first)].dataset.card,first.top-top]
+        }""")
+        print(name, metrics, flush=True)
+        assert 0 < metrics[0] <= metrics[1] < 100
+        if name in ("grid", "masonry") and os.getenv("GALLERY_SHOTS"):
+            page.screenshot(path=Path(os.environ["GALLERY_SHOTS"]) / f"{name}.png")
+        return metrics
+
+    def resize_return(mode):
+        card = page.locator('[data-card="8"]')
+        expect(card.locator("strong")).to_have_text("Dusk")
+        card.click()
+        expect(page.locator(".drawer")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(card).to_be_focused()
+        page.set_viewport_size({"width": 820, "height": 640})
+        sample(mode + " resize after return")
+        expect(card).to_be_focused()
+        expect(card).to_be_in_viewport()
+        if mode == "masonry":
+            page.set_viewport_size({"width": 640, "height": 640})
+            sample("width only")
+            expect(card).to_be_focused()
+            expect(card).to_be_in_viewport()
+        page.keyboard.press("Enter")
+        expect(page.locator(".drawer h2")).to_have_text("Dusk")
+        page.keyboard.press("Escape")
+        expect(card).to_be_focused()
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.locator(".sort button").focus()
+        page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+        settle(page)
+        expect(page.locator(".sort button")).to_be_focused()
+
+    sample("grid")
+    assert 1 < peak <= 6, peak
+    print("first screen peak", peak)
+    resize_return("grid")
+    page.get_by_title("瀑布流").click()
+    sample("masonry")
+    resize_return("masonry")
+    expect(page.get_by_text("预览无法读取", exact=False).first).to_be_visible()
+    mist = page.locator('[title="A/Mist Temple.safetensors"]').locator("..")
+    mist.hover()
+    mist.get_by_title("下一张").click()
+    mist.get_by_title("上一张").click()
+    sample("swap")
+    expect(mist.locator("img")).to_have_attribute(
+        "src", re.compile(r"Mist.*Temple\.png")
+    )
+    page.evaluate("""async()=>{
+      for(const fraction of [.2,.8,.15,.99,.54]){
+        const s=document.querySelector('.scroll')
+        s.scrollTop=s.scrollHeight*fraction
+        await new Promise(requestAnimationFrame)
+      }
+    }""")
+    before = sample("scroll")
+    assert int(before[2]) > 500
+    page.get_by_label("列密度").select_option("紧凑")
+    sample("compact")
+    anchor = page.locator(f'[data-card="{before[2]}"]')
+    expect(anchor).to_be_in_viewport()
+    page.set_viewport_size({"width": 1280, "height": 800})
+    sample("resize")
+    page.get_by_title("折叠侧栏").click()
+    sidebar = sample("sidebar")
+    page.get_by_title("网格", exact=True).click()
+    sample("grid again")
+    page.get_by_title("瀑布流").click()
+    restored = sample("restore masonry")
+    assert restored[2] == sidebar[2] and abs(restored[3] - sidebar[3]) < 2
+    expect(anchor).to_be_in_viewport()
+    page.locator(".card[tabindex='0']").focus()
+    page.keyboard.press("ArrowDown")
+    focused = page.locator(".card:focus")
+    title = focused.get_attribute("title")
+    y = focused.bounding_box()["y"]
+    page.keyboard.press("Enter")
+    expect(page.locator(".drawer")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(focused).to_have_attribute("title", title)
+    expect(focused).to_be_in_viewport()
+    assert abs(focused.bounding_box()["y"] - y) < 2
+    page.get_by_label("搜索", exact=True).fill("Study 0111")
+    expect(page.locator(".card")).to_have_count(1)
+    sample("filtered")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload()
+    expect(page.locator(".title b")).to_have_text("1200")
+    expect(page.get_by_title("瀑布流")).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_label("列密度")).to_have_value("紧凑")
+    sample("narrow")
+    assert page.locator(".scroll").evaluate("s=>s.scrollWidth<=s.clientWidth")
+    assert not errors, errors
+    page.close()
+    app.wsgi_app = original
+
+
+def card_legibility(browser, url, app, root, fixture, settle):
+    fixture(root, "legibility", 15)
+    stem = root / "A" / ("000-" + "LongName" * 14)
+    for ext in [".safetensors", ".png", "_1.png"]:
+        (root / "A" / ("Mist Temple" + ext)).rename(str(stem) + ext)
+    stem.with_suffix(".json").write_text(
+        json.dumps({"base_model": "Illustrious", "preferred_weight": 0})
+    )
+    Image.new("RGB", (320, 180), "#476487").save(stem.with_suffix(".png"))
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    page.goto(url)
+    page.get_by_label("排序", exact=True).select_option("global_clicks")
+    card = page.locator('[data-card="0"]')
+    expect(card).to_contain_text("待核对")
+    expect(card.locator(".badge")).to_have_text("Illustrious")
+    errors = []
+    for mode, density, size in [
+        ("瀑布流", "标准", 16),
+        ("网格", "紧凑", 16),
+        ("瀑布流", "紧凑", 16),
+        ("瀑布流", "紧凑", 32),
+    ]:
+        page.get_by_title(mode, exact=True).click()
+        page.get_by_label("列密度").select_option(density)
+        page.evaluate("size=>document.documentElement.style.fontSize=size+'px'", size)
+        settle(page)
+        page.locator(".sort button").focus()
+        page.keyboard.press("Tab")
+        expect(card).to_be_focused()
+        expect(card.locator(".full-name")).to_have_text(
+            "A/" + stem.name + ".safetensors"
+        )
+        if not card.evaluate("""el=>{
+          const r=el.querySelector('.full-name').getBoundingClientRect()
+          return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight &&
+            [...el.parentElement.querySelectorAll('.quick button')].every(b=>{
+              const t=b.getBoundingClientRect()
+              return t.bottom<=r.top || t.top>=r.bottom || t.right<=r.left || t.left>=r.right
+            })
+        }"""):
+            errors.append((mode, density, size, "path"))
+        if os.getenv("GALLERY_SHOTS") and mode == "瀑布流" and density == "紧凑":
+            page.screenshot(path=Path(os.environ["GALLERY_SHOTS"]) / f"path-{size}.png")
+        for _ in range(3):
+            page.keyboard.press("Tab")
+            expect(page.locator(".quick button:focus")).to_be_in_viewport()
+            expect(card.locator(".full-name")).not_to_be_visible()
+        for index in (2, 1):
+            page.keyboard.press("Enter")
+            settle(page)
+            expect(card.locator(".last")).to_have_text(f"0 次 · {index} / 2")
+            if not card.evaluate("""el=>{
+              const r=el.getBoundingClientRect()
+              return [...el.querySelectorAll('.row > *')].every(node=>
+                node.scrollWidth<=node.clientWidth && node.getBoundingClientRect().right<=r.right+1) &&
+                [...document.querySelectorAll('.card')].every(c=>{
+                  const t=c.getBoundingClientRect()
+                  return c===el || t.x!==r.x || t.top>=r.bottom
+                })
+            }"""):
+                errors.append((mode, density, size, index, "metadata"))
+            if (
+                index == 2
+                and density == "紧凑"
+                and size == 16
+                and os.getenv("GALLERY_SHOTS")
+            ):
+                page.screenshot(
+                    path=Path(os.environ["GALLERY_SHOTS"]) / f"{mode}-2.png"
+                )
+    # A viewport intersection alone misses controls behind the sticky header.
+    page.get_by_title("网格", exact=True).click()
+    page.get_by_label("列密度").select_option("紧凑")
+    page.evaluate("document.documentElement.style.fontSize='32px'")
+    buttons = card.locator("..").locator(".quick button")
+    for height in (760, 800):
+        page.set_viewport_size({"width": 1280, "height": height})
+        page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+        settle(page)
+        page.locator(".sort button").focus()
+        page.keyboard.press("Tab")
+        expect(card).to_be_focused()
+        # Reverse into copy with just the outline clipped, then with the
+        # whole button behind the toolbar while previous-image has focus.
+        for key, order, scroll in [
+            ("Tab", [0, 1, 2], 0),
+            ("Shift+Tab", [1, 0], 6),
+            ("Tab", [1], 0),
+            ("Shift+Tab", [0], 72),
+        ]:
+            for index in order:
+                if scroll and index == 0:
+                    page.locator(".scroll").evaluate("(el,y)=>el.scrollTop=y", scroll)
+                    settle(page)
+                page.keyboard.press(key)
+                button = buttons.nth(index)
+                expect(button).to_be_focused()
+                result = focus_bounds(button)
+                if not result["center"] or not result["ring"]:
+                    errors.append((height, key, index, result))
+                if index == 0:
+                    print("copy focus", height, key, result)
+                    if scroll == 6:
+                        assert 4 <= result["top"] - result["toolbar"] <= 6
+                    if scroll == 72:
+                        assert 4 <= result["top"] - result["toolbar"] <= 8
+                    if os.getenv("GALLERY_SHOTS") and key == "Tab":
+                        page.screenshot(
+                            path=Path(os.environ["GALLERY_SHOTS"])
+                            / f"copy-{height}.png"
+                        )
+    page.close()
+    assert not errors, errors
+    print("PASS long path, quick buttons, heat count and preview index")
+
+    for size, density, height in [(16, "标准", 840), (32, "紧凑", 360)]:
+        Image.new("RGB", (120, height), "teal").save(str(stem) + "_1.png")
+        tall_preview(browser, url, settle, size, density, height)
+
+
+def focus_bounds(button):
+    return button.evaluate("""el=>{
+        const r=el.getBoundingClientRect(), style=getComputedStyle(el)
+        const edge=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)
+        const header=document.querySelector('header').getBoundingClientRect()
+        const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+        return {
+          center:el.contains(hit),
+          ring:el.matches(':focus-visible') && edge>0 &&
+            r.top-edge>=header.bottom && r.bottom+edge<=innerHeight &&
+            r.left-edge>=0 && r.right+edge<=innerWidth,
+          top:r.top,bottom:r.bottom,toolbar:header.bottom
+        }
+      }""")
+
+
+def tall_preview(browser, url, settle, size, density, height):
+    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    page.set_default_timeout(5000)
+    page.goto(url)
+    page.get_by_label("排序", exact=True).select_option("global_clicks")
+    page.get_by_title("瀑布流").click()
+    page.get_by_label("列密度").select_option(density)
+    page.evaluate("size=>document.documentElement.style.fontSize=size+'px'", size)
+    card = page.locator('[data-card="0"]')
+    button = card.locator("..").get_by_title("下一张", exact=True)
+    previous = card.locator("..").get_by_title("上一张", exact=True)
+    sort = page.locator(".sort button")
+    scroller = page.locator(".scroll")
+    for move_focus in (False, True):
+        if move_focus:
+            page.reload()
+            page.evaluate(
+                "size=>document.documentElement.style.fontSize=size+'px'", size
+            )
+            page.get_by_label("排序", exact=True).select_option("global_clicks")
+        settle(page)
+        sort.focus()
+        for _ in range(4):
+            page.keyboard.press("Tab")
+        expect(button).to_be_focused()
+        # Hold the second preview until the placeholder has been laid out.
+        held = []
+        pattern = "**/preview?*file=*_1.png*"
+        page.route(pattern, held.append, times=1)
+        with page.expect_request(pattern):
+            page.keyboard.press("Enter")
+        expect(card.locator(".last")).to_contain_text("2 / 2")
+        if move_focus:
+            sort.focus()
+            scroller.evaluate("s=>s.scrollTop=24")
+            page.evaluate("()=>new Promise(requestAnimationFrame)")
+        before = scroller.evaluate("s=>s.scrollTop")
+        held.pop().continue_()
+        page.wait_for_function(
+            "h=>document.querySelector('.card img')?.naturalHeight===h", arg=height
+        )
+        settle(page)
+        if move_focus:
+            expect(sort).to_be_focused()
+            assert scroller.evaluate("s=>s.scrollTop") == before
+            continue
+        # Measured long image, return, cached long ratio, return again.
+        for turn, index in enumerate((2, 1, 2, 1)):
+            if turn == 2:
+                page.keyboard.press("Shift+Tab")
+            if turn:
+                page.keyboard.press("Enter")
+                settle(page)
+            expect(card.locator(".last")).to_contain_text(f"{index} / 2")
+            action = button if turn < 2 else previous
+            expect(action).to_be_focused()
+            result = focus_bounds(action)
+            print("preview focus", size, index, result)
+            assert result["center"] and result["ring"], result
+            if turn == 0 and os.getenv("GALLERY_SHOTS"):
+                page.screenshot(
+                    path=Path(os.environ["GALLERY_SHOTS"]) / f"tall-{size}.png"
+                )
+    print("PASS delayed preview after focus moved", size)
+    page.close()

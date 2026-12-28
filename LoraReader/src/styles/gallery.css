@@ -156,7 +156,7 @@ hr {
   flex-wrap: wrap;
 }
 .last,
-.sort,
+.views,
 .folder small {
   margin-left: auto;
 }
@@ -271,7 +271,7 @@ main {
   position: relative;
   padding: 0 var(--pad);
   flex: 1;
-  scroll-padding-top: 145px;
+  scroll-padding-top: var(--sticky-height, 0px);
 }
 header {
   position: sticky;
@@ -362,12 +362,39 @@ dialog,
   padding: 4px;
 }
 .grid {
-  display: grid;
-  column-gap: var(--gap);
-  align-items: start;
-}
-article {
   position: relative;
+  column-gap: var(--gap);
+}
+.scroll:has(.grid) {
+  overflow-anchor: none;
+}
+.views {
+  gap: 4px;
+}
+.grid article {
+  position: absolute;
+}
+.grid .card .row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.grid .card .row > small {
+  flex: none;
+  white-space: nowrap;
+}
+.masonry .cover img {
+  object-fit: contain;
+}
+.grid .cover:after {
+  pointer-events: none;
+}
+.quick.short > button {
+  top: 50%;
+  translate: 0 -50%;
+}
+.quick.short > .copy {
+  right: 50%;
+  translate: 50% -50%;
 }
 .card {
   display: block;
@@ -383,7 +410,7 @@ article {
   justify-content: center;
   flex-direction: column;
   gap: 8px;
-  aspect-ratio: 4/5;
+  height: var(--cover-height);
   background: #1c2025;
   color: var(--muted);
   border-radius: 8px;
@@ -429,10 +456,12 @@ img {
 .quick {
   position: absolute;
   inset: 0 0 auto;
-  aspect-ratio: 4/5;
+  height: var(--cover-height);
   pointer-events: none;
 }
 .quick > button {
+  /* Include the focus outline and leave room for fractional scroll offsets. */
+  scroll-margin-block: 5px;
   position: absolute;
   top: calc(50% - 18px);
   right: 8px;
@@ -649,12 +678,14 @@ summary {
 .full-name {
   display: none;
 }
-.card:focus-visible .full-name {
+.card:focus-visible .full-name:not([hidden]) {
   display: block;
-  position: absolute;
-  bottom: calc(3rem + 12px);
-  left: 0;
-  right: 0;
+  position: fixed;
+  z-index: 3;
+  width: max-content;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 16px #0006;
   background: var(--panel);
   padding: 6px;
   pointer-events: none;

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import {
+  LayoutGrid,
+  Columns3,
   Search,
   ChevronDown,
   ArrowUp,
@@ -12,6 +14,9 @@ import { assets, filters as f, query, page, results } from '../stores/library'
 import { facets, facet, empty, type Facet } from '../stores/catalog'
 import Badge from './Badge.vue'
 import { motion, usePlate } from '../composables/motion'
+import { densities, type Density } from '../galleryLayout'
+const masonry = defineModel<boolean>('masonry', { required: true })
+const density = defineModel<Density>('density', { required: true })
 const plate = ref<HTMLElement>(),
   move = usePlate()
 const popup = ref<Facet | '全部' | ''>(''),
@@ -150,6 +155,29 @@ watch(
         <X />
         清空筛选
       </button>
+      <div class="row views" role="group" aria-label="画廊布局">
+        <button
+          title="网格"
+          aria-label="网格"
+          :aria-pressed="!masonry"
+          :class="{ on: !masonry }"
+          @click="masonry = false"
+        >
+          <LayoutGrid />
+        </button>
+        <button
+          title="瀑布流"
+          aria-label="瀑布流"
+          :aria-pressed="masonry"
+          :class="{ on: masonry }"
+          @click="masonry = true"
+        >
+          <Columns3 />
+        </button>
+        <select aria-label="列密度" title="列密度" v-model="density">
+          <option v-for="(_, name) in densities" :key="name">{{ name }}</option>
+        </select>
+      </div>
       <div class="row sort">
         <select aria-label="排序" v-model="f.sort">
           <option value="mtime_ns">最新修改</option>
