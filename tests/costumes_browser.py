@@ -492,6 +492,76 @@ def check_numbered_cover_and_plus(browser, root, state):
         page.close()
 
 
+def check_wrapped_plate(browser, root, state):
+    fixture(root, "Cloud", 3)
+    outfits = [
+        {"name": name, "prompt": name, "previews": ["Mist Temple.png"]}
+        for name in ["冬装", "夏装", "秋装", "春装", "礼服"]
+    ]
+    (root / "A/Mist Temple.json").write_text(json.dumps({"costumes": outfits}))
+    with serve(state) as url:
+        page = browser.new_page(viewport={"width": 1080, "height": 680})
+        page.set_default_timeout(5000)
+        page.goto(url)
+        choose(page, root)
+        mist(page)
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        settle(page)
+        tabs = page.locator(".outfit-tabs button")
+        rows = tabs.evaluate_all("buttons=>buttons.map(b=>b.offsetTop)")
+        assert rows[0] == rows[1] < rows[2] == rows[3] < rows[4], rows
+        page.locator(".outfit-plate").evaluate("""plate=>{
+            window.samples=[]
+            new MutationObserver(()=>{
+                const tab=plate.parentElement.querySelector('[aria-pressed=true]')
+                const a=plate.getBoundingClientRect(), b=tab.getBoundingClientRect()
+                samples.push([Math.abs(a.x-b.x),Math.abs(a.y-b.y)])
+            }).observe(plate,{attributes:true,attributeFilter:['style']})
+        }""")
+
+        def select(number, *, slide=False, keyboard=False):
+            tab = tabs.nth(number - 1)
+            page.evaluate("samples.length=0")
+            if keyboard:
+                tab.press("Enter")
+            else:
+                tab.click()
+            expect(tab).to_have_attribute("aria-pressed", "true")
+            expect(page.locator(".outfit-plate")).to_have_css("transform", "none")
+            x, y = page.evaluate("[0,1].map(i=>Math.max(...samples.map(s=>s[i])))")
+            assert 0 <= y < 2 and (x > 10 if slide else x < 2), (number, x, y)
+            return round(y, 2)
+
+        offsets = [select(2, slide=True), select(5), select(1), select(4)]
+        select(3, keyboard=True)
+        page.emulate_media(reduced_motion="reduce")
+        select(4)
+        page.emulate_media(reduced_motion="no-preference")
+        # Interrupt a same-row slide, then reflow the selected last tab.
+        tabs.evaluate_all("""async buttons=>{
+            buttons[2].click()
+            await Promise.resolve()
+            const plate=document.querySelector('.outfit-plate')
+            if (!plate.style.transform) throw Error('Expected a slide before reflow')
+            buttons[4].click()
+            await Promise.resolve()
+            if (plate.style.transform) throw Error('Slide survived row change')
+            await Promise.resolve()
+            samples.length=0
+            document.documentElement.style.fontSize='100%'
+        }""")
+        page.wait_for_function("""()=> {
+            const plate=document.querySelector('.outfit-plate')
+            const tab=document.querySelector('.outfit-tabs [aria-pressed=true]')
+            return tab.offsetTop<100 && plate.offsetTop===tab.offsetTop &&
+                plate.offsetLeft===tab.offsetLeft && plate.offsetWidth===tab.offsetWidth
+        }""")
+        expect(page.locator(".outfit-plate")).to_have_css("transform", "none")
+        assert page.evaluate("samples.length>0 && samples.every(([x,y])=>x<2 && y<2)")
+        print("PASS wrapped plate peak vertical offsets", offsets)
+        page.close()
+
+
 def check_motion(browser, root, state):
     fixture(root, "Cloud", 3)
     side = root / "A/Mist Temple.json"
@@ -640,6 +710,7 @@ if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("CHROME_BIN"))
+        check_wrapped_plate(browser, Path(tmp) / "wrap", Path(tmp) / "wrap-state")
         check_motion(browser, Path(tmp) / "motion", Path(tmp) / "motion-state")
         print("PASS detail motion, focus, ordered uploads and retry")
         check(browser, Path(tmp) / "library", Path(tmp) / "state")

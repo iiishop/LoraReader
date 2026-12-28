@@ -65,14 +65,30 @@ const strip = useThumbnailRing(
 )
 const tabs = ref<HTMLElement>()
 const plate = ref<HTMLElement>()
+function align(target: HTMLElement, tab: HTMLElement) {
+  // Cancel any in-flight horizontal slide before snapping to a new row.
+  motion(target, {}, 0)
+  Object.assign(target.style, {
+    left: tab.offsetLeft + 'px',
+    top: tab.offsetTop + 'px',
+    width: tab.offsetWidth + 'px',
+    height: tab.offsetHeight + 'px',
+  })
+}
 const place = usePlate()
 watch(
   [selected, tabs],
-  (_, __, cleanup) => {
+  ([current], [previous], cleanup) => {
     const button = tabs.value?.querySelector<HTMLElement>('[aria-pressed=true]')
     const el = plate.value
     if (!el || !button) return
-    place(el, button)
+    if (
+      current !== previous &&
+      el.offsetHeight &&
+      el.offsetTop === button.offsetTop
+    )
+      place(el, button)
+    else align(el, button)
     const observer = new ResizeObserver(() => {
       if (
         el.offsetLeft !== button.offsetLeft ||
@@ -80,7 +96,7 @@ watch(
         el.offsetWidth !== button.offsetWidth ||
         el.offsetHeight !== button.offsetHeight
       )
-        place(el, button)
+        align(el, button)
     })
     observer.observe(tabs.value!)
     observer.observe(button)
