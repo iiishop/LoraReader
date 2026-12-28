@@ -64,6 +64,16 @@ const cards = computed(() => {
     })
 })
 
+const above = ref(false)
+const inline = ref(false)
+const bounds = ref<Record<string, string>>({})
+function placeFeedback(event: Event) {
+  if (!inline.value || drag.value) return
+  const target = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const dialog = root.value!.closest('dialog')!.getBoundingClientRect()
+  above.value = target.top - dialog.top > dialog.bottom - target.bottom
+}
+
 function layout() {
   cancel()
   const dialog = root.value!.closest('dialog')!
@@ -71,20 +81,31 @@ function layout() {
   side.value = right >= dialog.offsetLeft ? 1 : -1
   const room = Math.max(right, dialog.offsetLeft)
   radius.value = Math.min(props.rows.length - 1, innerHeight < 570 ? 1 : 2)
-  const inline = innerWidth < 820 || innerHeight < 390
-  size.value = inline
+  inline.value = innerWidth < 820 || innerHeight < 390
+  bounds.value = {
+    '--panel-x': dialog.offsetLeft + dialog.offsetWidth / 2 + 'px',
+    '--panel-top': dialog.offsetTop + 12 + 'px',
+    '--panel-bottom':
+      innerHeight - dialog.offsetTop - dialog.offsetHeight + 12 + 'px',
+    '--panel-width': dialog.offsetWidth - 32 + 'px',
+    '--room': room - 16 + 'px',
+  }
+  size.value = inline.value
     ? 110
     : Math.floor(
         Math.min(
           184,
           (innerHeight - 112) / (radius.value * 1.64 + 1.38),
-          room * 0.57,
+          (room - 40) / 1.5,
         ),
       )
-  left.value =
-    side.value === 1
-      ? innerWidth - right + size.value * 0.55
-      : dialog.offsetLeft - size.value * 1.55
+  // The outer card extends 0.87 widths toward the panel at 20 degrees.
+  // Reserve enough space for that edge, the nav and the tilted backplate.
+  const inset = Math.max(size.value * 0.9, 86) + 20
+  const edge = side.value === 1 ? innerWidth - right : dialog.offsetLeft
+  left.value = edge + side.value * inset - size.value / 2
+  bounds.value['--feedback-offset'] =
+    side.value * (Math.min(inset, room / 2) - inset) + 'px'
 }
 function move(i: number) {
   cancel()
@@ -156,6 +177,7 @@ function release() {
 }
 function down(e: PointerEvent, i: number) {
   if (!e.isPrimary || e.button !== 0 || drag.value) return
+  placeFeedback(e)
   const button = e.currentTarget as HTMLElement
   motion(button, {}, 0)
   entering.value = false
@@ -205,8 +227,23 @@ function escape(e: KeyboardEvent) {
   }
   cancel()
 }
+let positionObserver: MutationObserver
 onMounted(() => {
   layout()
+  // mountDetail reanchors twice on resize, including the next frame after
+  // gallery reflow. Follow both writes without measuring GSAP transforms.
+  const dialog = root.value!.closest('dialog')!
+  let { left, top } = dialog.style
+  positionObserver = new MutationObserver(() => {
+    if (left === dialog.style.left && top === dialog.style.top) return
+    left = dialog.style.left
+    top = dialog.style.top
+    layout()
+  })
+  positionObserver.observe(dialog, {
+    attributes: true,
+    attributeFilter: ['style'],
+  })
   window.addEventListener('pointerdown', resetPress, true)
   window.addEventListener('click', swallowClick, true)
   window.addEventListener('resize', layout)
@@ -228,6 +265,7 @@ watch(center, () => {
   entering.value = false
 })
 onBeforeUnmount(() => {
+  positionObserver.disconnect()
   cancel()
   clearTimeout(timer)
   window.removeEventListener('pointerdown', resetPress, true)
@@ -241,10 +279,15 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="costume-fan"
-    :class="{ entering }"
+    :class="{ entering, inline, above }"
     @keydown="entering = false"
     aria-label="滚动挑选服装"
-    :style="{ left: left + 'px', '--size': size + 'px', '--radius': radius }"
+    :style="{
+      ...bounds,
+      left: left + 'px',
+      '--size': size + 'px',
+      '--radius': radius,
+    }"
     @wheel="wheel"
     @keydown.up.prevent="move(center - 1)"
     @keydown.down.prevent="move(center + 1)"
@@ -291,6 +334,8 @@ onBeforeUnmount(() => {
           :aria-label="'查看服装 ' + (c.i + 1) + ' ' + c.row.name"
           :aria-current="c.d === 0"
           :tabindex="c.d === 0 ? 0 : -1"
+          @focus="placeFeedback"
+          @pointerenter="placeFeedback"
           @pointerdown="down($event, c.i)"
           @pointermove="track"
           @pointerup="finish"

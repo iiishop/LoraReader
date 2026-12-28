@@ -254,7 +254,9 @@ button.fan-card {
 .fan-hint,
 .fan-receipt {
   pointer-events: none;
-  top: 100%;
+  max-width: var(--room);
+  left: calc(50% + var(--feedback-offset));
+  bottom: -50px;
 }
 .fan-hint {
   display: none;
@@ -332,15 +334,34 @@ dialog.costume-layer {
 .fan-sheet .outfit img {
   height: clamp(140px, 40dvh, 420px);
 }
-@media (max-width: 819px), (max-height: 389px) {
-  .costume-fan {
-    position: relative;
-    left: auto !important;
-    top: auto;
-    translate: none;
-    margin: 60px auto;
-  }
+.costume-fan.inline {
+  position: relative;
+  left: auto !important;
+  top: auto;
+  translate: none;
+  margin: 60px auto;
 }
+.inline :is(.fan-hint, .fan-receipt) {
+  position: fixed;
+  left: var(--panel-x);
+  max-width: var(--panel-width);
+  top: auto;
+  bottom: var(--panel-bottom);
+}
+.inline.above :is(.fan-hint, .fan-receipt) {
+  left: calc(var(--panel-x) - 24px);
+  max-width: calc(var(--panel-width) - 48px);
+  top: var(--panel-top);
+  bottom: auto;
+}
+.inline .fan-hint {
+  font-size: 0.8125rem;
+}
+.inline .fan-hint span {
+  text-wrap: balance;
+  flex: 1 1 auto;
+}
+
 dialog.costume-layer[open] {
   background: transparent;
 }

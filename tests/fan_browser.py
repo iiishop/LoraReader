@@ -12,6 +12,132 @@ from gallery_browser import button, choose, fixture, settle
 from playwright.sync_api import expect, sync_playwright
 
 
+def check_resize(page, shot):
+    drawer = page.locator(".model-detail")
+    card = page.locator(".fan-card[aria-current=true]")
+    second = button(page, "查看服装 2 月白")
+    source = page.locator('.card[title="A/Mist Temple.safetensors"]')
+
+    def resize(w, h):
+        page.set_viewport_size({"width": w, "height": h})
+        settle(page)
+
+    def fourth():
+        expect(card).to_be_visible()
+        card.focus()
+        page.keyboard.press("Home")
+        for _ in range(3):
+            page.keyboard.press("ArrowDown")
+        expect(card).to_have_text("银杏")
+
+    resize(1440, 900)
+    source.click()
+    for height, action in [
+        (570, "Escape"),
+        (569, "Escape"),
+        (510, "返回"),
+        (510, "shade"),
+        (569, "back"),
+    ]:
+        resize(1440, 900)
+        fourth()
+        second.click()
+        expect(page.locator(".fan-sheet h2")).to_have_text("月白")
+        resize(1280, height)
+        if action == "返回":
+            button(page, "返回").click()
+        elif action == "shade":
+            page.mouse.click(4, 4)
+        elif action == "back":
+            page.go_back()
+        else:
+            page.keyboard.press("Escape")
+        expect(card).to_have_text("银杏")
+        expect(card if height < 570 else second).to_be_focused()
+        page.keyboard.press("ArrowDown")
+        expect(card).to_have_text("海风")
+
+    def inside(el):
+        expect(el).to_be_visible()
+        box = el.bounding_box()
+        view = drawer.bounding_box()
+        for axis, length in [("x", "width"), ("y", "height")]:
+            assert (
+                view[axis] <= box[axis]
+                and box[axis] + box[length] <= view[axis] + view[length]
+            ), (box, view)
+
+    for width, height, block, key, dx in [
+        (390, 600, "end", "", 80),
+        (640, 380, "center", "Home", -70),
+        (390, 844, "start", "End", 80),
+        (540, 340, "end", "Home", 80),
+    ]:
+        resize(width, height)
+        fourth()
+        if key:
+            page.keyboard.press(key)
+        card.evaluate("(el,b)=>el.scrollIntoView({block:b})", block)
+        expect(card).to_be_in_viewport(ratio=0.99)
+        card.hover()
+        hint = page.locator(".fan-hint")
+        box = card.bounding_box()
+        page.mouse.down()
+        inside(hint)
+        page.mouse.move(
+            box["x"] + box["width"] / 2 + dx, box["y"] + box["height"] / 2, steps=4
+        )
+        expect(hint.locator(".armed")).to_contain_text("松开")
+        inside(hint)
+        shot(f"drag-{width}-{height}")
+        page.mouse.up()
+        status = page.locator(".fan-receipt [role=status]")
+        expect(status).to_have_text("暂无服装词" if key == "End" else "已复制")
+        inside(status)
+        shot(f"receipt-{width}-{height}")
+
+    for scale in ["100%", "200%"]:
+        page.evaluate("scale=>document.documentElement.style.fontSize=scale", scale)
+        resize(390, 844)
+        fourth()
+        card.evaluate("el=>el.scrollIntoView({block:'center'})")
+        if scale == "200%":
+            card.hover()
+            card_box = card.bounding_box()
+            page.mouse.down()
+            page.mouse.move(card_box["x"] - 20, card_box["y"] + card_box["height"] / 2)
+            inside(hint)
+            shot("large-hint")
+            page.mouse.move(
+                card_box["x"] + card_box["width"] / 2,
+                card_box["y"] + card_box["height"] / 2,
+            )
+            page.mouse.up()
+            expect(status).to_have_count(0)
+        resize(1440, 900)
+        expect(card).to_be_in_viewport()
+        settle(page)
+        assert drawer.evaluate("""el=>{
+            const r=el.getBoundingClientRect()
+            return [...el.querySelectorAll('.fan-slot:not([inert]),.fan-nav,.costume-fan')].every(node=>{
+                const b=node.getBoundingClientRect()
+                return b.left>=0 && b.right<=innerWidth && (b.right<=r.left || b.left>=r.right)
+            })
+        }""")
+        shot("restore-" + scale[:-1])
+        page.get_by_text("复制完整词", exact=True).click()
+        assert page.evaluate("navigator.clipboard.readText()") == "Cloud, cape, silk 3"
+        close = page.get_by_title("关闭详情").bounding_box()
+        page.mouse.click(
+            close["x"] + close["width"] / 2, close["y"] + close["height"] / 2
+        )
+        expect(drawer).to_have_count(0)
+        if scale == "100%":
+            source.click()
+    page.evaluate("document.documentElement.style.fontSize=''")
+    print("PASS fan resize focus, inline feedback and panel hit targets")
+
+
 def check(browser, root, state):
     fixture(root, "Cloud", 15)
     names = ["晨雾", "月白", "暖砂", "银杏", "海风", "霜色", "夜幕"]
@@ -200,6 +326,13 @@ def check(browser, root, state):
             drag(other, x, action)
             assert read() == "Cloud, cape, silk 5"
         assert page.evaluate("window.writes") == 5
+        page.keyboard.press("Escape")
+        check_resize(page, shot)
+        source.click()
+        expect(card).to_be_visible()
+        card.focus()
+        page.keyboard.press("End")
+        settle(page)
         page.evaluate(
             "() => {navigator.clipboard.writeText=()=>Promise.reject(new Error())}"
         )
@@ -208,6 +341,7 @@ def check(browser, root, state):
         expect(page.locator("textarea")).to_have_value("cape, silk 5")
         page.keyboard.press("Escape")
         page.emulate_media(reduced_motion="reduce")
+        expect(card).to_be_visible()
         card.focus()
         page.keyboard.press("Home")
         page.keyboard.press("ArrowDown")

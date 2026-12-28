@@ -154,6 +154,14 @@ function dismiss() {
   source.value = undefined
   nextTick(() => {
     if (!button.isConnected || source.value) return
+    if (button.closest('[inert]')) {
+      // A shorter window can turn the source into a non-interactive buffer.
+      button
+        .closest('.costume-fan')
+        ?.querySelector<HTMLElement>('.fan-card[aria-current=true]')
+        ?.focus()
+      return
+    }
     button.focus({ preventScroll: true })
     if (!a) return
     const b = button.getBoundingClientRect()
