@@ -14,7 +14,7 @@ from PIL import Image, UnidentifiedImageError
 from werkzeug.exceptions import BadRequest, Conflict, Forbidden, HTTPException, NotFound
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
-from . import index, png_info, recipes
+from . import costumes, index, png_info, recipes
 from .files import (
     ALIASES,
     IMAGES,
@@ -26,10 +26,10 @@ from .files import (
     model_path,
     move_batch,
     preview_url,
-    recover,
     safe_names,
     save,
 )
+from .files import recover as recover_moves
 from .safetensors_meta import MODELS
 
 PROJECT = Path(__file__).resolve().parent.parent
@@ -54,6 +54,24 @@ def picture(folder, name):
 def image_id(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def recover(root, state):
+    # Delete the confirmed image before replaying the sidecar updates. A crash
+    # between those operations leaves the same journal for the next request.
+    journal = state / "pending.json"
+    if not journal.exists():
+        return
+    plan = load(journal)
+    if "delete_preview" in plan:
+        if plan["root"] != str(root):
+            raise Conflict("Pending operation on another library")
+        path = inside(root, plan["delete_preview"])
+        if path.exists():
+            if path.suffix.lower() not in IMAGES or image_id(path) != plan["image_id"]:
+                raise Conflict("Pending preview deletion conflict")
+            path.unlink()
+    recover_moves(root, state)
 
 
 def preview_snapshot(model, pics):
@@ -357,6 +375,8 @@ def create_app(state=None):
                 if current != original and current != data["config"][field]:
                     raise Conflict("Config field changed")
         for k, v in data["config"].items():
+            if k == "costumes":
+                v = costumes.validate(model, v)
             record[ALIASES.get(k, k)] = v
         save(side, record)
         return {"status": "success", "has_config": True}
@@ -398,9 +418,25 @@ def create_app(state=None):
         if filename not in files or name not in pics:
             raise Conflict("Preview no longer belongs to this model")
         snapshot = preview_snapshot(model, pics)
-        if snapshot["items"][pics.index(name)]["confirmation"] != token:
+        item = snapshot["items"][pics.index(name)]
+        if item["confirmation"] != token:
             raise Conflict("Preview changed. Refresh and confirm again.")
-        picture(model.parent, name).unlink()
+        path = picture(model.parent, name)
+        updates = costumes.updates(g.root, model, {name: None})
+        if updates:
+            save(
+                state / "pending.json",
+                {
+                    "root": str(g.root),
+                    "moves": [],
+                    "updates": updates,
+                    "delete_preview": path.relative_to(g.root).as_posix(),
+                    "image_id": item["image_id"],
+                },
+            )
+            recover(g.root, state)
+        else:
+            path.unlink()
         return {"status": "success"}
 
     @app.get("/previews")
@@ -446,7 +482,10 @@ def create_app(state=None):
             other = inside(folder, b.with_suffix(a.suffix).name)
             if main == b:
                 raise Conflict("Ambiguous preview names")
-            move_batch(g.root, state, [(a, temp), (b, main), (temp, other)], {})
+            updates = costumes.updates(
+                g.root, model, {a.name: other.name, b.name: main.name}
+            )
+            move_batch(g.root, state, [(a, temp), (b, main), (temp, other)], updates)
         return {"status": "success"}
 
     @app.post("/move-lora")
@@ -465,6 +504,9 @@ def create_app(state=None):
         if set(images(projected).get(model.stem, [])) != set(pics):
             raise Conflict("Moving would change preview ownership")
         updates = recipes.relocated(g.root, model, dst / model.name, pics)
+        updates.update(
+            costumes.updates(g.root, model, {name: name for name in pics}, dst)
+        )
         move_batch(g.root, state, pairs, updates)
         return {"status": "success", "moved_files": names}
 

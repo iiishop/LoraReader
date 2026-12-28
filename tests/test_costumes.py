@@ -1,0 +1,202 @@
+import json
+
+import pytest
+from test_library import model, scan
+
+from lora_reader import create_app
+
+pytest_plugins = ("test_library",)
+
+
+def legacy(name):
+    return f"/preview?path=old&file={name}"
+
+
+def outfit(*refs, cover=0):
+    return {
+        "name": "冬",
+        "prompt": "(coat:1.3)",
+        "previews": list(refs),
+        "main_preview_index": cover,
+    }
+
+
+def seed(root, entries):
+    side = root / "fox.json"
+    record = json.loads(side.read_text())
+    record.update(costumes=entries, notes="冬: coat\n冬: scarf")
+    side.write_text(json.dumps(record))
+    return side
+
+
+def patch(c, old, new):
+    return c.post(
+        "/api/update-config",
+        json={
+            "lora_name": "fox",
+            "expected": {"costumes": old},
+            "config": {"costumes": new},
+        },
+    )
+
+
+def test_round_trip(library):
+    root, state, c = library
+    first = dict(outfit(), source="manual", custom={"id": 1}, is_default=True)
+    old = [first, dict(outfit("fox_9.png", "../bad.png"), is_auto_detected=True)]
+    side = seed(root, old)
+    before = side.read_bytes()
+    assert scan(c)[0]["config"]["costumes"] == old
+    assert side.read_bytes() == before
+    (root / "fox.png").write_bytes(b"original")
+    new = [dict(old[1], previews=[legacy("fox.png")]), dict(first, prompt="edited")]
+    assert patch(c, old, new).status_code == 200
+    assert patch(c, old, []).status_code == 409
+    new[0]["previews"] = ["fox.png"]
+    config = scan(create_app(state).test_client())[0]["config"]
+    assert config["costumes"] == new
+    assert config["notes"] == "冬: coat\n冬: scarf"
+    assert (config["activation_text"], config["preferred_weight"], config["extra"]) == (
+        "old",
+        0.7,
+        42,
+    )
+    assert patch(c, new, []).status_code == 200
+    assert (root / "fox.png").read_bytes() == b"original"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {},
+        [None],
+        [{}],
+        [dict(outfit(), prompt=7)],
+        [dict(outfit(), previews="fox.png")],
+        [outfit(1)],
+        [outfit(cover=True)],
+        [outfit(cover=1)],
+        *[
+            [outfit(ref)]
+            for ref in (
+                "../fox.png",
+                r"dir\fox.png",
+                "fox_1.png",
+                "fox_2.webp",
+                "fox.json",
+                legacy("..%2Ffox.png"),
+                legacy("fox.png&file=fox.png"),
+                "https://example.org/fox.png",
+            )
+        ],
+    ],
+)
+def test_invalid_write(library, invalid):
+    root, _, c = library
+    model(root / "fox_1.safetensors")
+    (root / "fox_1.png").touch()
+    (root / "fox.png").touch()
+    before = (root / "fox.json").read_bytes()
+    assert patch(c, None, invalid).status_code == 422
+    assert (root / "fox.json").read_bytes() == before
+
+
+def test_swap_move(library):
+    root, state, c = library
+    (root / "fox.png").write_bytes(b"A")
+    (root / "fox_2.webp").write_bytes(b"B")
+    side = seed(root, [outfit(legacy("fox.png"), "fox_2.webp", cover=1)])
+    assert (
+        c.post("/swap-preview", json={"name": "fox", "preview_index": 1}).status_code
+        == 200
+    )
+    assert json.loads(side.read_text())["costumes"] == [
+        outfit("fox_2.png", "fox.webp", cover=1)
+    ]
+    seed(root, [dict(outfit(legacy("fox_2.png"), legacy("fox.webp")), extra=42)])
+    assert (
+        c.post(
+            "/move-lora",
+            json={"sourcePath": "", "targetPath": "dst", "loraName": "fox"},
+        ).status_code
+        == 200
+    )
+    assert scan(create_app(state).test_client())[0]["config"]["costumes"] == [
+        dict(outfit("fox_2.png", "fox.webp"), extra=42)
+    ]
+    assert (root / "dst/fox_2.png").read_bytes() == b"A"
+    assert (root / "dst/fox.webp").read_bytes() == b"B"
+
+
+def test_delete_recovery(library, monkeypatch):
+    root, state, c = library
+    for name in ("fox.png", "fox_1.png", "fox_2.png"):
+        (root / name).touch()
+    side = seed(
+        root,
+        [
+            outfit(legacy("fox.png"), "fox_1.png", "fox_2.png", cover=1),
+            outfit("fox.png"),
+        ],
+    )
+    item = c.get("/previews?name=fox").json["items"][0]
+    body = dict(item, rel_path="fox.safetensors")
+    assert (
+        c.delete("/preview", json=dict(body, confirmation="stale")).status_code == 409
+    )
+    original = type(side).replace
+
+    def interrupt(path, target):
+        if target == side:
+            raise OSError("interrupted sidecar write")
+        return original(path, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(side), "replace", interrupt)
+        assert c.delete("/preview", json=body).status_code == 500
+    assert scan(create_app(state).test_client())[0]["config"]["costumes"] == [
+        outfit("fox_1.png", "fox_2.png"),
+        outfit(),
+    ]
+    assert not (root / "fox.png").exists()
+    assert not (state / "pending.json").exists()
+
+
+def test_manual_and_delete(library):
+    root, state, c = library
+    (root / "fox.png").write_bytes(b"keep")
+    (root / "fox_1.png").write_bytes(b"remove")
+    entry = dict(outfit("fox.png", "fox_1.png", cover=1), custom=42)
+    assert patch(c, None, [entry]).status_code == 200
+    item = c.get("/previews?name=fox").json["items"][1]
+    body = dict(item, rel_path="fox.safetensors")
+    assert c.delete("/preview", json=body).status_code == 200
+    assert scan(create_app(state).test_client())[0]["config"]["costumes"] == [
+        dict(outfit("fox.png"), custom=42)
+    ]
+    assert (root / "fox.png").read_bytes() == b"keep"
+    assert not (root / "fox_1.png").exists()
+
+
+def test_recovery_does_not_delete_replacement(library, monkeypatch):
+    root, state, c = library
+    path = root / "fox.png"
+    path.write_bytes(b"confirmed")
+    seed(root, [outfit(path.name)])
+    item = c.get("/previews?name=fox").json["items"][0]
+    body = dict(item, rel_path="fox.safetensors")
+    original = type(path).unlink
+
+    def interrupt(target, **kwargs):
+        if target == path:
+            raise OSError("interrupted delete")
+        return original(target, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(type(path), "unlink", interrupt)
+        assert c.delete("/preview", json=body).status_code == 500
+    path.write_bytes(b"replacement")
+    assert create_app(state).test_client().get("/scan-all-loras").status_code == 409
+    assert path.read_bytes() == b"replacement"
+    assert (state / "pending.json").exists()
