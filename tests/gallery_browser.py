@@ -507,7 +507,12 @@ def keyboard_layout(browser, url, app, root):
 
 def detail_edges(browser, url, app, root):
     fixture(root, "edges", 15)
-    Image.new("RGB", (800, 320), "teal").save(root / "A/Valley.png")
+    # Heat counts are global across libraries. Keep this fixture independent
+    # of the existing sorting and card-legibility scenarios.
+    for path in list(root.rglob("*")):
+        if path.is_file():
+            path.rename(path.with_name("Edge-" + path.name))
+    Image.new("RGB", (800, 320), "teal").save(root / "A/Edge-Valley.png")
     assert (
         app.test_client().post("/config", json={"lora_path": str(root)}).status_code
         == 200
@@ -518,7 +523,7 @@ def detail_edges(browser, url, app, root):
     page.set_default_timeout(5000)
     page.goto(url)
     settle(page)
-    valley = page.locator('.card[title="A/Valley.safetensors"]')
+    valley = page.locator('.card[title="A/Edge-Valley.safetensors"]')
     # Sample in one browser task so no animation frame can run between the
     # click and the Vue commit. Compare both the crop and the bitmap inside.
     for change in ["density", "mode"]:
