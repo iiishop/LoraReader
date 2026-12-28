@@ -145,7 +145,8 @@ watch(
     const tip = card?.querySelector<HTMLElement>('.full-name')
     if (!card || !tip) return
     const r = card.getBoundingClientRect()
-    tip.hidden = r.bottom <= innerHeight - viewport.value || r.top >= innerHeight
+    tip.hidden =
+      r.bottom <= innerHeight - viewport.value || r.top >= innerHeight
     if (tip.hidden) return
     const bounds = grid.value!.getBoundingClientRect()
     const bottom = innerHeight - 8
@@ -262,6 +263,9 @@ watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
     grid.value?.contains(document.activeElement) &&
     intersects(active, oldTop, oldTop + oldHeight)
   if (!focused && (!s.scrollTop || oldTop < 0)) return
+  const action =
+    focused &&
+    grid.value?.querySelector<HTMLElement>('.quick button:focus-visible')
   // Keep the same anchor through successive image batches. A different
   // column may acquire an earlier visible index after each repack.
   const anchor = focused
@@ -282,6 +286,9 @@ watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
     : Math.max(0, y)
   nextTick(() => {
     s.scrollTop = top.value + inset.value
+    // Changing cover ratios moves the button without firing focusin.
+    // Recheck ownership after Vue has placed it and restored the card.
+    if (action && action === document.activeElement) revealQuickAction(action)
     pinned = { i: anchor.i, offset: original, scroll: s.scrollTop }
     update()
   })
@@ -336,8 +343,7 @@ defineExpose({
     focus(i >= 0 ? i : current.value, true)
   },
 })
-function revealQuickAction(event: FocusEvent) {
-  const button = event.target
+function revealQuickAction(button: EventTarget | null) {
   if (button instanceof HTMLElement && button.matches(':focus-visible'))
     button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
@@ -441,7 +447,7 @@ function key(e: KeyboardEvent, i: number) {
         <div
           class="quick"
           :class="{ short: tile.cover < 124 }"
-          @focusin="revealQuickAction"
+          @focusin="revealQuickAction($event.target)"
         >
           <Copy
             compact

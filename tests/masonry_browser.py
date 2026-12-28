@@ -320,19 +320,7 @@ def card_legibility(browser, url, app, root, fixture, settle):
                 page.keyboard.press(key)
                 button = buttons.nth(index)
                 expect(button).to_be_focused()
-                result = button.evaluate("""el=>{
-                  const r=el.getBoundingClientRect(), style=getComputedStyle(el)
-                  const edge=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)
-                  const header=document.querySelector('header').getBoundingClientRect()
-                  const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
-                  return {
-                    center:el.contains(hit),
-                    ring:el.matches(':focus-visible') && edge>0 &&
-                      r.top-edge>=header.bottom && r.bottom+edge<=innerHeight &&
-                      r.left-edge>=0 && r.right+edge<=innerWidth,
-                    top:r.top,bottom:r.bottom,toolbar:header.bottom
-                  }
-                }""")
+                result = focus_bounds(button)
                 if not result["center"] or not result["ring"]:
                     errors.append((height, key, index, result))
                 if index == 0:
@@ -349,3 +337,90 @@ def card_legibility(browser, url, app, root, fixture, settle):
     page.close()
     assert not errors, errors
     print("PASS long path, quick buttons, heat count and preview index")
+
+    for size, density, height in [(16, "标准", 840), (32, "紧凑", 360)]:
+        Image.new("RGB", (120, height), "teal").save(str(stem) + "_1.png")
+        tall_preview(browser, url, settle, size, density, height)
+
+
+def focus_bounds(button):
+    return button.evaluate("""el=>{
+        const r=el.getBoundingClientRect(), style=getComputedStyle(el)
+        const edge=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset)
+        const header=document.querySelector('header').getBoundingClientRect()
+        const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)
+        return {
+          center:el.contains(hit),
+          ring:el.matches(':focus-visible') && edge>0 &&
+            r.top-edge>=header.bottom && r.bottom+edge<=innerHeight &&
+            r.left-edge>=0 && r.right+edge<=innerWidth,
+          top:r.top,bottom:r.bottom,toolbar:header.bottom
+        }
+      }""")
+
+
+def tall_preview(browser, url, settle, size, density, height):
+    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    page.set_default_timeout(5000)
+    page.goto(url)
+    page.get_by_label("排序", exact=True).select_option("global_clicks")
+    page.get_by_title("瀑布流").click()
+    page.get_by_label("列密度").select_option(density)
+    page.evaluate("size=>document.documentElement.style.fontSize=size+'px'", size)
+    card = page.locator('[data-card="0"]')
+    button = card.locator("..").get_by_title("下一张", exact=True)
+    previous = card.locator("..").get_by_title("上一张", exact=True)
+    sort = page.locator(".sort button")
+    scroller = page.locator(".scroll")
+    for move_focus in (False, True):
+        if move_focus:
+            page.reload()
+            page.evaluate(
+                "size=>document.documentElement.style.fontSize=size+'px'", size
+            )
+            page.get_by_label("排序", exact=True).select_option("global_clicks")
+        settle(page)
+        sort.focus()
+        for _ in range(4):
+            page.keyboard.press("Tab")
+        expect(button).to_be_focused()
+        # Hold the second preview until the placeholder has been laid out.
+        held = []
+        pattern = "**/preview?*file=*_1.png*"
+        page.route(pattern, held.append, times=1)
+        with page.expect_request(pattern):
+            page.keyboard.press("Enter")
+        expect(card.locator(".last")).to_contain_text("2 / 2")
+        if move_focus:
+            sort.focus()
+            scroller.evaluate("s=>s.scrollTop=24")
+            page.evaluate("()=>new Promise(requestAnimationFrame)")
+        before = scroller.evaluate("s=>s.scrollTop")
+        held.pop().continue_()
+        page.wait_for_function(
+            "h=>document.querySelector('.card img')?.naturalHeight===h", arg=height
+        )
+        settle(page)
+        if move_focus:
+            expect(sort).to_be_focused()
+            assert scroller.evaluate("s=>s.scrollTop") == before
+            continue
+        # Measured long image, return, cached long ratio, return again.
+        for turn, index in enumerate((2, 1, 2, 1)):
+            if turn == 2:
+                page.keyboard.press("Shift+Tab")
+            if turn:
+                page.keyboard.press("Enter")
+                settle(page)
+            expect(card.locator(".last")).to_contain_text(f"{index} / 2")
+            action = button if turn < 2 else previous
+            expect(action).to_be_focused()
+            result = focus_bounds(action)
+            print("preview focus", size, index, result)
+            assert result["center"] and result["ring"], result
+            if turn == 0 and os.getenv("GALLERY_SHOTS"):
+                page.screenshot(
+                    path=Path(os.environ["GALLERY_SHOTS"]) / f"tall-{size}.png"
+                )
+    print("PASS delayed preview after focus moved", size)
+    page.close()
