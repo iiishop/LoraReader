@@ -438,25 +438,25 @@ PREVIEW = "/api/costume-preview"
 
 
 def drag(c, rows, source=None):
-    return dict(
-        path="",
-        lora_name="fox",
-        filename="fox.png",
-        image_id=versions(c)["fox.png"],
-        target_index=0,
-        source_index=source,
-        expected_costumes=rows,
-    )
+    return {
+        "path": "",
+        "lora_name": "fox",
+        "filename": "fox.png",
+        "image_id": versions(c)["fox.png"],
+        "target_index": 0,
+        "source_index": source,
+        "expected_costumes": rows,
+    }
 
 
 def reverse_drag(result):
-    return dict(
-        path="",
-        lora_name="fox",
-        action="undo",
-        expected_costumes=result["costumes"],
-        undo=result["undo"],
-    )
+    return {
+        "path": "",
+        "lora_name": "fox",
+        "action": "undo",
+        "expected_costumes": result["costumes"],
+        "undo": result["undo"],
+    }
 
 
 @pytest.mark.parametrize(
@@ -511,16 +511,16 @@ def test_move_preview(library, already):
         outfit("fox_1.png"),
         shared,
     ]
-    assert result.json["undo"] == dict(
-        filename="fox.png",
-        image_id=data["image_id"],
-        target_index=0,
-        source_index=1,
-        restore_source_slots=[0, 2],
-        restore_source_cover=1,
-        restore_target_cover=0,
-        added_to_target=not already,
-    )
+    assert result.json["undo"] == {
+        "filename": "fox.png",
+        "image_id": data["image_id"],
+        "target_index": 0,
+        "source_index": 1,
+        "restore_source_slots": [0, 2],
+        "restore_source_cover": 1,
+        "restore_target_cover": 0,
+        "added_to_target": not already,
+    }
     undo = c.post(PREVIEW, json=reverse_drag(result.json))
     assert undo.json["costumes"] == [
         target,
@@ -535,25 +535,29 @@ def test_duplicate_preview(library):
     (root / "a b.png").touch()
     rows = [outfit(legacy("a+b.png"))]
     side = root / "a b.json"
-    side.write_text(json.dumps(dict(costumes=rows), indent=4))
+    side.write_text(json.dumps({"costumes": rows}, indent=4))
     before = side.read_bytes()
     item = c.get("/previews", query_string={"name": "a b"}).json["items"][0]
     for source in (None, 0):
         result = c.post(
             PREVIEW,
-            json=dict(
-                path="",
-                lora_name="a b",
-                filename="a b.png",
-                image_id=item["image_id"],
-                expected_costumes=rows,
-                source_index=source,
-                target_index=0,
-            ),
+            json={
+                "path": "",
+                "lora_name": "a b",
+                "filename": "a b.png",
+                "image_id": item["image_id"],
+                "expected_costumes": rows,
+                "source_index": source,
+                "target_index": 0,
+            },
         )
-        assert result.json == dict(
-            status="success", changed=False, has_config=True, costumes=rows, undo=None
-        )
+        assert result.json == {
+            "status": "success",
+            "changed": False,
+            "has_config": True,
+            "costumes": rows,
+            "undo": None,
+        }
         assert side.read_bytes() == before
 
 
@@ -571,30 +575,30 @@ def test_preview_guards(library):
     )
     assert c.post(PREVIEW, json={}).status_code == 400
     for change in [
-        dict(target_index=True),
-        dict(source_index=-1),
-        dict(target_index=2),
-        dict(source_index=0.0),
-        dict(action="drop"),
+        {"target_index": True},
+        {"source_index": -1},
+        {"target_index": 2},
+        {"source_index": 0.0},
+        {"action": "drop"},
     ]:
         assert c.post(PREVIEW, json=data | change).status_code == 422
     for change in [
-        dict(source_index=0),
-        dict(filename="../fox.png"),
-        dict(image_id="stale"),
-        dict(expected_costumes=[outfit(cover=False), rows[1]]),
+        {"source_index": 0},
+        {"filename": "../fox.png"},
+        {"image_id": "stale"},
+        {"expected_costumes": [outfit(cover=False), rows[1]]},
     ]:
         assert c.post(PREVIEW, json=data | change).status_code == 409
     assert side.read_bytes() == before
     undo = reverse_drag(c.post(PREVIEW, json=data).json)
     before = side.read_bytes()
     for change in [
-        dict(restore_source_slots=["../bad.png"]),
-        dict(restore_source_slots=[1]),
-        dict(restore_source_slots=[0, 0]),
-        dict(restore_source_cover=True),
-        dict(restore_target_cover=1),
-        dict(added_to_target=1),
+        {"restore_source_slots": ["../bad.png"]},
+        {"restore_source_slots": [1]},
+        {"restore_source_slots": [0, 0]},
+        {"restore_source_cover": True},
+        {"restore_target_cover": 1},
+        {"added_to_target": 1},
     ]:
         assert (
             c.post(PREVIEW, json=dict(undo, undo=undo["undo"] | change)).status_code

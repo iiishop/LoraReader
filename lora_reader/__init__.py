@@ -11,7 +11,14 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 from flask import Flask, g, request, send_file
 from PIL import Image, UnidentifiedImageError
-from werkzeug.exceptions import BadRequest, Conflict, Forbidden, HTTPException, NotFound
+from werkzeug.exceptions import (
+    BadRequest,
+    Conflict,
+    Forbidden,
+    HTTPException,
+    NotFound,
+    UnprocessableEntity,
+)
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from . import costumes, index, png_info, recipes
@@ -365,7 +372,7 @@ def create_app(state=None):
         data = payload()
         action = data.get("action", "assign")
         if action not in ("assign", "undo"):
-            raise ValueError()
+            raise UnprocessableEntity("Invalid costume preview action")
         undo = action == "undo"
         change = data.get("undo") if undo else data
         required = {"filename", "image_id", "source_index", "target_index"}
@@ -391,7 +398,7 @@ def create_app(state=None):
         record = load(side, {})
         rows = record.get("costumes")
         if not isinstance(rows, list):
-            raise ValueError()
+            raise UnprocessableEntity("Expected a costume array")
         # Python equality treats False and 0 as equal, unlike JSON.
         if json.dumps(rows, sort_keys=True) != json.dumps(
             data["expected_costumes"], sort_keys=True
