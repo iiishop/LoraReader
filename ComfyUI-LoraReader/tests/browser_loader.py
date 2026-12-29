@@ -179,6 +179,74 @@ def exercise(page, port):
     load(page.evaluate("app.graph.serialize()"))
     assert snapshot()["rows"][2] == dict(water, sha256=digest, reader_rel_path=None)
     assert output() == ["Detail, Film Light, 琥珀水纹, ink glow"]
+    # Textareas normalize line endings. An untouched Reader array must round-trip
+    # even though a manual string would split and deduplicate the second "blue".
+    multiline = snapshot()
+    reader = multiline["rows"][2]
+    reader.update(
+        trigger_words=["琥珀水纹, amber", "ink glow\r\nblue"],
+        trigger_source="reader",
+        costume_words="blue",
+        extra_triggers=["gold"],
+    )
+    widgets[0] = json.dumps(multiline)
+    load(workflow)
+    expected = output()
+    assert expected[0].endswith("ink glow\r\nblue, blue, gold")
+
+    def verify_reader():
+        click("应用到节点")
+        expect(page.locator(".lr-dialog")).to_have_count(0)
+        load(page.evaluate("app.graph.serialize()"))
+        assert snapshot()["rows"][2] == reader
+        assert output() == expected
+
+    def open_detail():
+        page.locator('.lr-row [title="更多"]').last.click()
+        click("触发词与用途")
+
+    open_detail()
+    verify_reader()
+    open_detail()
+    page.locator(".lr-dialog select").last.select_option("concept")
+    reader["role"] = "concept"
+    verify_reader()
+
+    open_detail()
+    baseline = words.input_value()
+    words.fill("discard this edit")
+    page.route(
+        "**/lorareader/v1/bind", lambda route: route.fulfill(status=503), times=1
+    )
+    click("应用到节点")
+    expect(page.locator(".lr-dialog .lr-warning").last).to_contain_text("文件核对失败")
+    assert snapshot()["rows"][2] == reader
+    words.fill(baseline)
+    verify_reader()
+
+    for switch_back in (False, True):
+        stale = dict(
+            multiline, rows=[*multiline["rows"][:2], dict(reader, sha256="c" * 64)]
+        )
+        widgets[0] = json.dumps(stale)
+        load(workflow)
+        name.click()
+        expect(words).to_have_value(baseline)
+        if switch_back:
+            files.select_option(first["name"])
+            expect(words).to_have_value("")
+            files.select_option(reader["name"])
+            expect(words).to_have_value(baseline)
+        page.once("dialog", lambda dialog: dialog.accept())
+        verify_reader()
+
+    open_detail()
+    words.fill("new manual words")
+    click("应用到节点")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    assert snapshot()["rows"][2] == dict(
+        reader, trigger_words="new manual words", trigger_source="manual"
+    )
 
     water.update(sha256=digest, trigger_words=["one", "two"], trigger_source="reader")
     widgets[0] = json.dumps(initial)

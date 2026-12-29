@@ -349,6 +349,7 @@ function install(node) {
     const hint = el("small");
     if (old) box.d.append(hint);
     const words = box.field("触发词（可留空）", "");
+    let wordsBaseline;
     const keep =
       old && box.field("权重", "keep", { keep: "沿用原值", new: "默认 0.80" });
     function defaults() {
@@ -358,6 +359,8 @@ function install(node) {
         ? "同路径重绑 · 默认保留触发词、衣装与权重"
         : "换成另一模型 · 清除旧词与衣装，默认重置权重";
       words.value = same ? triggerText(old) : "";
+      // Compare DOM values because textareas normalize CRLF and CR to LF.
+      wordsBaseline = words.value;
       keep.value = same ? "keep" : "new";
     }
     list.onchange = defaults;
@@ -390,7 +393,7 @@ function install(node) {
           delete row.costume_words;
           delete row.costumes;
         }
-        if (!same || words.value !== triggerText(old)) {
+        if (!same || words.value !== wordsBaseline) {
           row.trigger_words = words.value;
           row.trigger_source = "manual";
         }
@@ -435,6 +438,7 @@ function install(node) {
       ),
     );
     const value = box.field("触发词", triggerText(row));
+    const wordsBaseline = value.value;
     const mode = box.field(
       "出词方式 · 双零或停用时不出词",
       row.trigger_mode ?? "both",
@@ -452,13 +456,15 @@ function install(node) {
       box.action(
         "应用到节点",
         async () => {
-          if (value.value !== triggerText(row)) {
-            row.trigger_words = value.value;
-            row.trigger_source = "manual";
+          const next = clone(draft);
+          const edited = next.rows[i];
+          if (value.value !== wordsBaseline) {
+            edited.trigger_words = value.value;
+            edited.trigger_source = "manual";
           }
-          row.trigger_mode = mode.value;
-          row.role = role.value;
-          await apply(draft, box.d);
+          edited.trigger_mode = mode.value;
+          edited.role = role.value;
+          await apply(next, box.d);
         },
         true,
       );
