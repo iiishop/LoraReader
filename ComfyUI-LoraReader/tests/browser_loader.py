@@ -410,10 +410,94 @@ def exercise(page, port):
     assert snapshot()["rows"][0] == first
 
 
+def exercise_recipe_history(page, port):
+    """A17: recipe application must not consume the preceding text edit."""
+    page.goto(f"http://127.0.0.1:{port}")
+    page.wait_for_function(
+        "!!window.LiteGraph?.registered_node_types?.LoraReaderLoader && !!window.app?.graph"
+    )
+    page.get_by_role("button", name="Toggle properties panel").wait_for(
+        state="attached"
+    )
+    page.keyboard.press("Escape")
+    workflow = json.loads(
+        (
+            Path(__file__).parents[1] / "fixtures/no_image_sample/words_only.json"
+        ).read_text()
+    )
+    widgets = workflow["nodes"][0]["widgets_values"]
+    doc = json.loads(widgets[0])
+    doc.update(scene="rainy alley", negative="", seed="481516")
+    character, light, style = doc["rows"]
+    character.update(role="character", locked=True)
+    light.update(role="lighting", locked=False)
+
+    def load():
+        widgets[0] = json.dumps(doc)
+        page.evaluate(
+            "async w=>{await app.loadGraphData(w);app.canvas.ds.scale=1;app.canvas.ds.offset=[0,0]}",
+            workflow,
+        )
+        expect(page.locator(".lr-row")).to_have_count(len(doc["rows"]))
+
+    def click(label):
+        page.get_by_role("button", name=label, exact=True).click()
+
+    value = "app.graph.getNodeById(1).widgets[0].value"
+
+    def snapshot():
+        return json.loads(page.evaluate(value))
+
+    def undo(expected):
+        page.keyboard.press("Control+z")
+        page.wait_for_function(
+            "id=>JSON.parse(app.graph.getNodeById(1)?.widgets[0]?.value || '{}').snapshot_id===id",
+            arg=expected["snapshot_id"],
+        )
+        assert snapshot() == expected
+
+    load()
+    click("局部 / Naiba")
+    choices = page.locator(".lr-dialog input[type=checkbox]")
+    choices.nth(2).check()
+    page.get_by_placeholder("局部配方名称").fill("A17")
+    click("另存选择")
+    expect(page.get_by_text("追加 / 替换", exact=True)).to_be_visible()
+    click("关闭")
+    doc["rows"].pop()
+    for key, label, text in [
+        ("scene", "场景原文", "misty beach"),
+        ("negative", "负向原文", "blur"),
+    ]:
+        for replace in (False, True):
+            load()
+            click("▸ 提示词与其他端口")
+            page.get_by_placeholder(label, exact=True).fill(text)
+            page.mouse.click(170, 570)
+            before = snapshot()
+            assert before[key] == text
+            click("局部 / Naiba")
+            click("追加 / 替换")
+            if replace:
+                choices.nth(1).check()
+            click("预览差异")
+            click("应用到节点")
+            expect(page.locator(".lr-dialog")).to_have_count(0)
+            after = snapshot()
+            assert after[key] == text and after["rows"][0] == character
+            assert len(after["rows"]) == (2 if replace else 3)
+            assert after["rows"][-1]["name"] == style["name"]
+            undo(before)
+            undo(doc)
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         exercise(
+            browser.new_page(viewport={"width": 1440, "height": 900}), int(sys.argv[1])
+        )
+        exercise_recipe_history(
             browser.new_page(viewport={"width": 1440, "height": 900}), int(sys.argv[1])
         )
         browser.close()
