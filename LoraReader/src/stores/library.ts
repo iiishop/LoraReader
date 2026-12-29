@@ -64,7 +64,68 @@ function resetScanState() {
   scanState.hasCached = false
   scanState.partial = false
 }
-export function patchAsset(relPath: string, updater: (asset: Asset) => Asset) {
+type PatchedEntry = {
+  mutationSeq: number
+  apply: (asset: Asset) => Asset
+}
+const patchedAssets = new Map<string, PatchedEntry>()
+const coverVersions = reactive(new Map<string, number>())
+let lastSeenMutationSeq = 0
+
+export function coverVersion(relPath: string) {
+  return coverVersions.get(relPath) ?? revision.value
+}
+
+export function bumpCoverVersion(relPath: string) {
+  coverVersions.set(relPath, coverVersion(relPath) + 1)
+}
+
+function syncCoverVersions(previous: Asset[], next: Asset[]) {
+  if (!previous.length) return
+  const priorStamps = new Map(
+    previous.map((item) => [item.rel_path, item.cover_stamps]),
+  )
+  for (const item of next) {
+    const oldStamps = priorStamps.get(item.rel_path)
+    const newStamps = item.cover_stamps
+    if (!oldStamps || !newStamps) continue
+    if (
+      oldStamps.length !== newStamps.length ||
+      oldStamps.some((s, i) => s !== newStamps[i])
+    ) {
+      bumpCoverVersion(item.rel_path)
+    }
+  }
+}
+
+function mergePatchedAssets(incoming: Asset[], serverMutationSeq: number) {
+  if (serverMutationSeq >= 0) {
+    lastSeenMutationSeq = Math.max(lastSeenMutationSeq, serverMutationSeq)
+    for (const [path, entry] of patchedAssets) {
+      if (serverMutationSeq >= entry.mutationSeq) patchedAssets.delete(path)
+    }
+  }
+  if (!patchedAssets.size) return incoming
+  return incoming.map((item) => {
+    const entry = patchedAssets.get(item.rel_path)
+    return entry ? entry.apply(item) : item
+  })
+}
+
+export function patchAsset(
+  relPath: string,
+  updater: (asset: Asset) => Asset,
+  mutationSeq?: number,
+) {
+  const existing = patchedAssets.get(relPath)
+  const seq =
+    mutationSeq !== undefined
+      ? Math.max(mutationSeq, existing?.mutationSeq ?? 0)
+      : Math.max(lastSeenMutationSeq, existing?.mutationSeq ?? 0) + 1
+  const combined = existing
+    ? (asset: Asset) => updater(existing.apply(asset))
+    : updater
+  patchedAssets.set(relPath, { mutationSeq: seq, apply: combined })
   const list = assets.value
   const index = list.findIndex((item) => item.rel_path === relPath)
   if (index < 0) return false
@@ -118,6 +179,9 @@ export function discardResults() {
   assets.value = []
   folders.value = []
   notices.value = []
+  patchedAssets.clear()
+  coverVersions.clear()
+  lastSeenMutationSeq = 0
   scanState.lastCompletedJobId = ''
 }
 function adopt(config: Settings) {
@@ -284,6 +348,13 @@ export async function scan(
     : library.value
   retryArgs = { force, path, baseLibrary }
   const turn = ++generation
+  const startedOnSettings = force && !path && page.value === '设置'
+  let leftSettings = false
+  const stopSettingsWatch = startedOnSettings
+    ? watch(page, (next) => {
+        if (next !== '设置') leftSettings = true
+      })
+    : undefined
   resetScanState()
   scanState.active = true
   scanState.phase = path ? 'switching' : 'discovering'
@@ -383,7 +454,9 @@ export async function scan(
 
       if (!isScanTask(started)) {
         scanned.value = true
-        assets.value = started.lora_files
+        const nextAssets = mergePatchedAssets(started.lora_files, -1)
+        syncCoverVersions(assets.value, nextAssets)
+        assets.value = nextAssets
         folders.value = started.directories
         catalogRevision.value++
         if (path || force || action === 'retry') {
@@ -406,7 +479,12 @@ export async function scan(
           task.snapshot_version > snapshotVersion
         ) {
           snapshotVersion = task.snapshot_version
-          assets.value = task.lora_files
+          const nextAssets = mergePatchedAssets(
+            task.lora_files,
+            task.mutation_seq ?? -1,
+          )
+          syncCoverVersions(assets.value, nextAssets)
+          assets.value = nextAssets
           if (task.directories !== undefined) folders.value = task.directories
           if (task.has_cached || task.status === 'completed') {
             scanned.value = true
@@ -452,17 +530,58 @@ export async function scan(
       }
 
       if (turn !== generation) return
-      if (current.status === 'cancelled') return
+      if (current.status === 'cancelled') {
+        // Distinguish same-library superseding (handled above) from an
+        // external/cross-window library switch.
+        if (current.cancel_reason === 'library_changed') {
+          invalidateScope(
+            library.value,
+            new Failure(409, 'Library changed'),
+            turn,
+          )
+          return
+        }
+        try {
+          const live = await request<Settings>(
+            'config',
+            '',
+            undefined,
+            'GET',
+            controller.signal,
+          )
+          if (turn !== generation) return
+          if ((live.library_id ?? '') !== library.value) {
+            invalidateScope(
+              library.value,
+              new Failure(409, 'Library changed'),
+              turn,
+            )
+          }
+        } catch {
+          // Ignore if aborted or offline.
+        }
+        return
+      }
       if (current.status === 'failed') {
         throw new Failure(500, current.error || 'Scan failed')
       }
 
       scanned.value = true
-      scanState.lastCompletedJobId = current.job_id
+      scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
       catalogRevision.value++
       if (path || force || action === 'retry') {
-        // Never hijack page.value or focus on completion; stay on whichever
-        // view the user chose while the scan ran.
+        // Only return from Settings if the user stayed passively on Settings
+        // waiting for the force rescan; never hijack if they left Settings or
+        // are typing a path in the Settings input.
+        if (
+          startedOnSettings &&
+          !leftSettings &&
+          page.value === '设置' &&
+          typeof document !== 'undefined' &&
+          !document.activeElement?.closest('.setup input')
+        ) {
+          page.value = '全部 LoRA'
+        }
         if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
           notices.value = []
         else notify('扫描完成 · ' + assets.value.length + ' 枚')
@@ -474,6 +593,7 @@ export async function scan(
       problem.value =
         message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
     } finally {
+      stopSettingsWatch?.()
       if (turn === generation) {
         if (scanController === controller) scanController = undefined
         activeScanPromise = undefined

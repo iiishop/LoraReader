@@ -599,6 +599,152 @@ def run() -> None:
                 )
                 page.close()
 
+            # --- Test 7: Late completed scan response must NOT overwrite confirmed Detail edit/preview ---
+            state_cons = tmp / "state_cons"
+            lib_cons = tmp / "lib_cons"
+            build_library(lib_cons, count=100)
+            with serve(state_cons, delay_ms=8.0) as (url, app_cons):
+                assert (
+                    app_cons.test_client()
+                    .post("/config", json={"lora_path": str(lib_cons)})
+                    .status_code
+                    == 200
+                )
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.set_default_timeout(12000)
+                page.goto(url)
+                expect(page.locator(".title b")).to_have_text("100")
+                wait_idle(page)
+
+                held_done = []
+
+                def hold_completed(route):
+                    resp = route.fetch()
+                    if not held_done and resp.json().get("status") == "completed":
+                        held_done.append((route, resp))
+                    else:
+                        route.fulfill(response=resp)
+
+                page.route("**/scan-tasks/*", hold_completed)
+                btn(page, "设置").click()
+                btn(page, "强制重扫").click()
+                btn(page, "全部 LoRA").click()
+                search_cons = page.locator("input[type=search]")
+                search_cons.fill("Mist Temple")
+                page.locator('button.card[title="A/Mist Temple.safetensors"]').click()
+                btn(page, "编辑").click()
+                for _ in range(120):
+                    if held_done:
+                        break
+                    page.wait_for_timeout(50)
+                assert held_done, "Expected completed scan response to be intercepted"
+
+                # Save a confirmed trigger edit AFTER the scan already finished on the server.
+                page.get_by_label("触发词", exact=True).fill("skylineQA")
+                btn(page, "保存").click()
+                expect(btn(page, "编辑")).to_be_visible()
+                # Also swap preview while the stale completed scan response is still held!
+                btn(page, "全部").click()
+                page.locator(".drawer").get_by_title("下一张").click()
+                btn(page, "设为主图").click()
+                expect(page.locator(".strip .on[title]")).to_contain_text("主图")
+                page.locator(".close-detail").click()
+                search_cons.fill("skylineQA")
+                expect(page.locator(".card")).to_have_count(1)
+                active_img = page.locator(".card img:not(.retained)")
+                expect(active_img).to_have_count(1)
+                swapped_src_before = active_img.get_attribute("src")
+
+                # Release the pre-edit completed scan response -> edit & preview swap must survive!
+                held_done[0][0].fulfill(response=held_done[0][1])
+                wait_idle(page)
+                page.wait_for_timeout(300)
+                expect(page.locator(".card")).to_have_count(1)
+                assert active_img.get_attribute("src") == swapped_src_before
+                print(
+                    "PASS Test 7 stale completed scan preserves confirmed edit and preview swap"
+                )
+                page.close()
+
+            # --- Test 8: Cross-window library switch during active long-poll (clean + draft protected) ---
+            state_win = tmp / "state_win"
+            with serve(state_win, delay_ms=10.0) as (url, app_win):
+                assert (
+                    app_win.test_client()
+                    .post("/config", json={"lora_path": str(lib_cons)})
+                    .status_code
+                    == 200
+                )
+                win_a = browser.new_page(viewport={"width": 1440, "height": 900})
+                win_b = browser.new_page(viewport={"width": 1440, "height": 900})
+                win_a.set_default_timeout(12000)
+                win_b.set_default_timeout(12000)
+                win_a.goto(url)
+                win_b.goto(url)
+                expect(win_a.locator(".title b")).to_have_text("100")
+                expect(win_b.locator(".title b")).to_have_text("100")
+                wait_idle(win_a)
+                wait_idle(win_b)
+
+                # Sub-case A: Window A is scanning without draft -> Window B switches -> Window A gets 409 banner & clears old cards.
+                btn(win_b, "设置").click()
+                win_b.locator(".setup input").fill(str(lib_b))
+                btn(win_a, "设置").click()
+                poll_statuses = []
+                win_a.on(
+                    "response",
+                    lambda r: (
+                        poll_statuses.append(r.status)
+                        if "/scan-tasks/" in r.url
+                        else None
+                    ),
+                )
+                btn(win_a, "强制重扫").click()
+                btn(win_a, "全部 LoRA").click()
+                expect(win_a.locator("header [role=status]")).to_contain_text(
+                    "正在更新"
+                )
+                win_b.locator(".setup .primary").click()
+                expect(win_b.locator(".title b")).to_have_text("8")
+                expect(win_a.locator(".banner.danger")).to_contain_text("其他窗口")
+                expect(win_a.locator(".card")).to_have_count(0)
+                assert 409 in poll_statuses, poll_statuses
+
+                # Window A clicks Retry -> cleanly adopts Library B (8 items).
+                btn(win_a, "重试").click()
+                expect(win_a.locator(".title b")).to_have_text("8")
+                expect(win_a.locator(".banner.danger")).to_have_count(0)
+
+                # Sub-case B: Switch both back to 100-model lib_cons so Window A's scan stays
+                # active while holding an unsaved draft -> Window B switches to lib_b -> draft preserved!
+                btn(win_b, "设置").click()
+                win_b.locator(".setup input").fill(str(lib_cons))
+                win_b.locator(".setup .primary").click()
+                expect(win_b.locator(".title b")).to_have_text("100")
+                wait_idle(win_b)
+                win_a.goto(url)
+                expect(win_a.locator(".title b")).to_have_text("100")
+                wait_idle(win_a)
+
+                btn(win_b, "设置").click()
+                win_b.locator(".setup input").fill(str(lib_b))
+                btn(win_a, "设置").click()
+                btn(win_a, "强制重扫").click()
+                btn(win_a, "全部 LoRA").click()
+                win_a.locator(".card").first.click()
+                btn(win_a, "编辑").click()
+                draft_box = win_a.get_by_label("备注", exact=True)
+                draft_box.fill("keep my draft on cross-window switch")
+                win_b.locator(".setup .primary").click()
+                expect(win_b.locator(".title b")).to_have_text("8")
+                expect(win_a.locator(".banner.danger")).to_contain_text("其他窗口")
+                expect(draft_box).to_have_value("keep my draft on cross-window switch")
+                print(
+                    "PASS Test 8 cross-window switch invalidates waiting poll (409) and protects drafts"
+                )
+                win_a.close()
+                win_b.close()
+
             browser.close()
     print("ALL DEA-1012 scan responsiveness browser checks PASSED")
 

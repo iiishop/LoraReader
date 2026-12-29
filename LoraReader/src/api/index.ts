@@ -41,6 +41,7 @@ export type Snapshot = {
   items: Picture[]
   config: Config
   has_config: boolean
+  mutation_seq?: number
 }
 
 // Catalog metadata can refresh independently. Never pair its sidecar with
@@ -77,9 +78,11 @@ export type ScanTask = {
   total: number
   ready_count: number
   snapshot_version: number
+  mutation_seq?: number
   has_cached: boolean
   partial: boolean
   error: string
+  cancel_reason?: string
   lora_files?: Asset[]
   directories?: string[]
   superseded_by?: string
@@ -160,25 +163,10 @@ export async function request<T>(
   }
   return res.json()
 }
-export function photo(url: string, id: string, version: number | string = 0) {
+export function photo(url: string, id: string, version = 0) {
   return (
-    '/api' +
-    url +
-    '&library_id=' +
-    encodeURIComponent(id) +
-    '&v=' +
-    encodeURIComponent(String(version))
+    '/api' + url + '&library_id=' + encodeURIComponent(id) + '&v=' + version
   )
-}
-export function assetCoverUrl(
-  asset: Asset,
-  index: number,
-  id: string,
-  fallbackVersion: number | string = 0,
-) {
-  const cover = asset.covers[index]
-  if (!cover) return ''
-  return photo(cover, id, asset.cover_stamps?.[index] ?? fallbackVersion)
 }
 export function message(e: unknown) {
   if (!(e instanceof Failure) || e.status >= 500)

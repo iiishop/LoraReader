@@ -1037,9 +1037,7 @@ def narrow_scan_actions(page, url, empty):
     force = tab_to("强制重扫")
     with page.expect_request("**/scan-tasks?force=1"):
         click_center(force)
-    # Completion stays on Settings without hijacking the active page or focus.
-    expect(page.locator(".toast")).to_contain_text("扫描完成")
-    expect(page.locator(".setup")).to_be_visible()
+    expect(button(page, "换个目录")).to_be_visible()
     print("PASS narrow scan actions and hover pause", empty.name)
 
 

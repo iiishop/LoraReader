@@ -226,8 +226,10 @@ class ScanTask:
     has_cached: bool = False
     partial: bool = True
     error: str = ""
+    cancel_reason: str = ""
     superseded_by: str = ""
     start_mutation_seq: int = 0
+    snapshot_mutation_seq: int = 0
     completed_mutation_seq: int = -1
     snapshot_items: list[dict] = field(default_factory=list)
     snapshot_dirs: list[str] = field(default_factory=list)
@@ -256,10 +258,13 @@ class ScanTask:
             "total": self.total,
             "ready_count": self.ready_count,
             "snapshot_version": self.snapshot_version,
+            "mutation_seq": self.snapshot_mutation_seq,
             "has_cached": self.has_cached,
             "partial": self.partial,
             "error": self.error,
         }
+        if self.cancel_reason:
+            data["cancel_reason"] = self.cancel_reason
         if self.superseded_by:
             data["superseded_by"] = self.superseded_by
         if self.snapshot_version > since:
@@ -281,6 +286,7 @@ class ScanTaskManager:
         self._active_by_library: dict[str, str] = {}
         self._latest_completed_by_library: dict[str, str] = {}
         self._mutation_seq: dict[str, int] = {}
+        self._snapshot_saved_seq: dict[str, int] = {}
         self._mutated_folders: dict[str, set[str | None]] = {}
         self._shutting_down = False
 
@@ -297,13 +303,21 @@ class ScanTaskManager:
             if job_id not in keep and task.status != "running":
                 self._tasks.pop(job_id, None)
 
-    def note_mutation(self, library_id: str, rel_folder: str | None = None) -> None:
+    def mutation_seq(self, library_id: str) -> int:
         if not library_id:
-            return
+            return 0
         with self._cond:
-            self._mutation_seq[library_id] = self._mutation_seq.get(library_id, 0) + 1
+            return self._mutation_seq.get(library_id, 0)
+
+    def note_mutation(self, library_id: str, rel_folder: str | None = None) -> int:
+        if not library_id:
+            return 0
+        with self._cond:
+            seq = self._mutation_seq.get(library_id, 0) + 1
+            self._mutation_seq[library_id] = seq
             if library_id in self._active_by_library:
                 self._mutated_folders.setdefault(library_id, set()).add(rel_folder)
+            return seq
 
     def cancel_except(self, library_id: str | None = None) -> None:
         with self._cond:
@@ -315,6 +329,7 @@ class ScanTaskManager:
                     task.cancel_event.set()
                     task.status = "cancelled"
                     task.phase = "cancelled"
+                    task.cancel_reason = "library_changed"
                 self._active_by_library.pop(lib, None)
                 self._mutated_folders.pop(lib, None)
             self._cond.notify_all()
@@ -331,6 +346,7 @@ class ScanTaskManager:
                         old.cancel_event.set()
                         old.status = "cancelled"
                         old.phase = "cancelled"
+                        old.cancel_reason = "library_changed"
                     self._active_by_library.pop(lib, None)
                     self._mutated_folders.pop(lib, None)
 
@@ -343,15 +359,18 @@ class ScanTaskManager:
                 existing.cancel_event.set()
                 existing.status = "cancelled"
                 existing.phase = "cancelled"
+                existing.cancel_reason = "superseded"
 
             cached = load_snapshot(root, self._state)
             job_id = uuid4().hex
+            start_seq = self._mutation_seq.get(library_id, 0)
             task = ScanTask(
                 job_id=job_id,
                 library_id=library_id,
                 root=root,
                 force=force,
-                start_mutation_seq=self._mutation_seq.get(library_id, 0),
+                start_mutation_seq=start_seq,
+                snapshot_mutation_seq=start_seq,
             )
             if cached is not None:
                 items, dirs = cached
@@ -360,6 +379,7 @@ class ScanTaskManager:
                 task.snapshot_items = items
                 task.snapshot_dirs = dirs
                 task.ready_count = len(items)
+                task.snapshot_mutation_seq = self._snapshot_saved_seq.get(library_id, 0)
                 task.snapshot_version = 1
             if existing and existing.status == "cancelled":
                 existing.superseded_by = job_id
@@ -421,6 +441,7 @@ class ScanTaskManager:
                 task.cancel_event.set()
                 task.status = "cancelled"
                 task.phase = "cancelled"
+                task.cancel_reason = "cancelled"
                 if self._active_by_library.get(library_id) == job_id:
                     self._active_by_library.pop(library_id, None)
                     self._mutated_folders.pop(library_id, None)
@@ -465,6 +486,7 @@ class ScanTaskManager:
                     task.cancel_event.set()
                     task.status = "cancelled"
                     task.phase = "cancelled"
+                    task.cancel_reason = "shutdown"
                 if task.thread and task.thread.is_alive():
                     threads.append(task.thread)
             self._active_by_library.clear()
@@ -612,6 +634,7 @@ class ScanTaskManager:
                         task.snapshot_dirs = sorted_dirs
                         task.ready_count = len(partial_items)
                         task.partial = True
+                        task.snapshot_mutation_seq = task.start_mutation_seq
                         task.snapshot_version += 1
                         last_publish = now
                     self._cond.notify_all()
@@ -681,6 +704,7 @@ class ScanTaskManager:
                 with self._cond:
                     if task.cancel_event.is_set():
                         return
+                    commit_seq = self._mutation_seq.get(task.library_id, 0)
                     task.snapshot_items = final_items
                     task.snapshot_dirs = sorted_dirs
                     task.discovered = len(final_items)
@@ -690,9 +714,9 @@ class ScanTaskManager:
                     task.partial = False
                     task.status = "completed"
                     task.phase = "done"
-                    task.completed_mutation_seq = self._mutation_seq.get(
-                        task.library_id, 0
-                    )
+                    task.snapshot_mutation_seq = commit_seq
+                    task.completed_mutation_seq = commit_seq
+                    self._snapshot_saved_seq[task.library_id] = commit_seq
                     task.snapshot_version += 1
                     if self._active_by_library.get(task.library_id) == task.job_id:
                         self._active_by_library.pop(task.library_id, None)
@@ -720,11 +744,13 @@ class ScanTaskManager:
                     self._mutated_folders.pop(task.library_id, None)
                 self._cond.notify_all()
 
-    def _mark_cancelled(self, task: ScanTask) -> None:
+    def _mark_cancelled(self, task: ScanTask, reason: str = "library_changed") -> None:
         with self._cond:
             task.cancel_event.set()
             task.status = "cancelled"
             task.phase = "cancelled"
+            if not task.cancel_reason:
+                task.cancel_reason = reason
             if self._active_by_library.get(task.library_id) == task.job_id:
                 self._active_by_library.pop(task.library_id, None)
                 self._mutated_folders.pop(task.library_id, None)

@@ -472,3 +472,105 @@ def test_shutdown_mid_scan_and_reopen_uses_cached_snapshot(tmp_path, monkeypatch
         done = _wait_task(url, reopened["job_id"], cfg2["library_id"])
         assert done["status"] == "completed"
         assert len(done["lora_files"]) == 90
+
+
+def test_long_poll_returns_409_when_another_window_switches_library(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    lib_a = tmp_path / "win_a"
+    lib_b = tmp_path / "win_b"
+    state = tmp_path / "state"
+    _build_library(lib_a, 100, prefix="Alpha")
+    _build_library(lib_b, 4, prefix="Beta")
+
+    def slow_read(path):
+        time.sleep(0.015 if "Alpha" in path.name else 0.001)
+        return real_read_header(path)
+
+    monkeypatch.setattr(index, "read_header", slow_read)
+
+    with _live_server(state) as (url, _app):
+        _, cfg_a = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(lib_a)}
+        )
+        lib_a_id = cfg_a["library_id"]
+        _, started = _http_json(
+            f"{url}/api/scan-tasks",
+            method="POST",
+            body={"force": True},
+            headers={"X-Library-Id": lib_a_id},
+        )
+        job_id = started["job_id"]
+        since = started["snapshot_version"]
+        # Wait until discovery finishes and indexing begins so the next wait=250
+        # long-poll blocks inside cond.wait() while Window B switches libraries.
+        for _ in range(40):
+            c_st, st = _http_json(
+                f"{url}/api/scan-tasks/{job_id}?since={since}&wait=50",
+                headers={"X-Library-Id": lib_a_id},
+            )
+            assert c_st == 200
+            since = max(since, st["snapshot_version"])
+            if st["phase"] == "indexing":
+                break
+
+        # Start a waiting long-poll from Window A, then switch libraries from Window B
+        # while Window A is blocked inside cond.wait().
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            poll_future = pool.submit(
+                _http_json,
+                f"{url}/api/scan-tasks/{job_id}?since={since}&wait=250",
+                headers={"X-Library-Id": lib_a_id},
+            )
+            time.sleep(0.04)
+            c_sw, _ = _http_json(
+                f"{url}/api/config", method="POST", body={"lora_path": str(lib_b)}
+            )
+            assert c_sw == 200
+            code, body = poll_future.result(timeout=5)
+        assert code == 409 and body == {"error": "Library changed"}
+
+
+def test_mutation_seq_advances_across_edits_and_snapshots(tmp_path):
+    root = tmp_path / "seq"
+    state = tmp_path / "state"
+    _build_library(root, 6)
+
+    with _live_server(state) as (url, _app):
+        _, cfg = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(root)}
+        )
+        lib_id = cfg["library_id"]
+        hdr = {"X-Library-Id": lib_id}
+        _, t1 = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        done1 = _wait_task(url, t1["job_id"], lib_id)
+        assert done1["mutation_seq"] == 0
+
+        c_upd, _ = _http_json(
+            f"{url}/api/update-config",
+            method="POST",
+            body={
+                "path": "A",
+                "lora_name": "Model_000",
+                "config": {"activation_text": "skylineQA"},
+                "expected": {"activation_text": "Model_tag_000"},
+            },
+            headers=hdr,
+        )
+        assert c_upd == 200
+        c_prev, snap = _http_json(
+            f"{url}/api/previews?path=A&name=Model_000", headers=hdr
+        )
+        assert c_prev == 200 and snap["mutation_seq"] == 1
+
+        _, t2 = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        # Cached snapshot from earlier scan carries pre-edit mutation_seq (0 < 1).
+        assert t2["mutation_seq"] == 0
+        done2 = _wait_task(url, t2["job_id"], lib_id)
+        assert done2["mutation_seq"] == 1

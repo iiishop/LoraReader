@@ -23,7 +23,6 @@ import {
   detailAsset,
   message,
   photo,
-  assetCoverUrl,
   Failure,
   type Asset,
   type Config,
@@ -35,7 +34,8 @@ import {
   library,
   scopeUncertain,
   useDraftProtection,
-  revision,
+  coverVersion,
+  bumpCoverVersion,
   assets,
   scan,
   scanState,
@@ -140,10 +140,11 @@ type Upload = {
 const queue = ref<Upload[]>([])
 
 const flight = useFlight()
-const version = revision.value
+const version = coverVersion(model.rel_path)
+const initial = model.covers[props.initial]
 const origin = props.origin?.image
 const waitingForHero = ref(true)
-const initialUrl = assetCoverUrl(model, props.initial, id, version)
+const initialUrl = initial && photo(initial, id, version)
 function validOrigin(opening = false) {
   const scroll = origin?.closest<HTMLElement>('.scroll')
   return (
@@ -153,7 +154,7 @@ function validOrigin(opening = false) {
     origin.currentSrc === origin.src &&
     scroll &&
     id === library.value &&
-    version === revision.value &&
+    version === coverVersion(model.rel_path) &&
     origin.closest('article')?.dataset.path === model.rel_path &&
     origin.getAttribute('src') === initialUrl &&
     (opening ? props.origin?.shot?.key === initialUrl : inView(origin, scroll))
@@ -168,7 +169,7 @@ const coverUrl = computed(() => {
       picture.value.url !== cover + '&image_id=' + picture.value.image_id)
   )
     return ''
-  return assetCoverUrl(asset, index.value, id, version)
+  return photo(cover, id, coverVersion(model.rel_path))
 })
 
 // Keep the already decoded card visible while the snapshot or its digest URL
@@ -430,6 +431,7 @@ type Result = {
   costumes: unknown[]
   has_config: boolean
   undo?: object
+  mutation_seq?: number
 }
 async function transfer(
   item: Transfer,
@@ -485,9 +487,7 @@ async function transfer(
       }
     }
     data.value = accepted = updated(snapshot)
-    assets.value = assets.value.map((a) =>
-      a.rel_path === model.rel_path ? updated(a) : a,
-    )
+    patchAsset(model.rel_path, updated)
     if (undo) {
       all.value = place.all
       index.value = place.index
@@ -811,22 +811,54 @@ async function write(action: () => Promise<void>) {
       nextTick(() => (alertBox.value ?? readError.value)?.focus())
   }
 }
+function applySnapshotToAsset(asset: Asset, snap: Snapshot): Asset {
+  const nextConfig = snap.config
+  const explicitBase =
+    typeof nextConfig.base_model === 'string' && nextConfig.base_model
+  const baseMeta = explicitBase
+    ? {
+        base_model: nextConfig.base_model!,
+        confidence: 1,
+        model_info: ['sidecar.base_model'],
+      }
+    : asset.automatic
+  const modelInfo = nextConfig.works_in_illustrious
+    ? [...baseMeta.model_info, 'SDXL-Illustrious']
+    : baseMeta.model_info
+  return {
+    ...asset,
+    config: nextConfig,
+    has_config: snap.has_config,
+    metadata: {
+      ...asset.metadata,
+      base_model: baseMeta.base_model,
+      confidence: baseMeta.confidence,
+      model_info: modelInfo,
+    },
+    covers: snap.items.map((p) => p.url.split('&image_id=')[0]),
+  }
+}
 async function syncCatalog() {
-  // While a background library scan is active, patch the edited model locally
-  // so Detail stays responsive; the backend already noted the mutation and
-  // reconciles this folder before committing the background scan.
-  if (scanState.active && data.value) {
+  // Always record the confirmed snapshot locally with its authoritative
+  // mutation_seq so a late scan batch/completion generated earlier can never
+  // overwrite this confirmed edit or preview change.
+  const beforeCover = coverVersion(model.rel_path)
+  if (data.value) {
     const snap = data.value
-    patchAsset(model.rel_path, (asset) => ({
-      ...asset,
-      config: snap.config,
-      has_config: snap.has_config,
-      covers: snap.items.map((p) => p.url.split('&image_id=')[0]),
-      cover_stamps: snap.items.map((p) => p.image_id),
-    }))
-    return
+    patchAsset(
+      model.rel_path,
+      (asset) => applySnapshotToAsset(asset, snap),
+      snap.mutation_seq,
+    )
+    if (scanState.active) {
+      bumpCoverVersion(model.rel_path)
+      return
+    }
   }
   await scan(false, undefined, id)
+  if (coverVersion(model.rel_path) === beforeCover) {
+    bumpCoverVersion(model.rel_path)
+  }
 }
 async function reloadPictures(identity?: string, filename?: string) {
   await refresh(identity, filename)

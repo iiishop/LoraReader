@@ -452,4 +452,156 @@ describe('library-scoped request invalidation', () => {
     expect(assets.value).toEqual([a])
     expect(problem.value).toBe('')
   })
+
+  it('preserves confirmed edits across older scan batches and completions', async () => {
+    const batch = deferred<Response>()
+    const done = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'edit-race' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-race',
+          library_id: 'edit-race',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 2,
+          processed: 0,
+          total: 2,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockReturnValueOnce(batch.promise)
+      .mockReturnValueOnce(done.promise)
+    vi.stubGlobal('fetch', fetch)
+
+    const running = scan(true)
+    await vi.waitFor(() => expect(scanState.jobId).toBe('job-race'))
+
+    // Confirmed edit arrives at mutation_seq=1 while scan snapshot is still at 0.
+    patchAsset(
+      a.rel_path,
+      (x) => ({
+        ...x,
+        config: { ...x.config, activation_text: 'skylineQA' },
+        covers: ['/preview?path=A&file=new.png'],
+        cover_stamps: ['img-new'],
+      }),
+      1,
+    )
+    expect(assets.value[0].config.activation_text).toBe('skylineQA')
+
+    // Stale progressive batch (mutation_seq=0) must NOT clobber the confirmed edit.
+    batch.resolve(
+      Response.json({
+        job_id: 'job-race',
+        library_id: 'edit-race',
+        status: 'running',
+        phase: 'indexing',
+        force: true,
+        discovered: 2,
+        processed: 1,
+        total: 2,
+        ready_count: 2,
+        snapshot_version: 2,
+        mutation_seq: 0,
+        has_cached: false,
+        partial: true,
+        error: '',
+        lora_files: [a, b],
+        directories: ['A', 'A/B'],
+      }),
+    )
+    await vi.waitFor(() => expect(assets.value).toHaveLength(2))
+    expect(assets.value[0].config.activation_text).toBe('skylineQA')
+    expect(assets.value[0].cover_stamps).toEqual(['img-new'])
+
+    // Stale completed response (mutation_seq=0) must STILL preserve the edit.
+    done.resolve(
+      Response.json({
+        job_id: 'job-race',
+        library_id: 'edit-race',
+        status: 'completed',
+        phase: 'done',
+        force: true,
+        discovered: 2,
+        processed: 2,
+        total: 2,
+        ready_count: 2,
+        snapshot_version: 3,
+        mutation_seq: 0,
+        has_cached: false,
+        partial: false,
+        error: '',
+        lora_files: [a, b],
+        directories: ['A', 'A/B'],
+      }),
+    )
+    await running
+    expect(assets.value[0].config.activation_text).toBe('skylineQA')
+    expect(assets.value[0].cover_stamps).toEqual(['img-new'])
+    expect(scanState.lastCompletedJobId).toBe('')
+  })
+
+  it('invalidates scope on library_changed cancellation while keeping active drafts', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'win-a' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-win',
+          library_id: 'win-a',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-win',
+          library_id: 'win-a',
+          status: 'cancelled',
+          phase: 'cancelled',
+          cancel_reason: 'library_changed',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    const scope = effectScope()
+    scope.run(() => useDraftProtection(() => true))
+    await scan(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(problem.value).toContain('其他窗口')
+    expect(assets.value).toEqual([a])
+    scope.stop()
+    expect(assets.value).toEqual([])
+  })
 })

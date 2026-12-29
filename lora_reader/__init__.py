@@ -388,6 +388,15 @@ def create_app(state=None):
         except ValueError:
             raise BadRequest("Invalid scan task query") from None
         result = scan_manager.status(job_id, library_id, since=since, wait_ms=wait_ms)
+        # Re-check library identity after waiting so a cross-window library
+        # switch during long-poll immediately reports 409 Library changed
+        # instead of returning a silent 200 cancelled.
+        with lock:
+            latest_id = settings().get("library_id")
+        if latest_id != library_id or (
+            result is not None and result.get("cancel_reason") == "library_changed"
+        ):
+            raise Conflict("Library changed")
         if result is None:
             raise NotFound("Scan task not found")
         return result
@@ -650,6 +659,7 @@ def create_app(state=None):
                 **preview_snapshot(model, pics),
                 "config": index.sidecar(side, meta),
                 "has_config": side is not None,
+                "mutation_seq": scan_manager.mutation_seq(g.library_id),
             }
         i = data.get("preview_index")
         if type(i) != int or i < 0:

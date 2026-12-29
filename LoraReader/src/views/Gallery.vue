@@ -17,6 +17,7 @@ import {
   duplicate,
   library,
   revision,
+  coverVersion,
   filters,
   query,
   reset,
@@ -28,7 +29,7 @@ import {
   scanned,
 } from '../stores/library'
 import { tag, empty } from '../stores/catalog'
-import { assetCoverUrl, type Asset } from '../api'
+import { photo, type Asset } from '../api'
 import {
   layout,
   intersects,
@@ -87,7 +88,7 @@ function step(a: Asset, d: number) {
   position.set(a.rel_path, (pic(a) + a.covers.length + d) % a.covers.length)
 }
 function src(a: Asset) {
-  return assetCoverUrl(a, pic(a), library.value, revision.value)
+  return photo(a.covers[pic(a)], library.value, coverVersion(a.rel_path))
 }
 function open(a: Asset, i: number, e: Event) {
   current.value = i
