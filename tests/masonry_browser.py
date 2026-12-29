@@ -352,11 +352,53 @@ def large_gallery(browser, url, app, root, fixture, settle):
     expect(page.get_by_title("瀑布流")).to_have_attribute("aria-pressed", "true")
     expect(page.get_by_label("列密度")).to_have_value("紧凑")
     sample("reload")
+    batch_refresh(page, root, settle)
     assert page.locator(".scroll").evaluate("s=>s.scrollWidth<=s.clientWidth")
     assert not errors, errors
     page.close()
     app.wsgi_app = original
     saved_anchor(browser, url, app, root.with_name("saved"), fixture, settle)
+
+
+def batch_refresh(page, root, settle):
+    page.locator(".scroll").evaluate("s=>s.scrollTop=8990")
+    settle(page)
+    page.wait_for_function("!document.querySelector('.grid [aria-busy=true]')")
+    path = page.locator(".card[tabindex='0']").get_attribute("title")
+    anchor = page.get_by_title(path, exact=True)
+    y = anchor.bounding_box()["y"]
+    for i in range(12):
+        (root / f"Added{i}.safetensors").write_bytes(
+            (root / "Study 0002.safetensors").read_bytes()
+        )
+    held = []
+    holding = True
+
+    def delay(route):
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/preview?*", delay)
+    page.get_by_title("设置", exact=True).click()
+    with page.expect_request("**/preview?*"):
+        page.get_by_role("button", name="强制重扫").click()
+    expect(page.locator(".title b")).to_have_text("1212")
+    expect(page.locator(".grid [aria-busy=true]").first).to_be_attached()
+    assert held
+    assert abs(anchor.bounding_box()["y"] - y) < 2
+    assert page.evaluate("""()=>[...document.querySelectorAll('.grid img')].some(i=>{
+      const r=i.getBoundingClientRect()
+      return i.naturalWidth && getComputedStyle(i).visibility==='visible' &&
+        r.bottom>document.querySelector('.scroll header').getBoundingClientRect().bottom && r.top<innerHeight
+    })""")
+    holding = False
+    for route in held:
+        route.continue_()
+    page.wait_for_function("!document.querySelector('.grid [aria-busy=true]')")
+    assert abs(anchor.bounding_box()["y"] - y) < 2
+    print("PASS inserted batch, visible covers during delayed refresh and path anchor")
 
 
 def saved_anchor(browser, url, app, root, fixture, settle):
