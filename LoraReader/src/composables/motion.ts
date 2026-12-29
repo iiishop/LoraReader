@@ -20,7 +20,16 @@ export function canAnimate() {
 }
 window.addEventListener(
   'keydown',
-  () => {
+  (event) => {
+    // Reverse an in-progress pointer entrance before switching input policy.
+    if (
+      event.key === 'Escape' &&
+      surface?.el.open &&
+      surface.progress < 1 &&
+      surface.el.querySelector('.hero.flight-target img') &&
+      (event.target as Element)?.closest?.('dialog') === surface.el
+    )
+      return
     document.documentElement.setAttribute('data-keyboard', '')
     interrupt()
   },
@@ -346,6 +355,8 @@ type Box = {
   top: number
   width: number
   height: number
+  angle?: number
+  bitmapAngle?: number
   dx?: number
   dy?: number
 }
@@ -399,16 +410,21 @@ function morph(
 ) {
   const sx = mix(a.width / b.width, 1, t),
     sy = mix(a.height / b.height, 1, t)
-  frame.style.transform =
-    'translate(' +
-    (a.left - b.left) * (1 - t) +
-    'px,' +
-    (a.top - b.top) * (1 - t) +
-    'px) scale(' +
-    sx +
-    ',' +
-    sy +
-    ')'
+  const width = b.width * sx,
+    height = b.height * sy
+  const left = mix(a.left, b.left, t),
+    top = mix(a.top, b.top, t)
+  const angle = mix(a.angle ?? 0, b.angle ?? 0, t)
+  if (a.angle !== undefined || b.angle !== undefined) {
+    // Individual translate precedes rotate and scale, so the center follows
+    // the same screen-space path even when the crop changes aspect ratio.
+    frame.style.transformOrigin = 'center'
+    frame.style.translate = `${left - b.left + (width - b.width) / 2}px ${top - b.top + (height - b.height) / 2}px`
+    frame.style.rotate = angle + 'deg'
+    frame.style.transform = `scale(${sx},${sy})`
+  } else {
+    frame.style.transform = `translate(${left - b.left}px,${top - b.top}px) scale(${sx},${sy})`
+  }
   // object-fit: cover would discard pixels before the transform. Restore
   // natural proportions inside the moving crop, even at a clipped scroll edge.
   const scale = mix(start, end, t)
@@ -416,8 +432,26 @@ function morph(
     y = mix(a.dy ?? 0, b.dy ?? 0, t) / sy
   const w = (natural.naturalWidth * scale) / (b.width * sx),
     h = (natural.naturalHeight * scale) / (b.height * sy)
-  img.style.transform =
-    'translate(' + x + 'px,' + y + 'px) scale(' + w + ',' + h + ')'
+  // A partially scrolled hero has an axis-aligned viewport cut. Rotate
+  // inside that cut in screen units, cancelling the nonuniform crop scale.
+  const bitmapAngle = mix(a.bitmapAngle ?? 0, b.bitmapAngle ?? 0, t)
+  const rotation = bitmapAngle
+    ? `scale(${1 / sx},${1 / sy}) rotate(${bitmapAngle}deg) scale(${sx},${sy})`
+    : ''
+  img.style.transform = `translate(${x}px,${y}px) ${rotation} scale(${w},${h})`
+  return {
+    box: {
+      left,
+      top,
+      width,
+      height,
+      angle,
+      bitmapAngle,
+      dx: x * sx,
+      dy: y * sy,
+    },
+    scale,
+  }
 }
 function animate(
   el: HTMLElement,
@@ -443,14 +477,7 @@ function animate(
 
 type Shot = { image: HTMLImageElement; box: Box; scale: number; key: string }
 let flying:
-  | {
-      frame: HTMLElement
-      image: HTMLImageElement
-      key: string
-      naturalWidth: number
-      source: HTMLImageElement
-      tween: gsap.core.Tween
-    }
+  | { frame: HTMLElement; detail: boolean; shot: Shot; tween: gsap.core.Tween }
   | undefined
 export function stopFlight() {
   flying?.tween.kill()
@@ -458,23 +485,31 @@ export function stopFlight() {
 window.addEventListener('resize', stopFlight)
 // A new destination can mount before its own image finishes loading.
 export function currentFlight(key: string): Shot | undefined {
-  if (!canAnimate() || flying?.key !== key) return
-  const { frame, image, source, naturalWidth } = flying
-  const box = frame.getBoundingClientRect(),
-    img = image.getBoundingClientRect()
+  if (canAnimate() && flying?.shot.key === key) return { ...flying.shot }
+}
+
+// A rotated bounding rect includes four empty corners. Keep its center,
+// measuring the actual layout box before rotation for contain/cover.
+function heroBox(el: HTMLElement): Box {
+  const r = el.getBoundingClientRect()
+  const width = el.clientWidth,
+    height = el.clientHeight
   return {
-    image: source,
-    key,
-    box: {
-      left: box.left,
-      top: box.top,
-      width: box.width,
-      height: box.height,
-      dx: img.left - box.left + (img.width - box.width) / 2,
-      dy: img.top - box.top + (img.height - box.height) / 2,
-    },
-    scale: img.width / naturalWidth,
+    left: r.left + (r.width - width) / 2,
+    top: r.top + (r.height - height) / 2,
+    width,
+    height,
+    angle: parseFloat(getComputedStyle(el.closest('.hero')!).rotate) || 0,
   }
+}
+export function capturePendingHero(
+  slot: HTMLElement,
+  image: HTMLImageElement,
+  key: string,
+): Shot | undefined {
+  if (!canAnimate() || !slot.isConnected || !slot.clientWidth) return
+  const box = heroBox(slot)
+  return { image, key, box, scale: fit(box, image, 'contain') }
 }
 export function capture(
   image: HTMLImageElement | null | undefined,
@@ -502,6 +537,14 @@ export function capture(
     Math.abs(visible.dx ?? 0) * 2 >= visible.width + image.naturalWidth * scale
   )
     return
+  if (image.closest('.model-detail .hero')) {
+    const hero = heroBox(image)
+    const box =
+      Math.abs(visible.height - bitmap.height) < 0.01
+        ? hero
+        : { ...visible, bitmapAngle: hero.angle }
+    return { image, key, box, scale: fit(hero, image, fromFit) }
+  }
   return { image, key, box: visible, scale }
 }
 export function useFlight() {
@@ -516,14 +559,9 @@ export function useFlight() {
   ) {
     stopFlight()
     if (!shot || !to?.isConnected || !canAnimate()) return
-    const full = to.getBoundingClientRect()
-    if (to.classList.contains('hero')) {
-      full.x += to.clientLeft
-      full.y += to.clientTop
-      full.width = to.clientWidth
-      full.height = to.clientHeight
-    }
-    const b = clipped(to, full)
+    const hero = to.closest('.model-detail .hero')
+    const full = hero ? heroBox(to) : to.getBoundingClientRect()
+    const b = full instanceof DOMRect ? clipped(to, full) : full
     if (!b.width || !b.height || b.top + b.height <= 0 || b.top >= innerHeight)
       return
     const frame = document.createElement('div')
@@ -554,11 +592,18 @@ export function useFlight() {
       if (scroll?.scrollTop !== startTop) stop()
     }
     scroll?.addEventListener('scroll', onScroll)
+    const moving = { ...shot }
     own = animate(
       frame,
       duration,
-      'power3.out',
-      (t) => morph(frame, image, shot.box, b, shot.scale, end, t, shot.image),
+      hero || shot.box.angle !== undefined || shot.box.bitmapAngle !== undefined
+        ? 'power1.inOut'
+        : 'power3.out',
+      (t) =>
+        Object.assign(
+          moving,
+          morph(frame, image, shot.box, b, shot.scale, end, t, shot.image),
+        ),
       () => {
         scroll?.removeEventListener('scroll', onScroll)
         frame.remove()
@@ -568,10 +613,8 @@ export function useFlight() {
     )
     flying = {
       frame,
-      image,
-      key: shot.key,
-      naturalWidth: shot.image.naturalWidth,
-      source: shot.image,
+      detail: !!hero || !!to.closest('.grid'),
+      shot: moving,
       tween: own,
     }
   }
@@ -757,12 +800,92 @@ export function cardOrigin(card: HTMLElement, key: string) {
 }
 export type CardOrigin = ReturnType<typeof cardOrigin>
 
+// The dialog remains an untransformed viewport for fixed descendants.
+// Read resting centers once, then follow the live crop without layout reads.
+function fanPath(root: HTMLElement) {
+  // Disable the slots' wheel transitions before reading their final centers.
+  // The first layout can flip the fan from the default side.
+  root.classList.add('spreading')
+  const hero = root.closest('dialog')!.querySelector<HTMLElement>('.hero')!
+  const home = heroBox(hero)
+  const cards = Array.from(
+    root.querySelectorAll<HTMLElement>('.fan-slot:not([inert])'),
+    (slot) => {
+      const r = slot.getBoundingClientRect()
+      return { slot, x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    },
+  )
+  const nav = root.querySelector<HTMLElement>('.fan-nav')
+  let progress = 0
+  function draw(t: number) {
+    progress = t
+    const box = flying?.detail ? flying.shot.box : home
+    const x = box.left + box.width / 2,
+      y = box.top + box.height / 2
+    for (const [i, card] of cards.entries()) {
+      const delay = i * 0.1
+      const u = Math.min(1, Math.max(0, (t - delay) / (1 - delay)))
+      const arc = 4 * u * (1 - u)
+      const dx = (x - card.x) * (1 - u) ** 1.5
+      const dy = (y - card.y) * (1 - u) - arc * (54 + i * 12)
+      card.slot.style.setProperty('--offset', `${dx}px ${dy}px`)
+      card.slot.style.setProperty('--fan-scale', String(0.55 + 0.45 * u))
+    }
+    if (nav) nav.style.opacity = String(Math.max(0, t * 4 - 3))
+  }
+  function clear() {
+    root.classList.remove('spreading')
+    for (const { slot } of cards) {
+      slot.style.removeProperty('--offset')
+      slot.style.removeProperty('--fan-scale')
+    }
+    nav?.style.removeProperty('opacity')
+  }
+  return {
+    draw,
+    clear,
+    get progress() {
+      return progress
+    },
+  }
+}
+export function spreadFan(root: HTMLElement) {
+  const s = surface
+  if (
+    !s?.el.open ||
+    !s.el.contains(root) ||
+    !canAnimate() ||
+    root.classList.contains('inline')
+  )
+    return
+  const path = fanPath(root)
+  const start = s.resumeFan ?? 0
+  s.resumeFan = undefined
+  s.fan = path
+  animate(
+    root,
+    detailDuration,
+    'power1.inOut',
+    (t) => path.draw(mix(start, 1, t)),
+    () => {
+      path.clear()
+      if (s.fan === path) s.fan = undefined
+    },
+  )
+}
+export function settleFan(root: HTMLElement) {
+  owners.get(root)?.kill()
+}
+
 type Surface = {
-  el: HTMLElement
+  el: HTMLDialogElement
   shade: HTMLElement
   card?: HTMLElement | null
   box: Box
   progress: number
+  plate: HTMLElement
+  fan?: ReturnType<typeof fanPath>
+  resumeFan?: number
 }
 let surface: Surface | undefined
 function paint(
@@ -782,35 +905,28 @@ function paint(
   s.box = { width, height, left, top }
   s.progress = progress
   s.shade.style.opacity = String(progress)
-  s.el.style.transform =
-    'translate(' +
-    (left - base.left) +
-    'px,' +
-    (top - base.top) +
-    'px) scale(' +
-    sx +
-    ',' +
-    sy +
-    ')'
-  const content = s.el.firstElementChild as HTMLElement
-  content.style.transform = 'scale(' + 1 / sx + ',' + 1 / sy + ')'
-  content.style.opacity = String(Math.max(0, progress * 2 - 1))
+  s.plate.style.translate = `${left - base.left + (width - base.width) / 2}px ${top - base.top + (height - base.height) / 2}px`
+  s.plate.style.transform = `scale(${sx},${sy})`
+  s.plate.style.setProperty('--tilt', String(progress))
+  s.el.style.setProperty('--reveal', String(Math.max(0, progress * 3 - 2)))
 }
 function resetSurface(s: Surface, base: Box) {
   s.box = base
   s.progress = 1
-  s.el.style.removeProperty('transform')
-  const content = s.el.firstElementChild as HTMLElement
-  content.style.removeProperty('transform')
-  content.style.removeProperty('opacity')
+  s.plate.removeAttribute('style')
+  s.el.style.removeProperty('--reveal')
   s.shade.style.removeProperty('opacity')
 }
+export const detailDuration = 0.34
+export const returnDuration = 0.26
 export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
   const card = origin?.card
   const old = surface
+  if (old && old.card !== card) stopFlight()
   const same = old && old.card === card && card
   const start = same ? old.box : origin?.box
   const progress = same ? old.progress : 0
+  const resumeFan = same ? old.fan?.progress : undefined
   if (old) {
     owners.get(old.el)?.kill()
     old.shade.remove()
@@ -835,7 +951,16 @@ export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
     return el.getBoundingClientRect()
   }
   const base = position(origin?.box)
-  const s: Surface = { el, shade, card, box: base, progress: 1 }
+  const plate = el.querySelector<HTMLElement>('.detail-plate')!
+  const s: Surface = {
+    el,
+    shade,
+    card,
+    box: base,
+    progress: 1,
+    plate,
+    resumeFan,
+  }
   surface = s
   let frame = 0
   const resize = () => {
@@ -851,8 +976,8 @@ export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
     if (!el.open || !canAnimate() || !start || surface !== s) return
     animate(
       el,
-      0.24,
-      'power3.out',
+      detailDuration,
+      'power1.inOut',
       (t) => paint(s, base, start, base, t, mix(progress, 1, t)),
       () => resetSurface(s, base),
     )
@@ -870,6 +995,12 @@ export function leaveDetail(
   const s = surface
   if (!s || s.el !== el) return done()
   const { box, progress } = s
+  const root = el.querySelector<HTMLElement>(
+    '.costume-fan:not(.inline):not([inert])',
+  )
+  const entrance = s.fan
+  const fanProgress = entrance?.progress ?? 1
+  if (root) settleFan(root)
   owners.get(el)?.kill()
   const cleanup = () => {
     window.removeEventListener('resize', cancel)
@@ -889,12 +1020,16 @@ export function leaveDetail(
   })
   const base = el.getBoundingClientRect()
   const end = anchorBox(card)
+  const fan = root ? (entrance ?? fanPath(root)) : undefined
+  if (fan) root!.classList.add('spreading')
+  s.fan = fan
   animate(
     el,
-    0.2,
-    'power3.out',
+    returnDuration,
+    'power1.inOut',
     (t) => {
       paint(s, base, box, end ?? box, t, progress * (1 - t))
+      fan?.draw(fanProgress * (1 - t))
       if (!end) el.style.opacity = String(1 - t)
     },
     cleanup,

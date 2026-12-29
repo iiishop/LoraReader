@@ -158,6 +158,17 @@
   border: 1px solid var(--line);
   box-shadow: 0 5px 10px #0005;
 }
+.model-detail .hero[data-pending-hero] {
+  position: relative;
+  opacity: 1;
+}
+.model-detail:not([inert]) .hero[data-pending-hero]:not(.flight-target)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #0b0d0f var(--pending-cover) center / contain no-repeat;
+  pointer-events: none;
+}
 .costume-fan {
   position: fixed;
   top: 50%;
@@ -351,32 +362,28 @@ button.fan-card {
 .costumes.single pre {
   font-size: 1rem;
 }
-.model-detail[style*='transform:'] .costume-fan {
-  display: none;
+.costume-fan.spreading {
+  z-index: -2;
 }
-@keyframes fan-open {
-  from {
-    transform: translate(var(--enter-x), var(--enter-y)) scale(0.9);
-    opacity: 0;
-  }
+.spreading .fan-face {
+  scale: var(--fan-scale, 1);
 }
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-keyboard]) .entering .fan-face {
-    animation: fan-open 0.2s var(--ease) var(--delay) backwards;
-  }
+.spreading .fan-slot {
+  translate: var(--offset) !important;
 }
+.spreading .fan-slot,
 .fan-slot.held {
   transition: none;
 }
 
-/* Use the dialog's resting coordinates without rotating its scrollport or
-   changing the measured shell used by the shared gallery transition. */
-dialog.model-detail:not([style*='transform:']) {
+dialog.model-detail {
   background: transparent;
   box-shadow: none;
 }
-.model-detail:not([style*='transform:'])::before {
-  content: '';
+.model-detail[style*='--reveal'] > div:not(.detail-plate) > :not(.costume-fan) {
+  opacity: var(--reveal);
+}
+.model-detail .detail-plate {
   position: fixed;
   top: inherit;
   left: inherit;
@@ -388,11 +395,12 @@ dialog.model-detail:not([style*='transform:']) {
   box-shadow: 0 12px 32px #0006;
   pointer-events: none;
   z-index: -1;
-  rotate: -1.6deg;
+  transform-origin: center;
+  rotate: calc(-1.6deg * var(--tilt, 1));
 }
 @media (max-width: 959px), (max-height: 480px) {
-  .model-detail:not([style*='transform:'])::before {
-    rotate: -1deg;
+  .model-detail .detail-plate {
+    rotate: calc(-1deg * var(--tilt, 1));
   }
 }
 .costume-flight {

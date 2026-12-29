@@ -609,6 +609,7 @@ def detail_edges(browser, url, app, root):
           const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve()}
           const copy=()=>document.querySelector('.image-flight')
           const detail=()=>document.querySelector('.model-detail')
+          const shellBox=()=>rect(detail().querySelector('.detail-plate'))
           if(change==='density'){
             const density=document.querySelector('[aria-label="列密度"]')
             density.value='紧凑'
@@ -622,12 +623,12 @@ def detail_edges(browser, url, app, root):
           await flush()
           const delta=(a,b)=>Math.max(...a.map((n,i)=>Math.abs(n-b[i])))
           const entry=[delta(start,rect(copy())),delta(pixels,rect(copy().firstChild)),
-            delta(start.slice(0,3),rect(detail()))]
+            delta(start.slice(0,3),shellBox())]
           await new Promise(requestAnimationFrame)
-          const midway=rect(copy()),shell=rect(detail())
+          const midway=rect(copy()),shell=shellBox()
           detail().querySelector('.close-detail').click()
           await flush()
-          return [...entry,delta(midway,rect(copy())),delta(shell,rect(detail()))]
+          return [...entry,delta(midway,rect(copy())),delta(shell,shellBox())]
         }""",
             change,
         )
@@ -643,7 +644,7 @@ def detail_edges(browser, url, app, root):
     panel = page.locator(".model-detail[open]")
     for hidden in (False, True):
         card.click()
-        expect(panel).to_have_css("transform", "none")
+        expect(panel.locator(".detail-plate")).to_have_css("transform", "none")
         expect(panel.locator(".hero img")).to_have_js_property("complete", True)
         if hidden:
             button(page, "编辑").click()

@@ -639,7 +639,7 @@ def detail_positions(page, mode):
         neighbor = page.locator(".grid article").first.bounding_box()
         page.mouse.click(c["x"], c["y"])
         expect(dialog).to_be_visible()
-        expect(dialog).to_have_css("transform", "none")
+        expect(dialog.locator(".detail-plate")).to_have_css("transform", "none")
         expect(dialog.locator(".hero img")).to_be_visible()
         expect(page.locator(".detail-shade")).to_have_css(
             "background-color", "rgba(0, 0, 0, 0.48)"
@@ -660,8 +660,15 @@ def detail_positions(page, mode):
           const observer=new MutationObserver(()=>{
             const copy=document.querySelector('.image-flight img')
             if(!copy)return
-            const r=copy.getBoundingClientRect()
-            window.returnPixels=[r.width-hero.naturalWidth*scale,r.height-hero.naturalHeight*scale]
+            // Compare bitmap dimensions in the crop's local axes. The screen
+            // bounding box also includes the four corners of the rotation.
+            const frame=copy.parentElement
+            const angle=parseFloat(getComputedStyle(frame).rotate)
+            const crop=new DOMMatrixReadOnly(getComputedStyle(frame).transform)
+            const bitmap=new DOMMatrixReadOnly(getComputedStyle(copy).transform)
+            const css=getComputedStyle(copy)
+            window.returnPixels=[parseFloat(css.width)*crop.a*bitmap.a-hero.naturalWidth*scale,
+              parseFloat(css.height)*crop.d*bitmap.d-hero.naturalHeight*scale,angle+2]
             observer.disconnect()
           })
           observer.observe(document.body,{childList:true})
@@ -674,7 +681,7 @@ def detail_positions(page, mode):
             page.locator(".detail-shade,.detail-source,.image-flight")
         ).to_have_count(0)
         diff = page.evaluate("window.returnPixels")
-        assert diff and max(map(abs, diff)) < 2, (c, diff)
+        assert diff and max(map(abs, diff[:2])) < 2 and abs(diff[2]) < 0.01, (c, diff)
         assert scroll.evaluate("e=>e.scrollTop") == before
         assert page.locator(".grid article").first.bounding_box() == neighbor
     assert len(set(positions)) == 5

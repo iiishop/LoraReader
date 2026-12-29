@@ -86,6 +86,11 @@ onBeforeUnmount(() => {
     @cancel.prevent="emit('close')"
     @click.self="outside"
   >
+    <div
+      v-if="kind === 'model-detail'"
+      class="detail-plate"
+      aria-hidden="true"
+    />
     <slot />
   </dialog>
 </template>
