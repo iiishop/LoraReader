@@ -131,7 +131,7 @@ def races(browser, url, root, other):
     # The application can finish a flight while Playwright is checking the
     # loading label. Count mutations in order, including same-task removals.
     page.evaluate("""()=>{
-      const trace=window.flights={starts:[],peak:0,live:0,released:false}
+      const trace=window.flights={starts:[],peak:0,live:0,released:false,reverse:[]}
       window.flightObserver=new MutationObserver(records=>{
         for(const record of records){
           for(const node of record.removedNodes){
@@ -171,18 +171,42 @@ def races(browser, url, root, other):
     with page.expect_request("**/previews?*"):
         mist(page)
     expect(page.get_by_text("正在读取预览")).to_be_visible()
-    page.wait_for_function("flights.starts.length > 0")
+    # Escape must reverse the decoded gallery cover even before the snapshot
+    # mounts a detail image. Record painted angles, not just DOM insertions.
+    page.wait_for_function("""()=>{
+      const flight=document.querySelector('.image-flight')
+      return flight && parseFloat(getComputedStyle(flight).rotate)<-0.55
+    }""")
+    page.evaluate("""()=>{
+      function sample(){
+        const frame=document.querySelector('.image-flight')
+        if(!frame)return
+        const angle=parseFloat(getComputedStyle(frame).rotate)
+        if(document.querySelector('.model-detail[open]')) flights.last=angle
+        else flights.reverse.push(angle)
+        requestAnimationFrame(sample)
+      }
+      sample()
+    }""")
+    page.keyboard.press("Escape")
+    expect(
+        page.locator(
+            ".model-detail,[popover],.image-flight,.flight-target,.detail-shade,.detail-source"
+        )
+    ).to_have_count(0)
+    trace = page.evaluate("flights")
+    reverse = trace["reverse"]
+    assert (
+        trace["starts"] == [first, first] and trace["peak"] == 1 and trace["live"] == 0
+    )
+    assert len(reverse) >= 2 and abs(reverse[0] - trace["last"]) < 0.5, trace
+    assert reverse[0] < -0.25 and abs(reverse[-1]) < 0.1, reverse
+    assert reverse == sorted(reverse), reverse
     # Fetch from the original library before switching, but only deliver the
     # response to the browser once the second detail is displaying its hero.
     assert len(held) == 1
     route = held.pop()
     response = route.fetch()
-    page.keyboard.press("Escape")
-    trace = page.evaluate("flights")
-    assert trace["starts"] == [first] and trace["peak"] == 1 and trace["live"] == 0
-    expect(
-        page.locator(".model-detail,[popover],.image-flight,.flight-target")
-    ).to_have_count(0)
     page.get_by_title("设置", exact=True).click()
     choose(page, other)
     # The previous gallery stays mounted until the new scan commits.
@@ -208,9 +232,9 @@ def races(browser, url, root, other):
     settle(page)
     expect(page.locator("[popover],.image-flight,.flight-target")).to_have_count(0)
     trace = page.evaluate("()=>{flightObserver.disconnect();return flights}")
-    assert trace["starts"] == [first, second]
+    assert trace["starts"] == [first, first, second]
     assert trace["peak"] == 1 and trace["live"] == 0
-    print("PASS one flight per library, peak 1, Escape cleanup, no late replay")
+    print("PASS pending Escape reversal, peak 1, cleanup, no late replay", len(reverse))
     expect(page.locator(".hero img")).to_have_attribute("src", selected)
     expect(page.locator(".model-detail")).to_contain_text("second")
     expect(page.locator(".model-detail")).not_to_contain_text("first")

@@ -21,12 +21,12 @@ export function canAnimate() {
 window.addEventListener(
   'keydown',
   (event) => {
-    // Reverse an in-progress pointer entrance before switching input policy.
+    // The decoded gallery cover can be flying before the detail image mounts.
     if (
       event.key === 'Escape' &&
       surface?.el.open &&
       surface.progress < 1 &&
-      surface.el.querySelector('.hero.flight-target img') &&
+      surface.el.querySelector('.hero.flight-target') &&
       (event.target as Element)?.closest?.('dialog') === surface.el
     )
       return
