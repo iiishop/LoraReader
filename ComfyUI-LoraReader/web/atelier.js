@@ -4,6 +4,8 @@ import {
   join,
   segments,
   splitScene,
+  mirrorsOriginal,
+  appendLegacy,
   markedTerms,
   resolve,
   layers,
@@ -832,7 +834,7 @@ function atelier(detail) {
       button(
         "本次追加所选衣词",
         () => {
-          d.original_positive = join(original, extra.join(", "));
+          appendLegacy(d, extra);
           legacyPending = false;
           changed("已追加衣词，原文保留");
         },
@@ -847,7 +849,7 @@ function atelier(detail) {
       }),
     );
     if (!split) return;
-    if (d.scene && d.scene !== original)
+    if (d.scene && !mirrorsOriginal(d))
       box.append(el("p", "独立手写场景将原样保留 · " + d.scene));
     const matches = layers(d),
       parts = segments(original),
@@ -861,7 +863,8 @@ function atelier(detail) {
     });
     box.append(
       button("确认拆分", () => {
-        d.scene = splitScene(original, d.scene, selected);
+        d.scene = splitScene(d, selected);
+        delete d.atelier_scene_mirror_length;
         d.preserve_original_prompt = false;
         d.prompt_mode = "separate";
         legacyPending = false;

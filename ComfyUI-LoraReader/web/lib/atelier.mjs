@@ -18,14 +18,30 @@ export function segments(value) {
   parts.push({ raw: value.slice(start), sep: "" });
   return parts;
 }
-// Legacy imports may mirror the frozen positive in scene, or carry an
-// independent handwritten scene. Only remove confirmed original segments.
-export function splitScene(original, scene, selected) {
+// Record the exact mirror boundary before the first append. Zero denotes
+// an independent scene, even if later appends happen to match its text.
+export function mirrorsOriginal(d) {
+  const length = d.atelier_scene_mirror_length ?? d.original_positive?.length;
+  return (
+    !!d.scene &&
+    length === d.scene.length &&
+    d.original_positive?.slice(0, length) === d.scene
+  );
+}
+
+export function appendLegacy(d, terms) {
+  d.atelier_scene_mirror_length = mirrorsOriginal(d) ? d.scene.length : 0;
+  d.original_positive = join(d.original_positive, terms.join(", "));
+}
+
+export function splitScene(d, selected) {
+  const original = d.original_positive ?? "";
+  const scene = mirrorsOriginal(d) ? "" : d.scene;
   const kept = segments(original).filter((_, i) => !selected.has(i));
   const remaining = kept
     .map((x, i) => x.raw + (i < kept.length - 1 ? x.sep : ""))
     .join("");
-  if (!scene || scene === original) return remaining;
+  if (!scene) return remaining;
   return remaining ? remaining + ", " + scene : scene;
 }
 

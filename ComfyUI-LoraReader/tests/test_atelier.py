@@ -96,7 +96,7 @@ def test_sidecar(tmp_path):
 def test_browser_projection():
     script = r"""
 import assert from 'node:assert/strict'
-import {splitScene, toggle, words, resolve, choices, wear, gesture, wheelSteps, costumes, cover, notes} from './web/lib/atelier.mjs'
+import {appendLegacy, splitScene, toggle, words, resolve, choices, wear, gesture, wheelSteps, costumes, cover, notes} from './web/lib/atelier.mjs'
 const d=JSON.parse(process.argv[1]), [row,locked]=d.rows
 const old=structuredClone(d)
 assert.deepEqual(words('red scarf，(red scarf:1.2), [a,b], {x,y}\nhi\\,you'),['red scarf','(red scarf:1.2)','[a,b]','{x,y}','hi\\,you'])
@@ -109,11 +109,25 @@ assert.equal(resolve(d).terms.get('silver hair').length,1)
 toggle(d,d.excluded_terms[0])
 assert.equal(resolve(d).terms.get('silver hair').length,2)
 const scene="  mist,  (orchard:1.2)  "
-assert.equal(splitScene("old, hero",scene,new Set()),"old, hero, "+scene)
-assert.equal(splitScene("old, hero",scene,new Set([1])),"old, "+scene)
-assert.equal(splitScene("old, hero","old, hero",new Set()),"old, hero")
-assert.equal(splitScene("old, hero","old, hero",new Set([1])),"old")
-assert.equal(splitScene("hero",scene,new Set([0])),scene)
+const split=(original_positive,scene,...indexes)=>splitScene({original_positive,scene},new Set(indexes))
+assert.equal(split("old, hero",scene),"old, hero, "+scene)
+assert.equal(split("old, hero",scene,1),"old, "+scene)
+assert.equal(split("old, hero","old, hero"),"old, hero")
+assert.equal(split("old, hero","old, hero",1),"old")
+assert.equal(split("hero",scene,0),scene)
+const reopen=d=>JSON.parse(JSON.stringify(d))
+const legacy={original_positive:"garden",scene:"garden"}
+appendLegacy(legacy,["wool"])
+assert.equal(splitScene(reopen(legacy),new Set([1])),"garden")
+const twice=reopen(legacy)
+appendLegacy(twice,["coat"])
+assert.equal(splitScene(reopen(twice),new Set([1,2])),"garden")
+assert.equal(splitScene(reopen(twice),new Set([2])),"garden, wool")
+twice.scene="orchard"
+assert.equal(splitScene(twice,new Set([1,2])),"garden, orchard")
+const independent={original_positive:"garden",scene:"garden, wool"}
+appendLegacy(independent,["wool"])
+assert.equal(splitScene(reopen(independent),new Set([1])),"garden, garden, wool")
 const [rain]=costumes([{name:"rain",prompt:"coat, alias, curls, blue eyes, pin",identity_words:["alias"],hair_words:["curls"],eye_words:["blue eyes"],marked:{custom:["pin"]}}])
 wear(d,row,rain,"both")
 const reopened=JSON.parse(JSON.stringify(row.costume))
@@ -253,6 +267,62 @@ def check_dialog(page, case):
         assert saved[0]["costume"]["name"] == "冬装"
 
 
+def check_gallery_text(page, case):
+    draft = example()
+    if case == "mode":
+        draft.update(
+            prompt_mode="legacy",
+            preserve_original_prompt=True,
+            original_positive=draft["scene"],
+        )
+    page.evaluate(
+        """draft=>{
+        window.saved=null
+        window.dispatchEvent(new CustomEvent("lorareader:open-library", {
+            cancelable:true, detail:{draft, mode:"replace",rowId:"b",apply:next=>window.saved=next}
+        }))
+    }""",
+        draft,
+    )
+    apply = page.locator("#apply")
+    dialog = page.locator("dialog.lr-atelier")
+
+    def open_atelier():
+        page.get_by_text("试衣间", exact=True).click()
+        dialog.locator(".fan button").first.wait_for()
+
+    open_atelier()
+    assert apply.is_disabled()
+    assert dialog.locator("footer .primary").is_disabled()
+    dialog.locator("footer").get_by_text("取消").click()
+    assert apply.is_disabled()
+    open_atelier()
+    if case == "mode":
+        dialog.get_by_text("拆分为分层配方").click()
+        dialog.get_by_text("确认拆分").click()
+    else:
+        dialog.locator("summary").filter(has_text="查看全部出处").click()
+        dialog.get_by_text("复制到手写区", exact=True).first.click()
+    dialog.get_by_text("更新图库草稿").click()
+    assert apply.is_enabled()
+    assert page.evaluate("saved") is None
+    if case == "cancel":
+        page.locator("#cancel").click()
+        assert page.evaluate("saved") is None
+        return
+    apply.click()
+    apply.wait_for(state="detached")
+    saved = page.evaluate("saved")
+    assert saved["rows"] == draft["rows"]
+    if case == "mode":
+        assert saved["scene"] == draft["scene"]
+        assert (
+            not saved["preserve_original_prompt"] and saved["prompt_mode"] == "separate"
+        )
+    else:
+        assert saved["scene"] == draft["scene"] + ", banxia"
+
+
 if __name__ == "__main__":
     # uv run --with playwright ComfyUI-LoraReader/tests/test_atelier.py
     from playwright.sync_api import sync_playwright
@@ -269,10 +339,20 @@ if __name__ == "__main__":
         page.route(
             "**/scripts/api.js",
             lambda route: route.fulfill(
-                content_type="text/javascript", body="export const api = {}"
+                content_type="text/javascript",
+                body="""export const api={fetchApi:async url=>Response.json(
+                url.endsWith("/gallery/models") ? ["Banxia","Rain"].map(name=>({name,key:name,images:0})) : {}
+                )}""",
             ),
         )
-        for file in ("atelier.js", "atelier.css", "lib/atelier.mjs"):
+        for file in (
+            "atelier.js",
+            "atelier.css",
+            "lib/atelier.mjs",
+            "gallery.js",
+            "gallery.css",
+            "lib/gallery-state.mjs",
+        ):
             page.route(
                 "**/web/" + file,
                 lambda route, *, file=file: route.fulfill(path=root / "web" / file),
@@ -282,4 +362,8 @@ if __name__ == "__main__":
         for case in ("drawer", "costume", "replace"):
             check_dialog(page, case)
             print(case, "passed")
+        page.evaluate("async () => {await import('/plugin/web/gallery.js')}")
+        for case in ("mode", "scene", "cancel"):
+            check_gallery_text(page, case)
+            print("gallery", case, "passed")
         browser.close()

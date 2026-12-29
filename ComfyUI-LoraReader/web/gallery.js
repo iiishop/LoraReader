@@ -178,7 +178,8 @@ function openLibrary({
   readerStatus,
 }) {
   const storeKey = storePrefix + "." + (api.user || "default");
-  const draft = structuredClone(source);
+  const baseline = JSON.stringify(source);
+  let draft = structuredClone(source);
   const root = element("div");
   document.body.append(root);
   const shadow = root.attachShadow({ mode: "open" });
@@ -518,8 +519,7 @@ function openLibrary({
     $("footer b").textContent = "当前组合　" + draft.rows.length;
     $("#counts").textContent =
       enabled + " 项启用　·　" + (draft.rows.length - enabled) + " 项停用";
-    $("#apply").disabled =
-      !ready || JSON.stringify(source.rows) === JSON.stringify(draft.rows);
+    $("#apply").disabled = !ready || baseline === JSON.stringify(draft);
     $("#filters").classList.toggle(
       "on",
       Object.values(state.filters).some(Boolean),
@@ -837,7 +837,7 @@ function openLibrary({
                   apply: async (next) => {
                     if (!dialog.open || busy || JSON.stringify(draft) !== base)
                       throw Error("图库草稿已变化，请重新打开试衣间");
-                    Object.assign(draft, structuredClone(next));
+                    draft = structuredClone(next);
                     refresh();
                   },
                 },
