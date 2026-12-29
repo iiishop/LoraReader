@@ -162,12 +162,18 @@
   position: relative;
   opacity: 1;
 }
-.model-detail:not([inert]) .hero[data-pending-hero]:not(.flight-target)::after {
-  content: '';
+.hero[data-pending-hero] canvas {
   position: absolute;
   inset: 0;
-  background: #0b0d0f var(--pending-cover) center / contain no-repeat;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0b0d0f;
   pointer-events: none;
+}
+.hero.flight-target canvas,
+.model-detail[inert] .hero canvas {
+  visibility: hidden;
 }
 .costume-fan {
   position: fixed;

@@ -48,6 +48,7 @@ import {
   canAnimate,
   detailDuration,
   capturePendingHero,
+  drawCover,
   motion,
   useFlight,
   type CardOrigin,
@@ -176,9 +177,14 @@ const pendingCover = computed(() =>
   initialUrl &&
   coverUrl.value === initialUrl &&
   validOrigin(true)
-    ? { '--pending-cover': 'url(' + JSON.stringify(initialUrl) + ')' }
+    ? origin
     : undefined,
 )
+const vPendingCover = {
+  mounted(canvas: HTMLCanvasElement) {
+    if (origin && !drawCover(canvas, origin)) canvas.hidden = true
+  },
+}
 const costumes = computed(() =>
   readCostumes(current.value.config.costumes, items.value),
 )
@@ -854,7 +860,6 @@ defineExpose({ close, key })
         <button
           ref="slot"
           class="hero"
-          :style="pendingCover"
           :data-pending-hero="pendingCover ? true : undefined"
           :disabled="locked || uncertain || !data || (!!outfit && !shown)"
           :title="shown ? '查看大图' : !outfit && data ? '添加预览' : undefined"
@@ -884,6 +889,7 @@ defineExpose({ close, key })
                   : '暂无预览 · 点击添加'
             }}
           </template>
+          <canvas v-if="pendingCover" v-pending-cover aria-hidden="true" />
         </button>
         <div v-show="!outfit">
           <div class="row" v-if="picture" v-show="!editing">

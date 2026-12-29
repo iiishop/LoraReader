@@ -400,13 +400,13 @@ function mix(a: number, b: number, t: number) {
 // uniform, including during a cover/contain change, without painting clip-path.
 function morph(
   frame: HTMLElement,
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   a: Box,
   b: Box,
   start: number,
   end: number,
   t: number,
-  natural = img,
+  natural: HTMLImageElement,
 ) {
   const sx = mix(a.width / b.width, 1, t),
     sy = mix(a.height / b.height, 1, t)
@@ -477,7 +477,15 @@ function animate(
 
 type Shot = { image: HTMLImageElement; box: Box; scale: number; key: string }
 let flying:
-  | { frame: HTMLElement; detail: boolean; shot: Shot; tween: gsap.core.Tween }
+  | {
+      frame: HTMLElement
+      image: HTMLImageElement | HTMLCanvasElement
+      detail: boolean
+      shot: Shot
+      tween: gsap.core.Tween
+      returning?: Shot
+      reused?: boolean
+    }
   | undefined
 export function stopFlight() {
   flying?.tween.kill()
@@ -547,9 +555,53 @@ export function capture(
   }
   return { image, key, box: visible, scale }
 }
+// A new <img> can be blank for several paints even with an identical URL.
+// Snapshot only the decoded detail cover, once, bounded independently of
+// file resolution. The inspector continues to use its full-size image.
+export function drawCover(canvas: HTMLCanvasElement, source: HTMLImageElement) {
+  const w = source.naturalWidth,
+    h = source.naturalHeight
+  if (!w || !h) return false
+  const scale = Math.min(1, 2048 / Math.max(w, h))
+  canvas.width = Math.max(1, Math.round(w * scale))
+  canvas.height = Math.max(1, Math.round(h * scale))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return false
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
+  return true
+}
+function flightImage(source: HTMLImageElement, detail: boolean) {
+  if (detail) {
+    const canvas = document.createElement('canvas')
+    if (drawCover(canvas, source)) return canvas
+  }
+  const image = new Image()
+  image.src = source.src
+  return image
+}
+// Keep the decoded popover alive across Detail disposal and Gallery.restore.
+// The exact captured box identifies this flight even across same-name imports.
+// If restore is superseded or cannot verify a target, release the paused tween.
+export function holdReturn(shot?: Shot) {
+  const active = flying
+  if (
+    !shot ||
+    !active?.detail ||
+    active.shot.box !== shot.box ||
+    active.frame.parentElement !== document.body
+  )
+    return
+  active.returning = shot
+  active.tween.pause()
+  return () => {
+    if (flying === active) active.tween.kill()
+  }
+}
 export function useFlight() {
   let own: gsap.core.Tween | undefined
-  const stop = () => own?.kill()
+  const stop = () => {
+    if (own && !(flying?.tween === own && flying.returning)) own.kill()
+  }
   onScopeDispose(stop)
   function fly(
     shot: Shot | undefined,
@@ -557,33 +609,37 @@ export function useFlight() {
     duration: number,
     toFit: Fit = 'contain',
   ) {
-    stopFlight()
-    if (!shot || !to?.isConnected || !canAnimate()) return
+    if (!shot || !to?.isConnected || !canAnimate()) return stopFlight()
     const hero = to.closest('.model-detail .hero')
     const full = hero ? heroBox(to) : to.getBoundingClientRect()
     const b = full instanceof DOMRect ? clipped(to, full) : full
     if (!b.width || !b.height || b.top + b.height <= 0 || b.top >= innerHeight)
-      return
-    const frame = document.createElement('div')
-    const image = new Image()
-    image.setAttribute('aria-hidden', 'true')
-    image.style.pointerEvents = 'none'
-    image.src = shot.image.src
-    image.style.objectFit = 'fill'
-    frame.className = 'image-flight'
-    frame.setAttribute('aria-hidden', 'true')
+      return stopFlight()
+    const previous = flying?.returning === shot ? flying : undefined
+    if (previous) previous.reused = true
+    stopFlight()
+    const frame = previous?.frame ?? document.createElement('div')
+    const detail = to.classList.contains('hero') || !!to.closest('.grid')
+    const image = previous?.image ?? flightImage(shot.image, detail)
     Object.assign(frame.style, {
       width: b.width + 'px',
       height: b.height + 'px',
       left: b.left + 'px',
       top: b.top + 'px',
     })
-    frame.append(image)
-    if (typeof frame.showPopover === 'function') {
-      frame.popover = 'manual'
-      document.body.append(frame)
-      frame.showPopover()
-    } else (to.closest('dialog') ?? document.body).append(frame)
+    if (!previous) {
+      image.setAttribute('aria-hidden', 'true')
+      image.style.pointerEvents = 'none'
+      image.style.objectFit = 'fill'
+      frame.className = 'image-flight'
+      frame.setAttribute('aria-hidden', 'true')
+      frame.append(image)
+      if (typeof frame.showPopover === 'function') {
+        frame.popover = 'manual'
+        document.body.append(frame)
+        frame.showPopover()
+      } else (to.closest('dialog') ?? document.body).append(frame)
+    }
     to.classList.add('flight-target')
     const end = fit(full, shot.image, toFit)
     const scroll = to.closest('.scroll,.drawer')
@@ -606,14 +662,15 @@ export function useFlight() {
         ),
       () => {
         scroll?.removeEventListener('scroll', onScroll)
-        frame.remove()
+        if (flying?.frame !== frame || !flying.reused) frame.remove()
         to.classList.remove('flight-target')
         if (flying?.frame === frame) flying = undefined
       },
     )
     flying = {
       frame,
-      detail: !!hero || !!to.closest('.grid'),
+      image,
+      detail,
       shot: moving,
       tween: own,
     }
@@ -737,7 +794,7 @@ export function flipVisible(
           const dx = (a.left - b.left) * (1 - t),
             dy = (a.top - b.top) * (1 - t)
           card.style.transform = 'translate(' + dx + 'px,' + dy + 'px)'
-          morph(frame, img, local, b, start, scale, t)
+          morph(frame, img, local, b, start, scale, t, img)
           for (const el of caption)
             el.style.transform =
               'translateY(' + (a.height - b.height) * (1 - t) + 'px)'

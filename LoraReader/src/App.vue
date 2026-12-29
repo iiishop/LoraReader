@@ -9,6 +9,7 @@ import {
 } from 'vue'
 import { FolderOpen, RefreshCw, Menu, Loader } from 'lucide-vue-next'
 import {
+  holdReturn,
   leaveDetail,
   returnDuration,
   type CardOrigin,
@@ -231,7 +232,8 @@ function close(index: number, shot?: ReturnType<typeof capture>) {
     selection.value = undefined
     return
   }
-  returning = restore(index, shot)
+  const release = holdReturn(shot)
+  returning = restore(index, shot).finally(release)
 }
 async function retire(el: Element, done: () => void) {
   const target = returning

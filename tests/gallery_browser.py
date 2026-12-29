@@ -132,6 +132,13 @@ def races(browser, url, root, other):
     # loading label. Count mutations in order, including same-task removals.
     page.evaluate("""()=>{
       const trace=window.flights={starts:[],peak:0,live:0,released:false,reverse:[]}
+      const sources=new WeakMap()
+      const draw=CanvasRenderingContext2D.prototype.drawImage
+      CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+        sources.set(this.canvas,source.currentSrc)
+        return draw.call(this,source,...args)
+      }
+      window.restoreDraw=()=>{CanvasRenderingContext2D.prototype.drawImage=draw}
       window.flightObserver=new MutationObserver(records=>{
         for(const record of records){
           for(const node of record.removedNodes){
@@ -139,9 +146,9 @@ def races(browser, url, root, other):
           }
           for(const node of record.addedNodes){
             if(!node.matches?.('.image-flight')) continue
-            const images=node.querySelectorAll('img')
+            const images=node.querySelectorAll('img,canvas')
             trace.starts.push({
-              src:images[0]?.src,
+              src:sources.get(images[0]) ?? images[0]?.src,
               count:images.length,
               hidden:node.getAttribute('aria-hidden'),
               pointer:getComputedStyle(node).pointerEvents,
@@ -167,6 +174,8 @@ def races(browser, url, root, other):
         }
 
     first = expected_flight()
+    reloads = []
+    page.route(lambda url: url == first["src"], reloads.append)
     page.route("**/previews?*", held.append, times=1)
     with page.expect_request("**/previews?*"):
         mist(page)
@@ -178,9 +187,15 @@ def races(browser, url, root, other):
       return flight && parseFloat(getComputedStyle(flight).rotate)<-0.55
     }""")
     page.evaluate("""()=>{
+      const cover=document.querySelector('.image-flight canvas')
+      flights.continuous=true
       function sample(){
         const frame=document.querySelector('.image-flight')
         if(!frame)return
+        // A replacement image can leave a blank frame despite a continuous angle.
+        flights.continuous &&= !!cover && frame.firstElementChild===cover &&
+          cover.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+          cover.getContext('2d').getImageData(cover.width/2,cover.height/2,1,1).data[3]===255
         const angle=parseFloat(getComputedStyle(frame).rotate)
         if(document.querySelector('.model-detail[open]')) flights.last=angle
         else flights.reverse.push(angle)
@@ -196,9 +211,9 @@ def races(browser, url, root, other):
     ).to_have_count(0)
     trace = page.evaluate("flights")
     reverse = trace["reverse"]
-    assert (
-        trace["starts"] == [first, first] and trace["peak"] == 1 and trace["live"] == 0
-    )
+    assert not reloads, "The decoded cover should not require a second request"
+    assert trace["continuous"], trace
+    assert trace["starts"] == [first] and trace["peak"] == 1 and trace["live"] == 0
     assert len(reverse) >= 2 and abs(reverse[0] - trace["last"]) < 0.5, trace
     assert reverse[0] < -0.25 and abs(reverse[-1]) < 0.1, reverse
     assert reverse == sorted(reverse), reverse
@@ -231,8 +246,10 @@ def races(browser, url, root, other):
         route.fulfill(response=response)
     settle(page)
     expect(page.locator("[popover],.image-flight,.flight-target")).to_have_count(0)
-    trace = page.evaluate("()=>{flightObserver.disconnect();return flights}")
-    assert trace["starts"] == [first, first, second]
+    trace = page.evaluate(
+        "()=>{flightObserver.disconnect();restoreDraw();return flights}"
+    )
+    assert trace["starts"] == [first, second]
     assert trace["peak"] == 1 and trace["live"] == 0
     print("PASS pending Escape reversal, peak 1, cleanup, no late replay", len(reverse))
     expect(page.locator(".hero img")).to_have_attribute("src", selected)
@@ -537,7 +554,7 @@ def keyboard_layout(browser, url, app, root):
     page.evaluate("""()=>{
         window.moved=0
         const sample=()=>{
-          if (document.querySelector('img[aria-hidden=true]') ||
+          if (document.querySelector('.image-flight,img[aria-hidden=true]') ||
               [...document.querySelectorAll('.model-detail')].some(el=>getComputedStyle(el).transform!=='none'))
               window.moved++
           requestAnimationFrame(sample)

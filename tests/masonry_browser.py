@@ -658,7 +658,7 @@ def detail_positions(page, mode):
           const scale=Math.min(hero.width/hero.naturalWidth,hero.height/hero.naturalHeight)
           window.returnPixels=null
           const observer=new MutationObserver(()=>{
-            const copy=document.querySelector('.image-flight img')
+            const copy=document.querySelector('.image-flight canvas')
             if(!copy)return
             // Compare bitmap dimensions in the crop's local axes. The screen
             // bounding box also includes the four corners of the rotation.

@@ -133,7 +133,10 @@ def late(page):
     with page.expect_request("**/previews?*"):
         page.locator(".grid .card").first.click()
     expect(page.locator(".image-flight")).to_have_count(0)
-    expect(page.locator(".hero[data-pending-hero]")).to_be_visible()
+    cover = page.locator(".hero[data-pending-hero] canvas")
+    expect(cover).to_be_visible()
+    assert cover.evaluate("""c => c.getContext('2d')
+        .getImageData(c.width/2,c.height/2,1,1).data[3] === 255""")
     expect(page.locator(".costume-fan")).to_have_count(0)
     trace(page)
     held[0].continue_()
