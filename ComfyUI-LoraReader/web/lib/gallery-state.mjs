@@ -84,10 +84,32 @@ export function makeRow(model, previous, keep) {
     "sha256",
     "reader_rel_path",
     "costume",
+    "costume_words",
+    "costumes",
+    "copied_costume",
+    "extra_triggers",
     "preferred_weight_hint",
   ])
     delete row[field];
   return row;
+}
+
+// Show even dormant bindings: a copied costume can mask legacy words.
+export function removedBindings(row) {
+  const fields = [
+    ["衣装", row.costume?.prompt || row.costume?.name],
+    ["衣装词", row.costume_words],
+    ["已复制衣装", row.copied_costume?.prompt || row.copied_costume?.name],
+    [
+      "衣装列表",
+      Array.isArray(row.costumes) &&
+        row.costumes.map((c) => c?.name || c?.prompt || c),
+    ],
+    ["补充词", row.extra_triggers],
+  ];
+  return fields
+    .filter(([, value]) => value && String(value).trim())
+    .map(([label, value]) => label + "　− " + String(value));
 }
 
 export function reorder(rows, from, to) {

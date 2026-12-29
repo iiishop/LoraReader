@@ -4,6 +4,7 @@ import {
   matches,
   makeRow,
   replacementSession,
+  removedBindings,
   hasManualWords,
   reorder,
   removeSelected,
@@ -755,6 +756,10 @@ function openLibrary({
                 (String(candidate.trigger_words || "") || "无"),
         ),
       );
+      if (enabled) {
+        for (const removal of removedBindings(target))
+          diff.append(element("div", "", removal));
+      }
       const label = element("label", "", "沿用原值");
       const check = element("input");
       check.type = "checkbox";

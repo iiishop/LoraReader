@@ -136,3 +136,32 @@ test("keep is isolated by registered name and scoped to one replacement", () => 
   assert.equal(rows[0].strength_clip, 0.8);
   assert.equal(replacementSession(original).derive(b, rows).keep, false);
 });
+
+test("replacement drops model-bound words without mutating manual input or extensions", () => {
+  const original = {
+    row_id: "stable",
+    name: "old",
+    trigger_source: "manual",
+    trigger_words: "literal, text",
+    extension: { keep: true },
+    costume: { prompt: "old" },
+    costume_words: "legacy",
+    costumes: [{ name: "old" }],
+    copied_costume: { prompt: "copy" },
+    extra_triggers: ["extra"],
+  };
+  const before = structuredClone(original);
+  const next = makeRow({ name: "new", words: "auto" }, original, true);
+  for (const field of [
+    "costume",
+    "costume_words",
+    "costumes",
+    "copied_costume",
+    "extra_triggers",
+  ])
+    assert.ok(!(field in next));
+  assert.equal(next.trigger_words, original.trigger_words);
+  assert.deepEqual(next.extension, original.extension);
+  assert.equal(next.row_id, original.row_id);
+  assert.deepEqual(original, before);
+});
