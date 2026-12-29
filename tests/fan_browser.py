@@ -501,6 +501,7 @@ def check(browser, root, state):
         for name in ["Cove", "Orbit"]:
             page.locator(f'.card[title="A/{name}.safetensors"]').click()
             expect(card).to_be_in_viewport()
+            expect(fan).not_to_have_class(re.compile(r"\bspreading\b"))
             settle(page)
             panel = page.locator(".drawer").bounding_box()
             box = fan.bounding_box()

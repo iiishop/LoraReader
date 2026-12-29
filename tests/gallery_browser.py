@@ -131,7 +131,14 @@ def races(browser, url, root, other):
     # The application can finish a flight while Playwright is checking the
     # loading label. Count mutations in order, including same-task removals.
     page.evaluate("""()=>{
-      const trace=window.flights={starts:[],peak:0,live:0,released:false}
+      const trace=window.flights={starts:[],peak:0,live:0,released:false,reverse:[]}
+      const sources=new WeakMap()
+      const draw=CanvasRenderingContext2D.prototype.drawImage
+      CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+        sources.set(this.canvas,source.currentSrc)
+        return draw.call(this,source,...args)
+      }
+      window.restoreDraw=()=>{CanvasRenderingContext2D.prototype.drawImage=draw}
       window.flightObserver=new MutationObserver(records=>{
         for(const record of records){
           for(const node of record.removedNodes){
@@ -139,9 +146,9 @@ def races(browser, url, root, other):
           }
           for(const node of record.addedNodes){
             if(!node.matches?.('.image-flight')) continue
-            const images=node.querySelectorAll('img')
+            const images=node.querySelectorAll('img,canvas')
             trace.starts.push({
-              src:images[0]?.src,
+              src:sources.get(images[0]) ?? images[0]?.src,
               count:images.length,
               hidden:node.getAttribute('aria-hidden'),
               pointer:getComputedStyle(node).pointerEvents,
@@ -167,22 +174,54 @@ def races(browser, url, root, other):
         }
 
     first = expected_flight()
+    reloads = []
+    page.route(lambda url: url == first["src"], reloads.append)
     page.route("**/previews?*", held.append, times=1)
     with page.expect_request("**/previews?*"):
         mist(page)
     expect(page.get_by_text("正在读取预览")).to_be_visible()
-    page.wait_for_function("flights.starts.length > 0")
+    # Escape must reverse the decoded gallery cover even before the snapshot
+    # mounts a detail image. Record painted angles, not just DOM insertions.
+    page.wait_for_function("""()=>{
+      const flight=document.querySelector('.image-flight')
+      return flight && parseFloat(getComputedStyle(flight).rotate)<-0.55
+    }""")
+    page.evaluate("""()=>{
+      const cover=document.querySelector('.image-flight canvas')
+      flights.continuous=true
+      function sample(){
+        const frame=document.querySelector('.image-flight')
+        if(!frame)return
+        // A replacement image can leave a blank frame despite a continuous angle.
+        flights.continuous &&= !!cover && frame.firstElementChild===cover &&
+          cover.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+          cover.getContext('2d').getImageData(cover.width/2,cover.height/2,1,1).data[3]===255
+        const angle=parseFloat(getComputedStyle(frame).rotate)
+        if(document.querySelector('.model-detail[open]')) flights.last=angle
+        else flights.reverse.push(angle)
+        requestAnimationFrame(sample)
+      }
+      sample()
+    }""")
+    page.keyboard.press("Escape")
+    expect(
+        page.locator(
+            ".model-detail,[popover],.image-flight,.flight-target,.detail-shade,.detail-source"
+        )
+    ).to_have_count(0)
+    trace = page.evaluate("flights")
+    reverse = trace["reverse"]
+    assert not reloads, "The decoded cover should not require a second request"
+    assert trace["continuous"], trace
+    assert trace["starts"] == [first] and trace["peak"] == 1 and trace["live"] == 0
+    assert len(reverse) >= 2 and abs(reverse[0] - trace["last"]) < 0.5, trace
+    assert reverse[0] < -0.25 and abs(reverse[-1]) < 0.1, reverse
+    assert reverse == sorted(reverse), reverse
     # Fetch from the original library before switching, but only deliver the
     # response to the browser once the second detail is displaying its hero.
     assert len(held) == 1
     route = held.pop()
     response = route.fetch()
-    page.keyboard.press("Escape")
-    trace = page.evaluate("flights")
-    assert trace["starts"] == [first] and trace["peak"] == 1 and trace["live"] == 0
-    expect(
-        page.locator(".model-detail,[popover],.image-flight,.flight-target")
-    ).to_have_count(0)
     page.get_by_title("设置", exact=True).click()
     choose(page, other)
     # The previous gallery stays mounted until the new scan commits.
@@ -207,10 +246,12 @@ def races(browser, url, root, other):
         route.fulfill(response=response)
     settle(page)
     expect(page.locator("[popover],.image-flight,.flight-target")).to_have_count(0)
-    trace = page.evaluate("()=>{flightObserver.disconnect();return flights}")
+    trace = page.evaluate(
+        "()=>{flightObserver.disconnect();restoreDraw();return flights}"
+    )
     assert trace["starts"] == [first, second]
     assert trace["peak"] == 1 and trace["live"] == 0
-    print("PASS one flight per library, peak 1, Escape cleanup, no late replay")
+    print("PASS pending Escape reversal, peak 1, cleanup, no late replay", len(reverse))
     expect(page.locator(".hero img")).to_have_attribute("src", selected)
     expect(page.locator(".model-detail")).to_contain_text("second")
     expect(page.locator(".model-detail")).not_to_contain_text("first")
@@ -513,7 +554,7 @@ def keyboard_layout(browser, url, app, root):
     page.evaluate("""()=>{
         window.moved=0
         const sample=()=>{
-          if (document.querySelector('img[aria-hidden=true]') ||
+          if (document.querySelector('.image-flight,img[aria-hidden=true]') ||
               [...document.querySelectorAll('.model-detail')].some(el=>getComputedStyle(el).transform!=='none'))
               window.moved++
           requestAnimationFrame(sample)
@@ -609,6 +650,7 @@ def detail_edges(browser, url, app, root):
           const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve()}
           const copy=()=>document.querySelector('.image-flight')
           const detail=()=>document.querySelector('.model-detail')
+          const shellBox=()=>rect(detail().querySelector('.detail-plate'))
           if(change==='density'){
             const density=document.querySelector('[aria-label="列密度"]')
             density.value='紧凑'
@@ -622,12 +664,12 @@ def detail_edges(browser, url, app, root):
           await flush()
           const delta=(a,b)=>Math.max(...a.map((n,i)=>Math.abs(n-b[i])))
           const entry=[delta(start,rect(copy())),delta(pixels,rect(copy().firstChild)),
-            delta(start.slice(0,3),rect(detail()))]
+            delta(start.slice(0,3),shellBox())]
           await new Promise(requestAnimationFrame)
-          const midway=rect(copy()),shell=rect(detail())
+          const midway=rect(copy()),shell=shellBox()
           detail().querySelector('.close-detail').click()
           await flush()
-          return [...entry,delta(midway,rect(copy())),delta(shell,rect(detail()))]
+          return [...entry,delta(midway,rect(copy())),delta(shell,shellBox())]
         }""",
             change,
         )
@@ -643,7 +685,7 @@ def detail_edges(browser, url, app, root):
     panel = page.locator(".model-detail[open]")
     for hidden in (False, True):
         card.click()
-        expect(panel).to_have_css("transform", "none")
+        expect(panel.locator(".detail-plate")).to_have_css("transform", "none")
         expect(panel.locator(".hero img")).to_have_js_property("complete", True)
         if hidden:
             button(page, "编辑").click()

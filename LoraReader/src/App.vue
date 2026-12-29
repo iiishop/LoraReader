@@ -9,7 +9,9 @@ import {
 } from 'vue'
 import { FolderOpen, RefreshCw, Menu, Loader } from 'lucide-vue-next'
 import {
+  holdReturn,
   leaveDetail,
+  returnDuration,
   type CardOrigin,
   vReflow,
   exitAt,
@@ -230,7 +232,8 @@ function close(index: number, shot?: ReturnType<typeof capture>) {
     selection.value = undefined
     return
   }
-  returning = restore(index, shot)
+  const release = holdReturn(shot)
+  returning = restore(index, shot).finally(release)
 }
 async function retire(el: Element, done: () => void) {
   const target = returning
@@ -262,7 +265,7 @@ async function restore(index: number, shot?: ReturnType<typeof capture>) {
     target &&
     shot?.key === target.url
   ) {
-    flight.fly(shot, target.image, 0.2, target.fit)
+    flight.fly(shot, target.image, returnDuration, target.fit)
     return target.image.closest<HTMLElement>('.card') ?? undefined
   }
 }

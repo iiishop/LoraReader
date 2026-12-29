@@ -14,7 +14,7 @@ import { library } from '../stores/library'
 import { mergePrompt, type Costume } from '../utils/costumes'
 
 import Copy from './Copy.vue'
-import { motion, canAnimate } from '../composables/motion'
+import { settleFan, spreadFan } from '../composables/motion'
 
 const props = defineProps<{
   rows: Costume[]
@@ -24,7 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{ open: [index: number, source: HTMLElement] }>()
 const selected = defineModel<number>('selected', { required: true })
 const center = computed(() => (props.rows[selected.value] ? selected.value : 0))
-const entering = ref(canAnimate())
+
 const root = ref<HTMLElement>()
 const side = ref(1)
 const left = ref(0)
@@ -52,9 +52,6 @@ const cards = computed(() => {
         d,
         src: src && !broken.value.has(src) ? src : undefined,
         style: {
-          '--enter-x': -side.value * size.value * 0.65 + 'px',
-          '--enter-y': -d * size.value * 0.6 + 'px',
-          '--delay': depth * 36 + 'ms',
           '--gap': d > 0 ? 'var(--reserved,0px)' : '0px',
           translate:
             drag.value?.i === i ? dx.value + 'px var(--gap)' : '0px var(--gap)',
@@ -185,6 +182,7 @@ defineExpose({ focusCard })
 let restoring = false
 function layout() {
   cancel()
+  if (root.value) settleFan(root.value)
   const active = root.value?.querySelector<HTMLElement>('.fan-card:focus')
   const dialog = root.value!.closest('dialog')!
   const right = innerWidth - dialog.offsetLeft - dialog.offsetWidth
@@ -292,8 +290,7 @@ function down(e: PointerEvent, i: number) {
   pulledBack.value = false
   payload.value = ''
   const button = e.currentTarget as HTMLElement
-  motion(button, {}, 0)
-  entering.value = false
+  if (root.value) settleFan(root.value)
   pressed = e.pointerId
   button.setPointerCapture(e.pointerId)
   moved = false
@@ -347,6 +344,9 @@ function escape(e: KeyboardEvent) {
 let positionObserver: MutationObserver
 onMounted(() => {
   layout()
+  nextTick(() => {
+    if (root.value) spreadFan(root.value)
+  })
   // mountDetail reanchors twice on resize, including the next frame after
   // gallery reflow. Follow both writes without measuring GSAP transforms.
   const dialog = root.value!.closest('dialog')!
@@ -379,7 +379,7 @@ watch(center, () => {
   cancel()
   payload.value = ''
   empty.value = false
-  entering.value = false
+  if (root.value) settleFan(root.value)
 })
 onBeforeUnmount(() => {
   positionObserver.disconnect()
@@ -396,8 +396,7 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="costume-fan"
-    :class="{ entering, inline }"
-    @keydown="entering = false"
+    :class="{ inline }"
     aria-label="滚动挑选服装"
     :style="{
       left: left + 'px',

@@ -46,6 +46,9 @@ import {
 import { useLatest } from '../composables/latest'
 import {
   canAnimate,
+  detailDuration,
+  capturePendingHero,
+  drawCover,
   motion,
   useFlight,
   type CardOrigin,
@@ -137,6 +140,7 @@ const flight = useFlight()
 const version = revision.value
 const initial = model.covers[props.initial]
 const origin = props.origin?.image
+const waitingForHero = ref(true)
 const initialUrl = initial && photo(initial, id, version)
 function validOrigin(opening = false) {
   const scroll = origin?.closest<HTMLElement>('.scroll')
@@ -164,6 +168,23 @@ const coverUrl = computed(() => {
   return photo(cover, id, version)
 })
 
+// Keep the already decoded card visible while the snapshot or its digest URL
+// is loading. A reactive class binding would erase the flight's target class.
+const pendingCover = computed(() =>
+  waitingForHero.value &&
+  !error.value &&
+  !outfit.value &&
+  initialUrl &&
+  coverUrl.value === initialUrl &&
+  validOrigin(true)
+    ? origin
+    : undefined,
+)
+const vPendingCover = {
+  mounted(canvas: HTMLCanvasElement) {
+    if (origin && !drawCover(canvas, origin)) canvas.hidden = true
+  },
+}
 const costumes = computed(() =>
   readCostumes(current.value.config.costumes, items.value),
 )
@@ -193,6 +214,7 @@ const shown = computed(() =>
     : selectedPicture.value,
 )
 function imageFailed() {
+  waitingForHero.value = false
   flight.stop()
   if (outfit.value) failedPreview.value = shown.value?.url
 }
@@ -405,18 +427,13 @@ function close() {
         picture.value &&
         img.getAttribute('src') === photo(picture.value.url, id)
       ) {
-        shot = currentFlight(coverUrl.value)
-        if (!shot) {
-          shot = capture(img, coverUrl.value)
-          // Keep the visible crop, but measure contain pixels before rotation.
-          // A tilted bounding rect includes empty space at all four corners.
-          if (shot)
-            shot.scale = Math.min(
-              img.clientWidth / img.naturalWidth,
-              img.clientHeight / img.naturalHeight,
-            )
-        }
-      } else if (loading.value) shot = currentFlight(coverUrl.value)
+        shot = currentFlight(coverUrl.value) ?? capture(img, coverUrl.value)
+      }
+      if (!shot && pendingCover.value && slot.value && origin) {
+        shot =
+          currentFlight(coverUrl.value) ??
+          capturePendingHero(slot.value, origin, coverUrl.value)
+      }
     }
     emit('close', index.value, shot)
   })
@@ -690,7 +707,10 @@ watch(picture, (_, old, onCleanup) => {
       if (!returningCover.complete) returningCover.removeAttribute('src')
     })
   }
-  if (old || coverUrl.value !== initialUrl) stopFlight()
+  if (old || coverUrl.value !== initialUrl) {
+    waitingForHero.value = false
+    stopFlight()
+  }
   // scrollIntoView would also scroll the dialog while its shell expands.
   nextTick(() => {
     const row = strip.value
@@ -726,10 +746,7 @@ onMounted(async () => {
     initialUrl === coverUrl.value &&
     slot.value.closest('dialog')?.open
   ) {
-    // The shared flight measures the axis-aligned destination slot.
-    slot.value.style.rotate = 'none'
-    flight.fly(props.origin?.shot, slot.value, 0.24)
-    slot.value.style.removeProperty('rotate')
+    flight.fly(props.origin?.shot, slot.value, detailDuration)
   }
   await pending
   if (!picture.value) flight.stop()
@@ -843,6 +860,7 @@ defineExpose({ close, key })
         <button
           ref="slot"
           class="hero"
+          :data-pending-hero="pendingCover ? true : undefined"
           :disabled="locked || uncertain || !data || (!!outfit && !shown)"
           :title="shown ? '查看大图' : !outfit && data ? '添加预览' : undefined"
           @click="shown ? (stopZoom(), (viewer = true)) : file?.click()"
@@ -855,6 +873,7 @@ defineExpose({ close, key })
             :src="photo(shown.url, id)"
             :alt="shown.filename"
             @error="imageFailed"
+            @load="waitingForHero = false"
           />
           <template v-else-if="outfit">{{
             outfit.previews.length
@@ -870,6 +889,7 @@ defineExpose({ close, key })
                   : '暂无预览 · 点击添加'
             }}
           </template>
+          <canvas v-if="pendingCover" v-pending-cover aria-hidden="true" />
         </button>
         <div v-show="!outfit">
           <div class="row" v-if="picture" v-show="!editing">

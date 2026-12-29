@@ -473,7 +473,8 @@ dialog,
 .cover small {
   color: var(--accent);
 }
-img {
+img,
+.image-flight canvas {
   display: block;
   width: 100%;
   height: 100%;
