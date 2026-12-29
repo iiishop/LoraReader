@@ -65,9 +65,11 @@ def parse_snapshot(raw):
         not isinstance(doc, dict)
         or type(doc.get("schema_version")) is not int
         or doc["schema_version"] != SCHEMA_VERSION
-        or doc.get("engine") != "native"
+        or doc.get("engine") not in ("native", "naiba_visual")
     ):
-        raise ValueError("Unsupported LoraReader version or engine")
+        raise ValueError(
+            "Unsupported LoraReader version or engine · 请切换引擎或返回原节点"
+        )
     if not isinstance(doc.get("rows"), list):
         raise TypeError("Expected ordered rows")
     for i, row in enumerate(doc["rows"], 1):
@@ -118,7 +120,7 @@ def make_take(
                     "effective_c": r["effective_clip"],
                     "emits_words": r["emits_words"],
                     "costume_source": r["costume_source"],
-                    "schedule_active": False,
+                    "schedule_active": r.get("schedule_active", False),
                 }
             )
     return {

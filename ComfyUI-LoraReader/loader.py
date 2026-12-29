@@ -6,8 +6,10 @@ from functools import lru_cache
 from pathlib import Path
 
 if __package__:
+    from . import naiba_adapter as adapter
     from .schema import encode, join, make_take, parse_snapshot, relative, text, words
 else:
+    import naiba_adapter as adapter
     from schema import encode, join, make_take, parse_snapshot, relative, text, words
 
 
@@ -62,12 +64,13 @@ def prepare(doc, model, clip):
         if not key or key in ids or type(row["enabled"]) is not bool:
             raise ValueError(f"{label}: invalid row")
         ids.add(key)
-        if row.get("strength_schedule") is not None:
-            raise ValueError(f"{label}: native loader cannot execute schedules")
+        curve = adapter.scheduled(row)
+        if curve and model is None:
+            raise ValueError("VisualLoRALoader 曲线需要连接 MODEL")
         m, c = row["strength_model"], row["strength_clip"]
         if any(type(x) not in (float, int) or not -100 <= x <= 100 for x in (m, c)):
             raise ValueError(f"{label}: M/C must be finite in [-100,100]")
-        active = row["enabled"] and bool(m or c)
+        active = row["enabled"] and bool(m or c or curve)
         em = m if active and model is not None else 0
         ec = c if active and clip is not None else 0
         warnings = []
@@ -75,7 +78,7 @@ def prepare(doc, model, clip):
         if sha and not re.fullmatch("[0-9a-f]{64}", text(sha)):
             raise ValueError(f"{label}: invalid SHA256")
         if row["enabled"]:
-            if active and not only and not (em or ec):
+            if active and not only and not (em or ec or curve):
                 raise ValueError(f"{label}: weight only on disconnected port")
             actual = bind(name, names)
             if sha != actual:
@@ -90,6 +93,8 @@ def prepare(doc, model, clip):
         }
         if sha:
             item["sha256"] = sha
+        if row.get("strength_schedule") is not None:
+            item["strength_schedule"] = row["strength_schedule"]
         preset.append(item)
         mode = row.get("trigger_mode", "both")
         if mode not in ("both", "core_only", "costume_only", "manual"):
@@ -119,6 +124,7 @@ def prepare(doc, model, clip):
                 item,
                 row_id=key,
                 engine="native",
+                schedule_active=curve,
                 effective_model=em,
                 effective_clip=ec,
                 loaded=active and not only,
@@ -219,18 +225,28 @@ class LoraReaderLoader:
             else join(triggers, doc.get("scene", ""), scene_in)
         )
         negative = join(doc.get("negative", ""), negative_in)
-        applied = []
+        curved = any(r["schedule_active"] for r in records)
+        adapter.guard_graph(prompt, unique_id, curved, preset)
+        visual = curved or doc["engine"] == "naiba_visual"
+        applied = [r["name"] for r in records if r["loaded"]]
+        if visual:
+            for r in records:
+                r["engine"] = "naiba_visual"
+                if r["loaded"] and bind(r["name"], names) != r["sha256"]:
+                    raise ValueError(f"File changed before loading: {r['name']}")
+            model, clip = adapter.delegate(preset, model, clip, applied)
         for r in records:
-            if r["loaded"]:
-                name = r["name"]
+            if not r["loaded"]:
+                continue
+            name = r["name"]
+            if not visual:
                 if bind(name, names) != r["sha256"]:
                     raise ValueError(f"File changed before loading: {name}")
                 model, clip = LoraLoader().load_lora(
-                    model, clip, r["name"], r["effective_model"], r["effective_clip"]
+                    model, clip, name, r["effective_model"], r["effective_clip"]
                 )
-                if bind(name, names) != r["sha256"]:
-                    raise ValueError(f"File changed during loading: {name}")
-                applied.append(name)
+            if bind(name, names) != r["sha256"]:
+                raise ValueError(f"File changed during loading: {name}")
         take = make_take(
             doc,
             records,
@@ -245,6 +261,8 @@ class LoraReaderLoader:
             positive,
             negative,
         )
+        if visual:
+            take.update(engine="naiba_visual", engine_version=adapter.VERSION)
         return (
             model,
             clip,

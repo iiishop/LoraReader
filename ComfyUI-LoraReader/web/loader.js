@@ -18,7 +18,9 @@ const roles = {
 const id = () => crypto.randomUUID();
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const valid = (n) => Number.isFinite(n) && Math.abs(n) <= 100;
-const active = (r) => r.enabled && !!(r.strength_model || r.strength_clip);
+const active = (r) =>
+  r.enabled &&
+  !!(r.strength_model || r.strength_clip || r.strength_schedule?.enabled);
 const short = (r) =>
   r.name
     .split(/[\\/]/)
@@ -100,10 +102,10 @@ async function hash(name, force = false) {
 function check(current, next, unlock) {
   if (
     next.schema_version !== 1 ||
-    next.engine !== "native" ||
+    !["native", "naiba_visual"].includes(next.engine) ||
     !Array.isArray(next.rows)
   )
-    throw Error("仅支持版本 1 原生常量");
+    throw Error("仅支持版本 1 原生或 Naiba Visual");
   current.rows.forEach((r, i) => {
     if (
       r.locked &&
@@ -128,7 +130,8 @@ function check(current, next, unlock) {
       typeof r.enabled !== "boolean" ||
       !valid(r.strength_model) ||
       !valid(r.strength_clip) ||
-      r.strength_schedule != null
+      (r.strength_schedule != null &&
+        typeof r.strength_schedule.enabled !== "boolean")
     )
       throw Error("请检查开关、M/C 或曲线 · " + r.name);
     ids.add(r.row_id);
@@ -749,9 +752,9 @@ function install(node) {
     );
     return row;
   }
-  function recipe() {
+  function recipe(action = "menu") {
     const { detail, open } = session("recipe");
-    detail.action = "menu";
+    detail.action = action;
     if (open("recipe-menu")) return;
     const box = popup("完整配方 · 粘贴 JSON 导入或复制保存");
     const value = box.field(
@@ -792,7 +795,7 @@ function install(node) {
       doc = read();
       if (
         doc.schema_version !== 1 ||
-        doc.engine !== "native" ||
+        !["native", "naiba_visual"].includes(doc.engine) ||
         !Array.isArray(doc.rows) ||
         doc.rows.some(
           (r) =>
@@ -800,7 +803,8 @@ function install(node) {
             typeof r.name !== "string" ||
             !valid(r.strength_model) ||
             !valid(r.strength_clip) ||
-            r.strength_schedule != null,
+            (r.strength_schedule != null &&
+              typeof r.strength_schedule.enabled !== "boolean"),
         )
       )
         throw Error();
@@ -868,7 +872,8 @@ function install(node) {
     const bottom = el("div", "lr-line");
     bottom.append(
       button("＋  添加 LoRA", () => library(), "lr-action lr-grow"),
-      button(rows.length ? "配方 ▾" : "导入配方", recipe),
+      button(rows.length ? "配方 ▾" : "导入配方", () => recipe()),
+      button("局部 / Naiba", () => recipe("partial")),
     );
     if (rows.length) bottom.append(button("对照测试", comparison));
     const status = el("div", "lr-line");
@@ -893,7 +898,14 @@ function install(node) {
       el(
         "span",
         warning ? "lr-warning" : "lr-status",
-        warning || (doc.words_only ? "● 只取词" : "● 已应用"),
+        warning ||
+          (doc.words_only
+            ? "● 只取词"
+            : rows.some((r) => r.enabled && r.strength_schedule?.enabled)
+              ? "● Visual 曲线"
+              : doc.engine === "naiba_visual"
+                ? "● Visual"
+                : "● 已应用"),
       ),
     );
     root.append(bottom, status);
