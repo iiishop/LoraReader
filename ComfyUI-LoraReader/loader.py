@@ -226,7 +226,7 @@ class LoraReaderLoader:
         )
         negative = join(doc.get("negative", ""), negative_in)
         curved = any(r["schedule_active"] for r in records)
-        adapter.guard_graph(prompt, unique_id, curved, preset)
+        adapter.guard_graph(prompt, unique_id, curved, records)
         visual = curved or doc["engine"] == "naiba_visual"
         applied = [r["name"] for r in records if r["loaded"]]
         if visual:

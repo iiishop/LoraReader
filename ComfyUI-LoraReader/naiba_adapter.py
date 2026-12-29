@@ -3,7 +3,15 @@
 import hashlib
 import inspect
 import json
+import os
+import posixpath
+import re
 from pathlib import Path
+
+if __package__:
+    from . import identity
+else:
+    import identity
 
 VERSION = "010c8c5176ef8da3e506ac398d56d9bba2e2efe5"
 # Upstream has no versioned capabilities API. Check the tested sources (also CRLF).
@@ -85,7 +93,11 @@ def scheduled(row):
     return row["enabled"] and s["enabled"]
 
 
+CONSTANT_STACKS = {"ListLoRALoader", "MultiLoraLoader", "MultiLoraLoaderOnlyModel"}
+NAIBA = CONSTANT_STACKS | {"VisualLoRALoader"}
 CONFIG_PORTS = {
+    "MultiLoraLoader": "lora_data",
+    "MultiLoraLoaderOnlyModel": "lora_data",
     "ListLoRALoader": "lora_list",
     "VisualLoRALoader": "lora_data",
     "LoraReaderLoader": "snapshot",
@@ -96,6 +108,14 @@ CONFIG_PORTS = {
 
 def static_rows(prompt, kind, inputs):
     """Trace known constant sources without evaluating any other node."""
+    if kind in ("LoraLoader", "LoraLoaderModelOnly"):
+        weights = (
+            ("strength_model",)
+            if kind == "LoraLoaderModelOnly"
+            else ("strength_model", "strength_clip")
+        )
+        if all(inputs.get(k) == 0 for k in weights):
+            return []
     raw = inputs.get(CONFIG_PORTS[kind])
     seen = set()
     while isinstance(raw, list) and len(raw) == 2:
@@ -106,7 +126,9 @@ def static_rows(prompt, kind, inputs):
         source = prompt.get(key, {})
         source_kind = source.get("class_type")
         ports = source.get("inputs", {})
-        if slot == 0 and source_kind in (
+        if slot == 0 and source_kind == "Reroute" and len(ports) == 1:
+            raw = next(iter(ports.values()))
+        elif slot == 0 and source_kind in (
             "PrimitiveString",
             "PrimitiveStringMultiline",
             "Reroute",
@@ -131,57 +153,156 @@ def static_rows(prompt, kind, inputs):
     return value if isinstance(value, list) else []
 
 
-def comparison_name(name):
-    # Match Naiba's portable path spelling without changing the execution key.
-    return str(name).replace("\\", "/").lstrip("/")
+def canonical(name):
+    # Comfy resolves relative paths against a virtual root before looking in each folder.
+    return posixpath.normpath("/" + name.replace("\\", "/")).lstrip("/")
+
+
+def resolve_file(name, kind):
+    if not name:
+        return None
+    try:
+        import folder_paths
+    except ModuleNotFoundError:
+        return None
+    portable = name.replace("\\", "/").lstrip("/")
+    candidates = (portable, name) if kind in NAIBA else (name, portable)
+    for candidate in dict.fromkeys((*candidates, canonical(name))):
+        if not candidate:
+            continue
+        found = folder_paths.get_full_path("loras", candidate)
+        if found and Path(found).is_file():
+            real = Path(found).resolve(strict=True)
+            stat = real.stat()
+            return real, stat
+    return None
+
+
+def valid_sha(row):
+    sha = row.get("sha256")
+    return (
+        sha.lower()
+        if isinstance(sha, str) and re.fullmatch("[a-fA-F0-9]{64}", sha)
+        else None
+    )
+
+
+class ActiveFiles:
+    """Use verified local records. Only hash peers that could be byte copies."""
+
+    def __init__(self, rows):
+        self.names = set()
+        self.hashes = set()
+        self.paths = set()
+        self.files = set()
+        self.sizes = set()
+        for row in rows:
+            name = row["name"]
+            if key := canonical(name):
+                self.names.add(key)
+            if sha := valid_sha(row):
+                self.hashes.add(sha)
+            if resolved := resolve_file(name, "LoraReaderLoader"):
+                path, stat = resolved
+                self.paths.add(os.path.normcase(str(path)))
+                if stat.st_ino:
+                    self.files.add((stat.st_dev, stat.st_ino))
+                self.sizes.add(stat.st_size)
+                if not sha:
+                    self.hashes.add(identity.digest(path))
+
+    def matches(self, row, kind):
+        if valid_sha(row) in self.hashes:
+            return True
+        name = row.get("name") or ""
+        if not isinstance(name, str):
+            raise TypeError("无法核对串联文件名，请从原底模并联")
+        resolved = resolve_file(name, kind)
+        if not resolved or not self.paths:
+            return canonical(name) in self.names
+        path, stat = resolved
+        if (stat.st_dev, stat.st_ino) in self.files or os.path.normcase(
+            str(path)
+        ) in self.paths:
+            return True
+        if stat.st_size not in self.sizes:
+            return False
+        if not any(path.is_relative_to(root) for root in self.roots()):
+            raise ValueError("串联文件越出注册目录，请从原底模并联")
+        return identity.digest(path) in self.hashes
+
+    @staticmethod
+    def roots():
+        import folder_paths
+
+        return (Path(root).resolve() for root in folder_paths.get_folder_paths("loras"))
+
+
+def sources(prompt, *links, weights=False):
+    """Follow data edges, keeping configuration branches out of the weight chain."""
+    stack = list(links)
+    seen = set()
+    while stack:
+        wire = stack.pop()
+        if not isinstance(wire, list) or len(wire) != 2 or type(wire[1]) is not int:
+            continue
+        key, slot = str(wire[0]), wire[1]
+        if (key, slot) in seen:
+            continue
+        seen.add((key, slot))
+        node = prompt.get(key, {})
+        inputs = node.get("inputs", {})
+        kind = node.get("class_type")
+        if kind in CONFIG_PORTS:
+            if weights:
+                if slot not in (0, 1):
+                    continue
+                stack.extend(inputs.get(k) for k in ("model", "clip"))
+            else:
+                stack.append(inputs.get(CONFIG_PORTS[kind]))
+        else:
+            stack.extend(inputs.values())
+    return seen
+
+
+def weight_sources(prompt, inputs):
+    return sources(prompt, inputs.get("model"), inputs.get("clip"), weights=True)
 
 
 def guard_graph(prompt, node_id, curved, rows=()):
     if not prompt or node_id is None:
         return
-
-    def depends(link, slots):
-        stack = [link]
-        seen = set()
-        while stack:
-            wire = stack.pop()
-            if not isinstance(wire, list) or len(wire) != 2 or type(wire[1]) is not int:
-                continue
-            key = str(wire[0])
-            if key == str(node_id):
-                if wire[1] in slots:
-                    return True
-                continue
-            if key not in seen:
-                seen.add(key)
-                stack.extend(prompt.get(key, {}).get("inputs", {}).values())
-        return False
-
-    names = {comparison_name(r["name"]) for r in rows if r["enabled"]}
-    hashes = {r["sha256"] for r in rows if r["enabled"] and r.get("sha256")}
-    for node in prompt.values():
+    current = str(node_id)
+    active = [r for r in rows if r.get("loaded", r.get("enabled"))]
+    upstream = weight_sources(prompt, prompt.get(current, {}).get("inputs", {}))
+    files = None
+    for key, node in prompt.items():
         kind = node.get("class_type")
-        if kind not in CONFIG_PORTS:
+        if kind not in CONFIG_PORTS or str(key) == current:
             continue
         inputs = node["inputs"]
-        preset = inputs.get(CONFIG_PORTS[kind])
-        wired = depends(preset, {3})
-        if wired and curved and kind == "ListLoRALoader":
-            raise ValueError("ListLoRALoader 不支持曲线，请返回 VisualLoRALoader")
-        if not any(depends(inputs.get(k), {0, 1}) for k in ("model", "clip")):
-            continue
-        if not wired and not names:
-            continue
-        if wired or any(
-            isinstance(r, dict)
-            and r.get("enabled", True)
-            and (
-                comparison_name(r.get("name")) in names
-                or str(r.get("sha256")).lower() in hashes
-            )
-            for r in static_rows(prompt, kind, inputs)
+        wired = (current, 3) in sources(prompt, inputs.get(CONFIG_PORTS[kind]))
+        if wired and curved and kind in CONSTANT_STACKS:
+            raise ValueError(f"{kind} 不支持曲线，请返回 VisualLoRALoader")
+        downstream = weight_sources(prompt, inputs)
+        if not any(
+            (current, slot) in downstream or (str(key), slot) in upstream
+            for slot in (0, 1)
         ):
+            continue
+        if wired:
             raise ValueError("请从原底模并联，禁止串联重复加载")
+        if not active:
+            continue
+        if files is None:
+            files = ActiveFiles(active)
+        for row in static_rows(prompt, kind, inputs):
+            if (
+                isinstance(row, dict)
+                and row.get("enabled", True)
+                and files.matches(row, kind)
+            ):
+                raise ValueError("请从原底模并联，禁止串联重复加载")
 
 
 def delegate(preset, model, clip, applied):
