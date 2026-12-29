@@ -88,6 +88,7 @@ export function usePreviewDrag(
         focus: HTMLElement | null
       }
     | undefined
+  let offset = 0
   let x = 0,
     y = 0,
     delta = 0,
@@ -145,14 +146,7 @@ export function usePreviewDrag(
       clearTimeout(timer)
       if (nav) timer = window.setTimeout(hover, 420)
     }
-    const box = card?.getBoundingClientRect()
-    const left = box
-      ? box.left > innerWidth - box.right
-        ? box.left - 72
-        : box.right + 16
-      : x > press.x
-        ? x - 72
-        : x + 16
+    const left = x + offset
     const el = ghost.value!
     el.style.transform =
       'translate(' +
@@ -216,6 +210,7 @@ export function usePreviewDrag(
       settleFan(fan)
       p.dialog.setPointerCapture(p.id)
       position.value = center()
+      offset = x >= innerWidth / 2 ? -72 : 16
       active.value = p.item
       delta = 0
       ghost.value!.popover = 'manual'

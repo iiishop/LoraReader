@@ -27,6 +27,8 @@ def trace(page):
           const img=f||hero
           motionFrames.push({
             fly:!!f,open:dialog.open,
+            plate:rect(plate),rail:rect(dialog.querySelector('.detail-rail-plane')),
+            scroll:dialog.scrollTop,content:rect(dialog.querySelector(".detail-content")),
             angle:parseFloat(getComputedStyle(img).rotate)||0,
             back:parseFloat(getComputedStyle(plate||dialog).rotate)||0,
             box:rect(img),cards:cards.map(rect),
@@ -90,6 +92,144 @@ def check(page):
         for f in opening
     )
     print("PASS", len(opening), len(closing), "moving frames")
+
+
+def opening_shade(page):
+    card = page.locator(".grid .card").last
+    card.scroll_into_view_if_needed()
+    settle(page)
+    trace(page)
+    card.click()
+    # Pick a point in the resting hero that is still above the moving plate.
+    # The hit target is the result under test, never a precondition.
+    x, y = page.wait_for_function("""()=>{
+      const hero=document.querySelector('.hero')?.getBoundingClientRect()
+      const plate=document.querySelector('.detail-plate')?.getBoundingClientRect()
+      if(hero && plate && plate.top>hero.top+140)
+        return [hero.left+60,hero.top+60]
+    }""").json_value()
+    page.mouse.click(x, y)
+    expect(page.locator(".viewer")).to_have_count(0)
+    expect(page.locator(".model-detail,.image-flight,.detail-shade")).to_have_count(0)
+    expect(card).to_be_focused()
+    frames = page.evaluate("()=>{cancelAnimationFrame(tick);return motionFrames}")
+    closing = [f for f in frames if not f["open"]]
+    assert closing and closing[0]["plate"][2] < 400
+    assert abs(closing[-1]["plate"][2] - card.bounding_box()["width"]) <= 2
+    card.click()
+    # A visible title or close button must already fit on the moving skin.
+    assert page.evaluate("""async ()=>{
+      const plate=document.querySelector('.detail-plate')
+      const controls=document.querySelectorAll('.model-detail .head,.close-detail')
+      do {
+        for(const el of controls){
+          if(+getComputedStyle(el).opacity===0) continue
+          const r=el.getBoundingClientRect()
+          for(const x of [r.left+1,r.right-1])
+            if(!document.elementsFromPoint(x,r.top+1).includes(plate)) return false
+        }
+        await new Promise(requestAnimationFrame)
+      } while(plate.style.transform)
+      return true
+    }""")
+    page.mouse.click(x, y)
+    expect(page.locator(".viewer[open]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".hero")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".model-detail")).to_have_count(0)
+    print("PASS early shade reverses, same point opens settled hero")
+
+
+def repeat_escape(page):
+    panel = page.locator(".model-detail")
+    card = page.locator(".grid .card").first
+    for depth, repeat in [(0, False), (2200, False), (2200, True)]:
+        card.click()
+        expect(panel.locator(".detail-plate")).to_have_css("transform", "none")
+        panel.evaluate("(el,top)=>el.scrollTop=top", depth)
+        expect(panel).to_have_js_property("scrollTop", depth)
+        trace(page)
+        page.keyboard.down("Escape")
+        if not repeat:
+            page.keyboard.up("Escape")
+        # Sample a live return after native focus has left the dialog.
+        page.wait_for_function(
+            """threshold=>motionFrames.some(f=>!f.open && f.shade<threshold)""",
+            arg=0.4 if repeat else 0.8,
+        )
+        expect(card).to_be_focused()
+        assert panel.count() == 1
+        page.keyboard.down("Escape")
+        page.keyboard.up("Escape")
+        expect(
+            page.locator(".model-detail,.image-flight,.detail-shade,.detail-source")
+        ).to_have_count(0)
+        frames = page.evaluate("()=>{cancelAnimationFrame(tick);return motionFrames}")
+        leaving = [f for f in frames if not f["open"]]
+        assert abs(leaving[-1]["plate"][2] - card.bounding_box()["width"]) <= 2
+        if not depth:
+            assert (
+                abs(
+                    leaving[-1]["box"][2]
+                    - card.locator(".cover").bounding_box()["width"]
+                )
+                <= 2
+            )
+    print("PASS double and auto-repeat Escape preserve the return")
+
+
+def deep_return(page):
+    card = page.locator(".grid .card").first
+    panel = page.locator(".model-detail")
+    for escape in (False, True):
+        trace(page)
+        card.click()
+        expect(panel.locator(".detail-plate")).to_have_css("transform", "none")
+        rail = panel.get_by_role("scrollbar", name="详情滚动条")
+        expect(rail).to_be_visible()
+        r = panel.bounding_box()
+        # Inside the tilted left edge but outside the scrollport.
+        page.mouse.click(r["x"] - 4, r["y"] + 70)
+        expect(panel).to_have_js_property("open", True)
+        thumb = rail.locator("span").bounding_box()
+        page.mouse.move(
+            thumb["x"] + thumb["width"] / 2, thumb["y"] + thumb["height"] / 2
+        )
+        page.mouse.down()
+        page.mouse.move(r["x"] + r["width"] + 60, r["y"] + 700, steps=8)
+        page.mouse.up()
+        expect(panel).to_have_js_property("open", True)
+        assert panel.evaluate("el=>el.scrollTop>500")
+        rail.press("Home")
+        expect(panel).to_have_js_property("scrollTop", 0)
+        rail.hover()
+        page.mouse.wheel(0, 180)
+        expect(panel).to_have_js_property("scrollTop", 180)
+        expect(rail).to_have_attribute("aria-valuenow", "180")
+        rail.press("End")
+        assert panel.evaluate("el=>el.scrollTop===el.scrollHeight-el.clientHeight")
+        if escape:
+            page.keyboard.press("Escape")
+        else:
+            # The upper right gray sliver was covered by the native bar.
+            page.mouse.click(r["x"] + r["width"] - 3, r["y"] + 70)
+        expect(
+            page.locator(".model-detail,.detail-shade,.detail-source")
+        ).to_have_count(0)
+        expect(card).to_be_focused()
+        frames = page.evaluate("()=>{cancelAnimationFrame(tick);return motionFrames}")
+        assert all(f["plate"] == f["rail"] for f in frames)
+        leaving = [f for f in frames if not f["open"]]
+        assert len(leaving) >= 2 and not any(f["fly"] for f in leaving)
+        assert all(c[1] > 0 for f in leaving for c in f["cards"])
+        assert leaving[0]["plate"][2] > 400
+        assert leaving[0]["scroll"] > 500
+        assert all(f["scroll"] == leaving[0]["scroll"] for f in leaving)
+        assert leaving[-1]["content"][2] < leaving[0]["content"][2] * 0.6
+        target = card.bounding_box()
+        assert abs(leaving[-1]["plate"][2] - target["width"]) <= 2
+    print("PASS tilted rail, edges, deep mask and Escape return")
 
 
 def interrupted(page):
@@ -164,7 +304,9 @@ def run(browser, tmp):
             }
             for name in ("Cloud", "Night", "Frost")
         ]
-        model.with_suffix(".json").write_text(json.dumps({"costumes": rows}))
+        model.with_suffix(".json").write_text(
+            json.dumps({"costumes": rows, "description": "long line\n" * 80})
+        )
     with serve(tmp / "state") as url:
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.set_default_timeout(5000)
@@ -172,6 +314,9 @@ def run(browser, tmp):
         choose(page, root)
         settle(page)
         check(page)
+        opening_shade(page)
+        repeat_escape(page)
+        deep_return(page)
         interrupted(page)
         page.get_by_title("瀑布流").click()
         expect(page.locator(".grid article[style*=transform]")).to_have_count(0)
@@ -192,6 +337,6 @@ def run(browser, tmp):
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(ignore_default_args=["--hide-scrollbars"])
         run(browser, Path(tmp))
         browser.close()

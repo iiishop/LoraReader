@@ -16,24 +16,24 @@ const owners = new WeakMap<Element, gsap.core.Tween>()
 function interrupt() {
   for (const tween of [...active]) tween.kill()
 }
-export function canAnimate() {
+export function canAnimate(returning = false) {
   return (
-    !reduced.matches && !document.documentElement.hasAttribute('data-keyboard')
+    !reduced.matches &&
+    (returning || !document.documentElement.hasAttribute('data-keyboard'))
   )
 }
 window.addEventListener(
   'keydown',
   (event) => {
-    // The decoded gallery cover can be flying before the detail image mounts.
-    if (
-      event.key === 'Escape' &&
-      surface?.el.open &&
-      surface.progress < 1 &&
-      surface.el.querySelector('.hero.flight-target') &&
-      (event.target as Element)?.closest?.('dialog') === surface.el
-    )
-      return
     document.documentElement.setAttribute('data-keyboard', '')
+    // Escape reverses a live entrance. Native dialog focus returns to
+    // the source before the exit finishes, so auto-repeat can land there.
+    if (event.key === 'Escape' && surface) {
+      const { el, card } = surface
+      if (el.open && (event.target as Element)?.closest?.('dialog') === el)
+        return
+      if (!el.open && event.target === card) return
+    }
     interrupt()
   },
   true,
@@ -65,7 +65,11 @@ function scopedTweens() {
   return tweens
 }
 
-type Hooks = { onCleanup?: () => void; onComplete?: () => void }
+type Hooks = {
+  returning?: boolean
+  onCleanup?: () => void
+  onComplete?: () => void
+}
 // Register before playing. Cancellation always releases presentation resources,
 // but must never commit the caller's business action.
 function play(el: Element, tween: gsap.core.Tween, hooks: Hooks) {
@@ -91,7 +95,7 @@ export function motion(
   hooks: Hooks = {},
 ) {
   owners.get(el)?.kill()
-  if (!canAnimate() || duration <= 0) {
+  if (!canAnimate(hooks.returning) || duration <= 0) {
     hooks.onCleanup?.()
     return
   }
@@ -515,7 +519,7 @@ export function stopFlight() {
 window.addEventListener('resize', stopFlight)
 // A new destination can mount before its own image finishes loading.
 export function currentFlight(key: string): Shot | undefined {
-  if (canAnimate() && flying?.shot.key === key) return { ...flying.shot }
+  if (!reduced.matches && flying?.shot.key === key) return { ...flying.shot }
 }
 
 // A rotated bounding rect includes four empty corners. Keep its center,
@@ -537,16 +541,24 @@ export function capturePendingHero(
   image: HTMLImageElement,
   key: string,
 ): Shot | undefined {
-  if (!canAnimate() || !slot.isConnected || !slot.clientWidth) return
-  const box = heroBox(slot)
-  return { image, key, box, scale: fit(box, image, 'contain') }
+  if (reduced.matches || !slot.isConnected || !slot.clientWidth) return
+  const bitmap = slot.getBoundingClientRect()
+  const visible = clipped(slot, bitmap)
+  if (!visible.width || !visible.height) return
+  const hero = heroBox(slot)
+  const box =
+    visible.height === bitmap.height
+      ? hero
+      : { ...visible, bitmapAngle: hero.angle }
+  return { image, key, box, scale: fit(hero, image, 'contain') }
 }
 export function capture(
   image: HTMLImageElement | null | undefined,
   key: string,
   fromFit: Fit = 'contain',
+  returning = false,
 ): Shot | undefined {
-  if (!canAnimate() || !image?.isConnected) return
+  if (!canAnimate(returning) || !image?.isConnected) return
   const bitmap = image.getBoundingClientRect()
   const moving =
     image.style.objectFit === 'fill' ? image.closest('.cover') : null
@@ -633,8 +645,9 @@ export function useFlight() {
     to: HTMLElement | null | undefined,
     duration: number,
     toFit: Fit = 'contain',
+    returning = false,
   ) {
-    if (!shot || !to?.isConnected || !canAnimate()) return stopFlight()
+    if (!shot || !to?.isConnected || !canAnimate(returning)) return stopFlight()
     const hero = to.closest('.model-detail .hero')
     const full = hero ? heroBox(to) : to.getBoundingClientRect()
     const b = full instanceof DOMRect ? clipped(to, full) : full
@@ -899,9 +912,9 @@ function fanPath(root: HTMLElement) {
   )
   const nav = root.querySelector<HTMLElement>('.fan-nav')
   let progress = 0
-  function draw(t: number) {
+  function draw(t: number, panel?: Box) {
     progress = t
-    const box = flying?.detail ? flying.shot.box : home
+    const box = flying?.detail ? flying.shot.box : (panel ?? home)
     const x = box.left + box.width / 2,
       y = box.top + box.height / 2
     for (const [i, card] of cards.entries()) {
@@ -965,7 +978,7 @@ type Surface = {
   card?: HTMLElement | null
   box: Box
   progress: number
-  plate: HTMLElement
+  planes: HTMLElement[]
   fan?: ReturnType<typeof fanPath>
   resumeFan?: number
 }
@@ -987,20 +1000,35 @@ function paint(
   s.box = { width, height, left, top }
   s.progress = progress
   s.shade.style.opacity = String(progress)
-  s.plate.style.translate = `${left - base.left + (width - base.width) / 2}px ${top - base.top + (height - base.height) / 2}px`
-  s.plate.style.transform = `scale(${sx},${sy})`
-  s.plate.style.setProperty('--tilt', String(progress))
-  s.el.style.setProperty('--reveal', String(Math.max(0, progress * 3 - 2)))
+  for (const plane of s.planes) {
+    plane.style.translate = `${left - base.left + (width - base.width) / 2}px ${top - base.top + (height - base.height) / 2}px`
+    plane.style.transform = `scale(${sx},${sy})`
+    plane.style.setProperty('--tilt', String(progress))
+  }
+  // Text stays in its resting coordinates. Only reveal it once all four
+  // moving edges are within half the 24px padding, leaving room for tilt.
+  const inset = Math.max(
+    left - base.left,
+    top - base.top,
+    base.left + base.width - left - width,
+    base.top + base.height - top - height,
+  )
+  const reveal = Math.max(0, Math.min(progress * 3 - 2, 1 - inset / 12))
+  s.el.style.setProperty('--reveal', String(reveal))
+  s.el.toggleAttribute('data-content-hidden', reveal === 0)
 }
 function resetSurface(s: Surface, base: Box) {
   s.box = base
   s.progress = 1
-  s.plate.removeAttribute('style')
+  for (const plane of s.planes) plane.removeAttribute('style')
   s.el.style.removeProperty('--reveal')
+  s.el.removeAttribute('data-content-hidden')
   s.shade.style.removeProperty('opacity')
 }
 export const detailDuration = 0.5
-export const returnDuration = detailDuration
+export function detailReturnDuration() {
+  return detailDuration * Math.max(0.2, surface?.progress ?? 1)
+}
 export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
   const card = origin?.card
   const old = surface
@@ -1033,14 +1061,16 @@ export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
     return el.getBoundingClientRect()
   }
   const base = position(origin?.box)
-  const plate = el.querySelector<HTMLElement>('.detail-plate')!
+  const planes = Array.from(
+    el.querySelectorAll<HTMLElement>('.detail-plate, .detail-rail-plane'),
+  )
   const s: Surface = {
     el,
     shade,
     card,
     box: base,
     progress: 1,
-    plate,
+    planes,
     resumeFan,
   }
   surface = s
@@ -1077,6 +1107,12 @@ export function leaveDetail(
   const s = surface
   if (!s || s.el !== el) return done()
   const { box, progress } = s
+  const duration = detailReturnDuration()
+  if (card && card !== s.card) {
+    s.card?.classList.remove('detail-source')
+    s.card = card
+    card.classList.add('detail-source')
+  }
   const root = el.querySelector<HTMLElement>(
     '.costume-fan:not(.inline):not([inert])',
   )
@@ -1092,7 +1128,7 @@ export function leaveDetail(
     done()
   }
   const cancel = () => owners.get(el)?.kill()
-  if (!canAnimate()) return cleanup()
+  if (reduced.matches) return cleanup()
   window.addEventListener('resize', cancel)
   el.inert = true
   Object.assign(el.style, {
@@ -1105,13 +1141,36 @@ export function leaveDetail(
   const fan = root ? (entrance ?? fanPath(root)) : undefined
   if (fan) root!.classList.add('spreading')
   s.fan = fan
+  // With no flying bitmap, carry the visible text into the card. Keep
+  // the original scroll offset and clip before scaling, so lines above
+  // and below the viewport never enter the crop. A transformed ancestor
+  // would pull the fixed fan into this clip, so leave it in dialog space.
+  const content =
+    end && !flying?.detail && progress === 1
+      ? el.querySelector<HTMLElement>('.detail-content')
+      : null
+  if (content) {
+    if (root) el.append(root)
+    const r = content.getBoundingClientRect()
+    content.style.clipPath = `inset(${base.top - r.top}px 0 ${r.bottom - base.bottom}px 0)`
+    content.style.transformOrigin = `${base.left + base.width / 2 - r.left}px ${base.top + base.height / 2 - r.top}px`
+  }
   animate(
     el,
-    returnDuration,
+    duration,
     detailEase,
     (t) => {
       paint(s, base, box, end ?? box, t, progress * (1 - t))
-      fan?.draw(fanProgress * (1 - t))
+      fan?.draw(fanProgress * (1 - t), s.box)
+      if (content) {
+        content.style.translate = s.planes[0].style.translate
+        content.style.transform = s.planes[0].style.transform
+        content.style.setProperty('--reveal', '1')
+        if (t > 0.65) {
+          card?.classList.remove('detail-source')
+          el.style.opacity = String((1 - t) / 0.35)
+        }
+      }
       if (!end) el.style.opacity = String(1 - t)
     },
     cleanup,
