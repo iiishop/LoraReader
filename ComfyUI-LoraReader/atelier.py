@@ -192,4 +192,7 @@ async def metadata(request):
 
 
 def register_routes(routes):
-    routes.get("/lorareader/v1/atelier/metadata")(metadata)
+    # Metadata is optional when the host only exposes submission routes.
+    get = getattr(routes, "get", None)
+    if callable(get):
+        get("/lorareader/v1/atelier/metadata")(metadata)

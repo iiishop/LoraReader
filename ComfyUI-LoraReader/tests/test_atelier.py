@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,15 @@ root = Path(__file__).parents[1]
 spec = importlib.util.spec_from_file_location("atelier", root / "atelier.py")
 atelier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(atelier)
+
+
+def test_optional_metadata_route():
+    registered = {}
+    routes = SimpleNamespace(post=lambda path: pytest.fail(path))
+    atelier.register_routes(routes)
+    routes.get = lambda path: lambda handler: registered.update({path: handler})
+    atelier.register_routes(routes)
+    assert registered == {"/lorareader/v1/atelier/metadata": atelier.metadata}
 
 
 def example():
