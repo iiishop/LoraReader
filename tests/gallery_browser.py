@@ -524,6 +524,8 @@ def recovery(browser, url, app, folder, case):
 
 def keyboard_layout(browser, url, app, root):
     fixture(root, "focus", 2)
+    folder = "Winter_Railway_Illustrations_Lighting_Collection" * 2
+    (root / "A").rename(root / folder)
     long = "L" * 112
     for ext in [".png", ".safetensors"]:
         (root / ("Night Street" + ext)).rename(root / (long + ext))
@@ -607,6 +609,7 @@ def keyboard_layout(browser, url, app, root):
         page.keyboard.press("Enter")
         expect(page.locator(".hero img")).to_be_visible()
         settle(page)
+        assert page.locator(".model-head summary").bounding_box()["height"] >= 36
         for key in ["Tab", "Tab", "Tab", "Shift+Tab", "Shift+Tab"]:
             page.keyboard.press(key)
             hit(".model-detail button:focus")
@@ -625,9 +628,19 @@ def keyboard_layout(browser, url, app, root):
         page.keyboard.press("Escape")
         page.keyboard.press("Escape")
         expect(page.locator(".model-detail")).to_have_count(0)
+
+    def positions():
+        return [page.locator(s).first.bounding_box()["y"] for s in (".search", ".card")]
+
+    before = positions()
+    page.locator(f'.folder[title="{folder}"]').click()
+    expect(page.locator(".card")).to_have_count(1)
+    expect(page.locator(".title h1")).to_have_text(folder)
+    settle(page)
+    assert positions() == before
     page.close()
     assert not errors, errors
-    print("PASS keyboard motion, focus hit testing")
+    print("PASS keyboard motion, focus hit testing and long folder layout")
 
 
 def detail_edges(browser, url, app, root):
