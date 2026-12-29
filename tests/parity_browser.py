@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
+from costumes_browser import serve
 from gallery_browser import button, fixture, mist, settle
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
@@ -978,6 +979,63 @@ def health_scope(page, url, app, root, empty):
     )
 
 
+def narrow_scan_actions(page, url, empty):
+    empty.mkdir()
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.goto(url)
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    page.get_by_label("本机路径").fill(str(empty))
+    page.locator(".setup .primary").click()
+    toast = page.locator(".notices > div:not([inert]) .toast")
+    expect(toast).to_contain_text("扫描完成")
+    toast.hover()
+    page.wait_for_timeout(4200)  # Hover must outlast the four-second dismissal.
+    expect(toast).to_be_visible()
+
+    def tab_to(name):
+        page.keyboard.press("Tab")
+        action = button(page, name)
+        expect(action).to_be_focused()
+        expect(toast).to_be_visible()
+        page.wait_for_function(
+            """() => {
+            const e = document.activeElement, r = e.getBoundingClientRect()
+            const port = e.closest('.scroll,.center').getBoundingClientRect()
+            const gap = 4 // outline and offset
+            return e.matches(':focus-visible') && r.top >= port.top + gap &&
+                r.bottom <= port.bottom - gap && r.left >= port.left + gap &&
+                r.right <= port.right - gap && e.scrollWidth <= e.clientWidth &&
+                e.scrollHeight <= e.clientHeight &&
+                ['.notices', '.toast'].every(s => {
+                    const n = document.querySelector(s)
+                    return n && r.bottom + gap <= n.getBoundingClientRect().top
+                }) && e.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2))
+        }""",
+            timeout=1500,
+        )
+        return action
+
+    def click_center(action):
+        box = action.bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+    sort = page.get_by_title("降序", exact=True)
+    sort.focus()
+    tab_to("换个目录")
+    rescan = tab_to("重新扫描")
+    with page.expect_request("**/scan-all-loras?force=1"):
+        click_center(rescan)
+    expect(button(page, "换个目录")).to_be_visible()
+    sort.focus()
+    click_center(tab_to("换个目录"))
+    page.locator(".setup input").focus()
+    force = tab_to("强制重扫")
+    with page.expect_request("**/scan-all-loras?force=1"):
+        click_center(force)
+    expect(button(page, "换个目录")).to_be_visible()
+    print("PASS narrow scan actions and hover pause", empty.name)
+
+
 def scan_feedback(page, url, app, root):
     fixture(root, "", 4)
     for name in ("Night Street", "Frost"):
@@ -1463,6 +1521,11 @@ def run():
                     app,
                     Path(tmp) / "deep",
                 )
+                for mode in ("no-preference", "reduce"):
+                    with serve(Path(tmp) / f"state-{mode}") as url:
+                        page.emulate_media(reduced_motion=mode)
+                        narrow_scan_actions(page, url, Path(tmp) / mode)
+                assert not errors, errors
                 browser.close()
             finally:
                 server.shutdown()
