@@ -432,3 +432,205 @@ def test_legacy_plus_missing_slot(library):
     )
     assert result.json["filename"] == "a+b_1.png"
     assert not (root / "a+b.png").exists()
+
+
+PREVIEW = "/api/costume-preview"
+
+
+def drag(c, rows, source=None):
+    return dict(
+        path="",
+        lora_name="fox",
+        filename="fox.png",
+        image_id=versions(c)["fox.png"],
+        target_index=0,
+        source_index=source,
+        expected_costumes=rows,
+    )
+
+
+def reverse_drag(result):
+    return dict(
+        path="",
+        lora_name="fox",
+        action="undo",
+        expected_costumes=result["costumes"],
+        undo=result["undo"],
+    )
+
+
+@pytest.mark.parametrize(
+    "refs,cover,new_cover,restored",
+    [
+        ([], 0, 0, 0),
+        (["gone.png", "../bad.png"], 0, 2, 0),
+        ([legacy("fox_1.png")], 0, 0, 0),
+        (["fox_1.png"], True, 1, 0),
+        (["gone.png", "fox_1.png"], 8, 2, 1),
+    ],
+)
+def test_assign_preview(library, refs, cover, new_cover, restored):
+    root, state, c = library
+    (root / "fox.png").write_bytes(b"A")
+    (root / "fox_1.png").write_bytes(b"B")
+    rows = [dict(outfit(*refs, cover=cover), custom=[42]), outfit("../bad.png")]
+    side = seed(root, rows)
+    before = json.loads(side.read_text())
+    pictures = versions(c)
+    data = drag(c, rows)
+    result = c.post(PREVIEW, json=data)
+    assert result.status_code == 200
+    after = [dict(outfit(*refs, "fox.png", cover=new_cover), custom=[42]), rows[1]]
+    assert result.json["costumes"] == after
+    assert result.json["changed"] and result.json["has_config"]
+    assert json.loads(side.read_text()) == dict(before, costumes=after)
+    reopened = create_app(state).test_client()
+    assert scan(reopened)[0]["config"]["costumes"] == after
+    assert reopened.post(PREVIEW, json=data).status_code == 409
+    undo = reopened.post(PREVIEW, json=reverse_drag(result.json))
+    assert undo.status_code == 200 and undo.json["changed"]
+    rows[0]["main_preview_index"] = restored
+    assert scan(c)[0]["config"]["costumes"] == rows
+    assert versions(c) == pictures
+
+
+@pytest.mark.parametrize("already", [True, False])
+def test_move_preview(library, already):
+    root, _, c = library
+    (root / "fox.png").touch()
+    (root / "fox_1.png").touch()
+    target = outfit(legacy("fox.png")) if already else outfit()
+    shared = outfit("fox.png")
+    rows = [target, outfit(legacy("fox.png"), "fox_1.png", "fox.png", cover=1), shared]
+    seed(root, rows)
+    data = drag(c, rows, 1)
+    result = c.post("/costume-preview", json=dict(data, action="assign"))
+    assert result.status_code == 200
+    assert result.json["costumes"] == [
+        target if already else shared,
+        outfit("fox_1.png"),
+        shared,
+    ]
+    assert result.json["undo"] == dict(
+        filename="fox.png",
+        image_id=data["image_id"],
+        target_index=0,
+        source_index=1,
+        restore_source_slots=[0, 2],
+        restore_source_cover=1,
+        restore_target_cover=0,
+        added_to_target=not already,
+    )
+    undo = c.post(PREVIEW, json=reverse_drag(result.json))
+    assert undo.json["costumes"] == [
+        target,
+        outfit("fox.png", "fox_1.png", "fox.png", cover=1),
+        shared,
+    ]
+
+
+def test_duplicate_preview(library):
+    root, _, c = library
+    model(root / "a b.safetensors")
+    (root / "a b.png").touch()
+    rows = [outfit(legacy("a+b.png"))]
+    side = root / "a b.json"
+    side.write_text(json.dumps(dict(costumes=rows), indent=4))
+    before = side.read_bytes()
+    item = c.get("/previews", query_string={"name": "a b"}).json["items"][0]
+    for source in (None, 0):
+        result = c.post(
+            PREVIEW,
+            json=dict(
+                path="",
+                lora_name="a b",
+                filename="a b.png",
+                image_id=item["image_id"],
+                expected_costumes=rows,
+                source_index=source,
+                target_index=0,
+            ),
+        )
+        assert result.json == dict(
+            status="success", changed=False, has_config=True, costumes=rows, undo=None
+        )
+        assert side.read_bytes() == before
+
+
+def test_preview_guards(library):
+    root, _, c = library
+    pic = root / "fox.png"
+    pic.write_bytes(b"A")
+    rows = [outfit(), outfit("fox.png")]
+    side = seed(root, rows)
+    before = side.read_bytes()
+    data = drag(c, rows, 1)
+    assert (
+        c.post(PREVIEW, json=data, headers={"X-Library-Id": "old"}).json["error"]
+        == "Library changed"
+    )
+    assert c.post(PREVIEW, json={}).status_code == 400
+    for change in [
+        dict(target_index=True),
+        dict(source_index=-1),
+        dict(target_index=2),
+        dict(source_index=0.0),
+        dict(action="drop"),
+    ]:
+        assert c.post(PREVIEW, json=data | change).status_code == 422
+    for change in [
+        dict(source_index=0),
+        dict(filename="../fox.png"),
+        dict(image_id="stale"),
+        dict(expected_costumes=[outfit(cover=False), rows[1]]),
+    ]:
+        assert c.post(PREVIEW, json=data | change).status_code == 409
+    assert side.read_bytes() == before
+    undo = reverse_drag(c.post(PREVIEW, json=data).json)
+    before = side.read_bytes()
+    for change in [
+        dict(restore_source_slots=["../bad.png"]),
+        dict(restore_source_slots=[1]),
+        dict(restore_source_slots=[0, 0]),
+        dict(restore_source_cover=True),
+        dict(restore_target_cover=1),
+        dict(added_to_target=1),
+    ]:
+        assert (
+            c.post(PREVIEW, json=dict(undo, undo=undo["undo"] | change)).status_code
+            == 422
+        )
+    assert c.post(PREVIEW, json=dict(undo, expected_costumes=rows)).status_code == 409
+    pic.write_bytes(b"B")
+    assert c.post(PREVIEW, json=undo).status_code == 409
+    pic.unlink()
+    assert c.post(PREVIEW, json=undo).status_code == 409
+    assert side.read_bytes() == before
+    for bad in ["{", "[]", '{"costumes":{}}']:
+        side.write_text(bad)
+        assert c.post(PREVIEW, json=data).status_code == 422
+        assert side.read_text() == bad
+
+
+def test_preview_other_window_and_ownership(library):
+    root, state, c = library
+    other = create_app(state).test_client()
+    (root / "fox.png").write_bytes(b"A")
+    (root / "fox_1.png").write_bytes(b"A")
+    model(root / "fox_1.safetensors")
+    rows = [outfit(), outfit()]
+    side = seed(root, rows)
+    data = drag(c, rows)
+    foreign = dict(data, filename="fox_1.png")
+    assert c.post(PREVIEW, json=foreign).status_code == 409
+    result = c.post(PREVIEW, json=data).json
+    undo = reverse_drag(result)
+    second = other.post(
+        PREVIEW, json=dict(drag(other, result["costumes"]), target_index=1)
+    )
+    assert second.status_code == 200
+    before = side.read_bytes()
+    stale = c.post(PREVIEW, json=undo)
+    assert stale.status_code == 409 and stale.json["error"] == "Config field changed"
+    assert side.read_bytes() == before
+    assert scan(c)[0]["config"]["costumes"] == [outfit("fox.png"), outfit("fox.png")]
