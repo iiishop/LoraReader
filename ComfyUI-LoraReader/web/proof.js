@@ -55,7 +55,21 @@ async function request(route, params = {}, post = false) {
 const post = (route, data) => request(route, data, true);
 const short = (name) => name.replace(/\.safetensors$/i, "");
 const weight = (r) => "M " + r.effective_m + "　C " + r.effective_c;
-function panel(title, sub) {
+// Register before a gallery opens and installs its capture listener. A
+// handler on the child dialog alone would run after the gallery discarded its draft.
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    const modal = event.target.closest?.("dialog.lr-proof[open]");
+    if (!modal) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    modal.close();
+  },
+  true,
+);
+function panel(title, sub, opener) {
   const d = el("dialog", "", "lr-proof");
   const head = el("header");
   head.append(
@@ -63,7 +77,10 @@ function panel(title, sub) {
     button("关闭", () => d.close()),
   );
   d.append(head, el("p", sub));
-  d.onclose = () => d.remove();
+  d.onclose = () => {
+    d.remove();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  };
   d.onwheel = (e) => e.stopPropagation();
   document.body.append(d);
   d.showModal();
@@ -356,13 +373,7 @@ async function restore(context, record, key, modal) {
   modal.close();
   container.getRootNode().querySelector("#cancel")?.click();
 }
-async function inspect(file, context) {
-  if (!file) return;
-  const { record, level, unknown, workflow, layered } = await post(
-    "inspect-png",
-    file,
-  );
-  if (!context.container.isConnected) return;
+function inspect(file, context, { record, level, unknown, workflow, layered }) {
   const d = panel(
     "从图里只借一层　·　" + label[level],
     privacy +
@@ -370,6 +381,7 @@ async function inspect(file, context) {
       (unknown.length
         ? "未知 / 待核对　" + unknown.join("、")
         : "请核对本机模型、底模与节点版本"),
+    context.drop,
   );
   const img = el("img");
   img.src = URL.createObjectURL(file);
@@ -391,7 +403,13 @@ async function inspect(file, context) {
       "p",
       record.snapshot.rows
         .map(
-          (r) => short(r.name) + " " + r.strength_model + "/" + r.strength_clip,
+          (r) =>
+            short(r.name) +
+            (r.enabled ? "" : "（停用）") +
+            " " +
+            r.strength_model +
+            "/" +
+            r.strength_clip,
         )
         .join("　·　"),
     ),
@@ -463,6 +481,7 @@ async function history(context, sha) {
   const d = panel(
     "我用它画过　·　" + short(context.name),
     "仅显示已核对支路的本机留片。星标只保存在本机。" + privacy,
+    context.show,
   );
   const tools = el("section"),
     list = el("div"),
@@ -567,7 +586,6 @@ window.addEventListener("lorareader:gallery-detail", ({ detail }) => {
   const { container, node, name } = detail,
     session = sessions.get(node);
   if (!session) return;
-  const context = { ...detail, session };
   const drop = button("＋　从图里只借一层 · 拖入 PNG", () => input.click());
   drop.style.cssText =
     "display:block;width:100%;border:1px dashed #83a9d7;background:#eff6ff;color:#215b9d;padding:12px 4px;border-radius:9px;margin:10px 0";
@@ -575,8 +593,20 @@ window.addEventListener("lorareader:gallery-detail", ({ detail }) => {
   input.type = "file";
   input.accept = "image/png";
   input.hidden = true;
-  function open(file) {
-    inspect(file, context).catch((e) => alert(e.message));
+  let selection = 0;
+  async function open(file) {
+    if (!file) return;
+    const revision = ++selection;
+    const current = () =>
+      revision === selection &&
+      container.isConnected &&
+      !detail.signal?.aborted;
+    try {
+      const parsed = await post("inspect-png", file);
+      if (current()) inspect(file, context, parsed);
+    } catch (error) {
+      if (current()) alert(error.message);
+    }
   }
   input.onchange = () => {
     open(input.files[0]);
@@ -590,9 +620,15 @@ window.addEventListener("lorareader:gallery-detail", ({ detail }) => {
   const hint = el("p");
   const show = button(
     "我用它画过　›",
-    async () => history(context, await identity(name)),
+    async () => {
+      const revision = ++selection;
+      const sha = await identity(name);
+      if (revision === selection && container.isConnected)
+        await history(context, sha);
+    },
     "action",
   );
+  const context = { ...detail, session, drop, show };
   container.append(hint, show, drop, input);
   async function suggest() {
     const ckpt = await base(node).catch(() => ({}));

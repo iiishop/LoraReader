@@ -215,3 +215,132 @@ def test_copy_has_no_authorization_or_secondary_snapshot():
     copy = proof.workflow_copy(workflow, doc)
     assert "foreign" not in str(copy) and "auto_collect" not in str(copy)
     assert json.loads(copy["nodes"][0]["widgets_values"][0]) == doc
+
+
+def read_png(tmp_path, **fields):
+    path = tmp_path / "import.png"
+    meta = PngInfo()
+    for key, value in fields.items():
+        meta.add_text(key, json.dumps(value))
+    Image.new("RGB", (1, 1)).save(path, pnginfo=meta)
+    return proof.inspect_png(path.read_bytes())
+
+
+@pytest.mark.parametrize("entry", ["prompt", "lr_atelier", "both"])
+def test_curve_never_becomes_constant(tmp_path, entry):
+    take = record("one", B, 0.6)
+    snapshot = take["snapshot"]
+    snapshot["engine"] = "naiba_visual"
+    snapshot["rows"][0]["strength_schedule"] = [0.2, 0.8]
+    prompt = {
+        "1": {
+            "class_type": "LoraReaderLoader",
+            "inputs": {"snapshot": json.dumps(snapshot)},
+        }
+    }
+    if entry == "both":
+        snapshot["rows"][0].pop("strength_schedule")
+    parsed = read_png(
+        tmp_path,
+        prompt=prompt if entry != "lr_atelier" else {},
+        lr_atelier=take if entry != "prompt" else {},
+    )
+    assert parsed["level"] == "reference_only"
+    assert "曲线" in str(parsed["unknown"])
+
+
+@pytest.mark.parametrize("separator", [",", "，", "。", ":", ";", '"', "["])
+def test_portable_text_boundaries(tmp_path, separator):
+    take = record("one", B, 0.6)
+    text = "landscape" + separator + "/private/example.png"
+    take.update(resolved_positive=text, word_sources={text: []})
+    take["snapshot"]["scene"] = text
+    take["snapshot"]["rows"][0].update(trigger_words=[text], costume={"prompt": text})
+    record_out = proof.freeze(take, {}, "8")
+    prompt = {"1": {"inputs": {"text": text}}}
+    meta = proof.metadata(prompt, {"workflow": {"title": text}}, record_out)
+    path = tmp_path / "privacy.png"
+    Image.new("RGB", (1, 1)).save(path, pnginfo=meta)
+    with Image.open(path) as image:
+        assert "/private/" not in image.info["lr_atelier"]
+        assert json.loads(image.info["prompt"]) == prompt
+        assert json.loads(image.info["workflow"])["title"] == text
+    assert proof.public("styles/ink.safetensors")
+
+
+def proof_graph():
+    flow = json.loads(
+        (Path(__file__).parents[1] / "workflows/native_minimal.json").read_text()
+    )
+    loader, base, pos, neg, latent, sampler, _, output = flow["nodes"]
+    take = record("one", B, 0.6)
+    take.update(
+        node_id="1",
+        output_node_id="8",
+        take_id="take",
+        take_version=1,
+        ckpt_name="base",
+        resolved_positive="sky",
+        resolved_negative="blur",
+        sampling={
+            "seed": 42,
+            "steps": 2,
+            "cfg": 2,
+            "sampler_name": "euler",
+            "scheduler": "normal",
+            "denoise": 1,
+            "width": 64,
+            "height": 64,
+            "batch_size": 1,
+        },
+    )
+    loader["widgets_values"] = [json.dumps(take["snapshot"])]
+    base["widgets_values"] = ["base"]
+    pos["widgets_values"] = ["sky"]
+    neg["widgets_values"] = ["blur"]
+    latent["widgets_values"] = [64, 64, 1]
+    sampler["widgets_values"] = [42, "fixed", 2, 2, "euler", "normal", 1]
+    output["type"] = "LRProof"
+    output["inputs"].insert(1, {"name": "take", "type": "LR_TAKE", "link": 12})
+    loader["outputs"][8]["links"] = [12]
+    flow["links"].append([12, 1, 8, 8, 1, "LR_TAKE"])
+    flow["last_link_id"] = 12
+    prompt = {}
+    for node in flow["nodes"]:
+        inputs = {}
+        values = iter(node.get("widgets_values") or [])
+        for port in node["inputs"]:
+            if port["link"]:
+                _, src, slot, *_ = flow["links"][port["link"] - 1]
+                inputs[port["name"]] = [str(src), slot]
+            elif port.get("widget"):
+                inputs[port["name"]] = next(values)
+                if port["name"] == "seed":
+                    next(values)
+        prompt[str(node["id"])] = {"class_type": node["type"], "inputs": inputs}
+    prompt["1"]["inputs"]["snapshot"] = loader["widgets_values"][0]
+    return {"prompt": prompt, "workflow": flow, "lr_atelier": take}
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    ("index", "slot", "value", "field"),
+    [
+        (5, 0, 999, "seed"),
+        (1, 0, "other", "ckpt_name"),
+        (2, 0, "mist", "text"),
+        (3, 0, "clear", "text"),
+        (4, 1, 512, "height"),
+        (5, 5, "simple", "scheduler"),
+    ],
+)
+def test_copy_checks_actual_widgets(tmp_path, index, slot, value, field, named):
+    fields = proof_graph()
+    node = fields["workflow"]["nodes"][index]
+    if named:
+        node["widgets_values_named"] = {field: node["widgets_values"][slot]}
+    assert read_png(tmp_path, **fields)["level"] == "recoverable_workflow"
+    node["widgets_values"][slot] = value
+    out = read_png(tmp_path, **fields)
+    assert out["level"] == "restorable_combo" and "workflow" not in out
+    assert field in str(out["unknown"])

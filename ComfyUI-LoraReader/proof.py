@@ -22,7 +22,7 @@ resolve_proof = store.resolve_proof
 # Only selected, typed data crosses into the portable namespace. Comfy's
 # own prompt/workflow chunks are deliberately independent of this projection.
 PRIVATE = re.compile(
-    r"(?i)(?:[a-z]:[\\/]|(?:^|[\s(=])[/\\]|://|localhost|\b(?:\d{1,3}\.){3}\d{1,3}\b|bearer\s|(?:token|password|api[_-]?key)\s*[:=]|\b(?:sk-|ghp_|github_pat_))"
+    r"(?i)(?:[a-z]:[\\/]|(?<!\w)[/\\]|://|localhost|\b(?:\d{1,3}\.){3}\d{1,3}\b|bearer\s|(?:token|password|api[_-]?key)\s*[:=]|\b(?:sk-|ghp_|github_pat_))"
 )
 TAKE = "take_version take_id created_at workflow_id node_id engine engine_version compare_group_id candidate_id resolved_positive resolved_negative resolved_trigger_words external_scene_in external_negative_in"
 OUTPUT = "schema_version proof_id saved_at output_node_id batch_index scope ckpt_name ckpt_sha256"
@@ -342,6 +342,46 @@ def valid_snapshot(doc):
     return True
 
 
+# workflow_copy strips named widgets. Validate the positional values that
+# LiteGraph actually loads, including KSampler's intervening seed control.
+WIDGET_FIELDS = {
+    "CheckpointLoaderSimple": ("ckpt_name",),
+    "CLIPTextEncode": ("text",),
+    "KSampler": ("seed", None, "steps", "cfg", "sampler_name", "scheduler", "denoise"),
+    "EmptyLatentImage": ("width", "height", "batch_size"),
+}
+
+
+class WidgetConflict(ValueError):
+    """The copy would use a different generation input."""
+
+
+def check_widgets(node, inputs):
+    values = node.get("widgets_values") or []
+    named = node.get("widgets_values_named") or {}
+    for index, field in enumerate(WIDGET_FIELDS.get(node["type"], ())):
+        if field is None:
+            continue
+        if field not in inputs:
+            raise WidgetConflict(field)
+        actual = inputs[field]
+        if isinstance(actual, list):
+            # Linked text is supplied by the verified Loader connection.
+            if field != "text":
+                raise WidgetConflict(field)
+            continue
+        if (
+            index >= len(values)
+            or values[index] != actual
+            or (field in named and named[field] != actual)
+            or any(
+                port["name"] == field and port.get("link") is not None
+                for port in node.get("inputs", [])
+            )
+        ):
+            raise WidgetConflict(field)
+
+
 def compatible(record, prompt, workflow):
     if (
         record.get("take_version") != 1
@@ -353,6 +393,11 @@ def compatible(record, prompt, workflow):
     loader = str(record["node_id"])
     ckpt, sampling = provenance(prompt, record["output_node_id"], loader)
     store.sha(record["ckpt_sha256"])
+    for polarity in ("positive", "negative"):
+        if polarity in sampling and sampling[polarity] != record.get(
+            "resolved_" + polarity
+        ):
+            raise WidgetConflict(polarity)
     if select(sampling, SAMPLING) != record["sampling"] or record.get(
         "incomplete_fields"
     ):
@@ -361,6 +406,9 @@ def compatible(record, prompt, workflow):
     links = {link[0]: link for link in workflow["links"]}
     for key, item in prompt.items():
         node = nodes[key]
+        if node["type"] != item["class_type"] or node.get("mode", 0) != 0:
+            return False
+        check_widgets(node, item["inputs"])
         ports = {
             port["name"]: (idx, port.get("link"))
             for idx, port in enumerate(node.get("inputs", []))
@@ -371,12 +419,6 @@ def compatible(record, prompt, workflow):
                 _, origin, slot, target, port, _ = links[wire]
                 if [str(origin), slot] != value or str(target) != key or port != idx:
                     return False
-            elif (
-                field != "snapshot"
-                and field in node.get("widgets_values_named", {})
-                and node["widgets_values_named"][field] != value
-            ):
-                return False
     snapshot = record["snapshot"]
     original = json.loads(prompt[loader]["inputs"]["snapshot"])
     if (
@@ -384,7 +426,7 @@ def compatible(record, prompt, workflow):
         or not record.get("ckpt_sha256")
         or project({"snapshot": original})["snapshot"] != snapshot
         or json.loads(nodes[loader]["widgets_values"][0]) != original
-        or any(nodes[k]["type"] != v["class_type"] for k, v in prompt.items())
+        or len(nodes) != len(workflow["nodes"])
         or not workflow.get("links")
     ):
         return False
@@ -467,22 +509,26 @@ def inspect_png(raw):
     try:
         unknown = []
         precise = False
-        if source.get("schema_version") == 1 and valid_snapshot(source["snapshot"]):
+        snapshots = [
+            json.loads(n["inputs"]["snapshot"])
+            for n in prompt.values()
+            if n.get("class_type") == "LoraReaderLoader"
+        ]
+        # Check before project() drops unsupported fields, including when the
+        # embedded take already lost a curve still present in the prompt.
+        embedded = source.get("snapshot", {})
+        if any(
+            row.get("strength_schedule") is not None
+            for doc in [embedded, *snapshots]
+            for row in doc.get("rows", [])
+        ) or any(row.get("schedule_active") for row in source.get("applied_rows", [])):
+            return {"level": "reference_only", "unknown": ["无法无损还原曲线"]}
+        if source.get("schema_version") == 1 and valid_snapshot(embedded):
             record = project(source)
             precise = True
-            if any(
-                "strength_schedule" in r and r["strength_schedule"] is not None
-                for r in source["snapshot"]["rows"]
-            ):
-                return {"level": "reference_only", "unknown": ["无法无损还原曲线"]}
             if set(source) - set(record):
                 unknown.append("未知扩展字段已忽略")
         else:
-            snapshots = [
-                json.loads(n["inputs"]["snapshot"])
-                for n in prompt.values()
-                if n.get("class_type") == "LoraReaderLoader"
-            ]
             if len(snapshots) == 1:
                 doc = snapshots[0]
                 precise = True
@@ -532,6 +578,8 @@ def inspect_png(raw):
                         workflow=workflow_copy(workflow, record["snapshot"]),
                     )
                     return result
+        except WidgetConflict as conflict:
+            unknown.append(f"工作流参数冲突 · {conflict}")
         except INVALID:
             pass
         unknown.append("工作流或执行来源未核准")
