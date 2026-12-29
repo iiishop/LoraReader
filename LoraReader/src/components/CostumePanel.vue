@@ -214,6 +214,11 @@ const fan = ref<InstanceType<typeof CostumeFan>>()
           v-for="(p, i) in images"
           :key="i"
           :class="{ missing: !p }"
+          :data-preview-key="
+            p
+              ? JSON.stringify([choice ?? selected, p.filename, p.image_id])
+              : undefined
+          "
           :data-grab="canDrag && p ? p.filename + ' · 拖到服装封面' : undefined"
           @pointerdown="down($event, p, choice ?? selected)"
           :aria-pressed="index === i"

@@ -516,12 +516,17 @@ dialog.model-detail {
   z-index: 6;
   font-size: 0.875rem;
 }
+.transfer-receipt {
+  margin-top: 8px;
+}
 .transfer-receipt span {
   flex: 1;
 }
 .transfer-receipt button {
   color: var(--accent);
   flex: none;
+  max-width: 60%;
+  overflow-wrap: anywhere;
 }
 .transfer-hint {
   pointer-events: none;

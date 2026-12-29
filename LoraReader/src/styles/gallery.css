@@ -958,7 +958,7 @@ dialog.model-detail {
   overflow: hidden auto;
   overflow-wrap: anywhere;
   transform-origin: top left;
-  scroll-padding: 68px 0 16px;
+  scroll-padding: 68px 0 calc(16px + var(--receipt-height, 0px));
 }
 .model-detail > div {
   transform-origin: top left;

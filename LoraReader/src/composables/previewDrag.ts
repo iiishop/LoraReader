@@ -20,6 +20,7 @@ export function usePreviewDrag(
   rows: () => Costume[],
   enabled: () => boolean,
   center: () => number,
+  hasSavedCover: (i: number) => boolean,
   drop: (item: Transfer, target: number) => void,
 ) {
   const active = shallowRef<Transfer>()
@@ -103,8 +104,7 @@ export function usePreviewDrag(
     const i = hit.value,
       item = active.value
     if (!item || i === undefined) return '拖到服装封面 · 滚轮换套 · Esc 取消'
-    const name = label(i),
-      row = rows()[i]
+    const name = label(i)
     if (badge(i) === '已包含') return name + ' 已包含 · 归属不变'
     if (badge(i)) return name + ' 已有此图 · 仅移出 ' + label(item.source!)
     const action =
@@ -113,11 +113,7 @@ export function usePreviewDrag(
         : rows().some((r) => r.previews.includes(item.picture.filename))
           ? '保留原归属 · 同时加入 '
           : '松开归入 '
-    return (
-      action +
-      name +
-      (row.previews[row.main_preview_index] ? '' : ' · 设为封面')
-    )
+    return action + name + (hasSavedCover(i) ? '' : ' · 设为封面')
   })
 
   function scroll(n: number) {

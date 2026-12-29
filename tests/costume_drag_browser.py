@@ -136,10 +136,87 @@ def run(page, root, url):
     expect(page.locator(".transfer-receipt")).to_contain_text("已设封面")
     settle(page)
     shot("03-saved")
-    undo()
+    # Follow the real tab order without letting locator.click() reveal controls.
+    receipt = page.locator(".transfer-receipt")
+    assert not receipt.locator(":focus").count()
+    visited = set()
+    covered = []
+    for _ in range(60):
+        page.keyboard.press("Tab")
+        state = page.evaluate("""() => {
+            const el = document.activeElement
+            const receipt = document.querySelector('.transfer-receipt')
+            const box = el.getBoundingClientRect()
+            const edge = receipt.getBoundingClientRect().top
+            const style = getComputedStyle(el)
+            const bottom = box.bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+            return [el.getAttribute('aria-label') || el.textContent.trim(),
+                    !el.closest('.costume-fan,.transfer-receipt') && bottom > edge,
+                    bottom, edge]
+        }""")
+        name, hidden, *_ = state
+        if hidden:
+            covered.append(state)
+        if name in ("Cloud Cloud", "cape cape", "服装图 1"):
+            visited.add(name)
+            shot(
+                {
+                    "Cloud Cloud": "06-cloud",
+                    "服装图 1": "07-outfit",
+                    "cape cape": "08-cape",
+                }[name]
+            )
+        if name == "撤销":
+            break
+    expect(button(page, "撤销")).to_be_focused()
+    assert len(visited) == 3, visited
+    assert not covered, covered
+    page.keyboard.press("Enter")
+    expect(receipt).to_contain_text("已撤销")
+    assert read() == rows and fan.evaluate("e=>e.isConnected")
     current(main.name)
     settle(page)
     shot("04-undo")
+    start()
+    aim(4)
+    release()
+    expect(button(page, "撤销")).to_be_visible()
+    button(page, "全部").click()
+    start(page.get_by_title(shared, exact=True))
+    aim(2)
+    assert not release()["changed"]
+    expect(receipt).to_contain_text("归属未变")
+    shot("09-duplicate")
+    expect(button(receipt, "撤销")).to_have_count(0)
+    assert read()[3]["previews"] == [main.name]
+    last = button(page, "撤销上次归入 4 · 银杏")
+    expect(last).to_be_visible()
+    page.route(API, lambda r: r.fulfill(status=422, json={"error": "invalid"}), times=1)
+    start()
+    aim(5)
+    release(422)
+    expect(button(page, "重试")).to_be_visible()
+    button(receipt, "关闭提示").click()
+    expect(last).to_be_visible()
+    shot("10-retained")
+    last.click()
+    expect(receipt).to_contain_text("已撤销")
+    assert read() == rows
+    current(main.name)
+    print(
+        "PASS Tab rings clear of receipt, explicit previous undo after duplicate and 422"
+    )
+    second = page.get_by_title("Mist Temple_3.png", exact=True)
+    second.focus()
+    start(second)
+    aim(7)
+    release()
+    current(main.name)
+    undo()
+    settle(page)
+    expect(second).to_be_focused()
+    shot("11-focus")
+    print("PASS undo restores rebuilt thumbnail focus without selecting it")
     start()
     aim(4)
     page.locator(".model-detail").evaluate("d=>d.releasePointerCapture(1)")
@@ -161,6 +238,7 @@ def run(page, root, url):
     mouse.move(*point(button(page, "下一套")))
     expect(page.locator(CENTER)).to_have_text("7 · 夜幕 · 0")
     aim(7)
+    expect(hint).to_contain_text("设为封面")
     release()
     assert read()[6]["main_preview_index"] == 1 and read()[6]["previews"] == [
         "gone.png",
@@ -169,6 +247,7 @@ def run(page, root, url):
     undo()
     start(page.locator(THUMBS).nth(1))
     aim(3)
+    expect(hint).to_have_text("松开归入 3 · 暖砂")
     release()
     current(main.name)
     undo()
@@ -314,6 +393,41 @@ def run(page, root, url):
           e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
     assert upload.value.ok and len(uploads) == 1 and not errors, errors
     print("PASS external Files only")
+    settle(page)
+    for index in [None, 8, 0]:
+        page.get_by_title("关闭详情").click()
+        expect(page.locator(".model-detail")).to_have_count(0)
+        target = rows[3]
+        target["previews"] = ["Mist Temple_2.png"]
+        if index is None:
+            target.pop("main_preview_index")
+        else:
+            target["main_preview_index"] = index
+        side.write_text(json.dumps(record))
+        open_detail()
+        expect(page.locator('.model-detail[style*="--reveal"]')).to_have_count(0)
+        button(page, "全部").click()
+        page.get_by_title(main.name, exact=True).click()
+        current(main.name)
+        start()
+        aim(4)
+        if index is None:
+            shot("12-legacy")
+        expect(hint).to_have_text(
+            "松开归入 4 · 新名字" + (" · 设为封面" if index != 0 else "")
+        )
+        release()
+        expect(button(page, "撤销")).to_be_visible()
+        assert read()[3]["previews"] == target["previews"] + [main.name]
+        assert read()[3]["main_preview_index"] == (1 if index != 0 else 0)
+        button(page, "撤销").click()
+        expect(receipt).to_contain_text("已撤销")
+        assert (
+            read()[3]["main_preview_index"] == 0
+            and read()[3]["previews"] == target["previews"]
+        )
+    assert not errors, errors
+    print("PASS missing, out-of-bounds and valid legacy cover predictions")
 
 
 if __name__ == "__main__":

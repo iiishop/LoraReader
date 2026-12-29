@@ -367,10 +367,22 @@ const { active, tooltip, ghost, down, hint, canDrag, label, cancel } =
       !locked.value &&
       !uncertain.value,
     () => choice.value?.index ?? editor.value?.selected ?? 0,
+    (i) => {
+      // Display may fall back to slot zero. The write API requires an explicit index.
+      const raw = data.value?.config.costumes
+      const cover = Array.isArray(raw) ? raw[i]?.main_preview_index : undefined
+      return Number.isInteger(cover) && !!costumes.value?.[i]?.previews[cover]
+    },
     assign,
   )
-type Notice = InstanceType<typeof TransferReceipt>['$props']['notice']
+type Notice = InstanceType<typeof TransferReceipt>['$props']['notice'] & {
+  last?: { action: string; run: () => void }
+}
 const notice = shallowRef<Notice>()
+function dismissNotice() {
+  const last = notice.value?.error && notice.value.last
+  notice.value = last ? { text: '上次操作已保存', ...last, last } : undefined
+}
 const saving = ref(false)
 let accepted: Snapshot | undefined
 watch(
@@ -388,6 +400,7 @@ watch(
 )
 
 function bookmark() {
+  const focus = document.activeElement as HTMLElement | null
   return {
     all: all.value,
     index: index.value,
@@ -396,7 +409,8 @@ function bookmark() {
     selected: editor.value!.selected,
     local: editor.value!.panel?.local,
     choice: choice.value,
-    focus: document.activeElement as HTMLElement | null,
+    focus,
+    thumbnail: focus?.dataset.previewKey,
     top: slot.value!.closest('dialog')!.scrollTop,
     left: strip.value?.scrollLeft,
   }
@@ -423,7 +437,7 @@ async function transfer(
   const { filename, image_id } = item.picture
   const destination = label(to)
   const before = costumes.value!
-  const previous = notice.value
+  const last = notice.value?.last
   saving.value = writing.value = true
   issue.value = ''
   notice.value = {
@@ -453,9 +467,8 @@ async function transfer(
     if (!result.changed) {
       notice.value = {
         text: '已在此套 · 归属未变',
-        ...(previous?.action === '撤销'
-          ? { action: previous.action, run: previous.run }
-          : {}),
+        ...last,
+        last,
       }
       return
     }
@@ -500,13 +513,13 @@ async function transfer(
       const cover =
         rows[to].previews[rows[to].main_preview_index] === filename &&
         !before[to].previews.includes(filename)
+      const operation = (item.source === null ? '归入 ' : '移到 ') + destination
+      const run = () => transfer(item, to, place, result.undo)
       notice.value = {
-        text:
-          (item.source === null ? '已归入 ' : '已移到 ') +
-          destination +
-          (cover ? ' · 已设封面' : ''),
+        text: '已' + operation + (cover ? ' · 已设封面' : ''),
         action: '撤销',
-        run: () => transfer(item, to, place, result.undo),
+        run,
+        last: { action: '撤销上次' + operation, run },
       }
     }
     await nextTick()
@@ -522,11 +535,20 @@ async function transfer(
       writing.value = false
       await nextTick()
       if (slot.value) {
+        // Filtering unmounts the moved thumbnail. A reused slot may also
+        // represent another file, so resolve by scope and picture identity.
+        const target = place.thumbnail
+          ? Array.from(
+              slot.value
+                .closest('dialog')!
+                .querySelectorAll<HTMLElement>('[data-preview-key]'),
+            ).find((el) => el.dataset.previewKey === place.thumbnail)
+          : place.focus
         const focus =
-          place.focus?.isConnected &&
-          place.focus.offsetWidth &&
-          !place.focus.matches(':disabled')
-            ? place.focus
+          target?.isConnected &&
+          target.offsetWidth &&
+          !target.matches(':disabled')
+            ? target
             : shown.value
               ? slot.value
               : (back.value ?? addPreview.value)
@@ -547,6 +569,7 @@ async function transfer(
     } else {
       notice.value = {
         error: true,
+        last,
         text: undo ? '撤销失败，已保存的归属未变' : '未保存，原归属未变',
         action: '重试',
         run: () => transfer(item, to, undo ? place : bookmark(), undo),
@@ -1206,6 +1229,9 @@ defineExpose({ close, key })
                   :disabled="locked || uncertain"
                   :class="{ on: index === full }"
                   :title="p.filename"
+                  :data-preview-key="
+                    JSON.stringify([null, p.filename, p.image_id])
+                  "
                   @click="index = full"
                   :data-grab="
                     canDrag
@@ -1380,7 +1406,7 @@ defineExpose({ close, key })
     <TransferReceipt
       v-else-if="!active && notice && !scopeUncertain"
       :notice="notice"
-      @dismiss="notice = undefined"
+      @dismiss="dismissNotice"
     />
     <Layer v-if="deletion" label="确认删除" @close="deletion = undefined">
       <h2>删除这张本地预览图？</h2>
