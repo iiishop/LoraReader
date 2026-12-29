@@ -19,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import {
   request,
+  libraryChanged,
   detailAsset,
   message,
   photo,
@@ -31,6 +32,8 @@ import {
 } from '../api'
 import {
   library,
+  scopeUncertain,
+  useDraftProtection,
   revision,
   assets,
   scan,
@@ -284,6 +287,15 @@ watch(preview, () => {
   stopZoom()
 })
 const uncertain = ref(false)
+useDraftProtection(() => !!editor.value?.dirty || writing.value)
+watch(scopeUncertain, (invalid) => {
+  if (!invalid) return
+  stopZoom()
+  viewer.value = moving.value = confirm.value = false
+  choice.value = deletion.value = undefined
+  pending = undefined
+  nextTick(() => alertBox.value?.focus())
+})
 // Canvas panning captures pointerdown and would redirect a retry click
 // away from its button. Let the native click reach the control instead.
 function protectRetry(e: PointerEvent) {
@@ -305,7 +317,7 @@ function returnFromViewer(image?: HTMLImageElement) {
     )
 }
 async function reconcile() {
-  if (locked.value || !uncertain.value) return
+  if (scopeUncertain.value || locked.value || !uncertain.value) return
   writing.value = true
   try {
     await verifySnapshot()
@@ -382,7 +394,12 @@ function close() {
   guard(() => {
     const img = hero.value
     let shot: ReturnType<typeof capture>
-    if (validOrigin() && coverUrl.value && !error.value) {
+    if (
+      !scopeUncertain.value &&
+      validOrigin() &&
+      coverUrl.value &&
+      !error.value
+    ) {
       if (
         img &&
         picture.value &&
@@ -414,6 +431,10 @@ function proceed(save = false) {
   confirm.value = false
   const action = pending
   pending = undefined
+  if (scopeUncertain.value) {
+    if (!save) editor.value?.cancel()
+    return
+  }
   if (save) {
     nextTick(() => {
       pending = action
@@ -426,6 +447,7 @@ function proceed(save = false) {
   }
 }
 async function refresh(identity?: string, filename?: string) {
+  if (scopeUncertain.value) return
   const snap = await load(async () => {
     const s = await request<Snapshot>(
       'previews?' +
@@ -444,12 +466,13 @@ async function refresh(identity?: string, filename?: string) {
     i >= 0 ? i : Math.max(0, Math.min(snap.items.length - 1, index.value))
 }
 async function write(action: () => Promise<void>) {
-  if (locked.value || uncertain.value) return
+  if (scopeUncertain.value || locked.value || uncertain.value) return
   writing.value = true
   issue.value = ''
   try {
     await action()
   } catch (e) {
+    if (scopeUncertain.value || libraryChanged(e)) return
     const conflict =
       e instanceof Failure && e.message === 'Config field changed'
     issue.value = conflict ? '' : message(e)
@@ -525,7 +548,7 @@ function upload(
   bind?: (binding: PreviewBinding) => void,
 ) {
   dragging.value = false
-  if (locked.value || uncertain.value) return
+  if (scopeUncertain.value || locked.value || uncertain.value) return
   if (files)
     queue.value = Array.from(files, (f) => ({
       key: Symbol(),
@@ -538,6 +561,7 @@ function upload(
   write(async () => {
     let last: string | undefined
     for (const item of queue.value) {
+      if (scopeUncertain.value) return
       if (item.phase !== phase) continue
       const form = new FormData()
       form.append('path', target.path)
@@ -551,11 +575,13 @@ function upload(
           id,
           form,
         )
+        if (scopeUncertain.value) return
         last = uploaded.filename
         item.bind?.(uploaded)
         item.phase = 'done'
         item.status = '完成'
       } catch (e) {
+        if (scopeUncertain.value || libraryChanged(e)) return
         item.status = message(e)
         item.phase =
           e instanceof Failure && e.status < 500 ? 'failed' : 'unknown'
@@ -627,6 +653,7 @@ function step(d: number) {
 }
 function key(e: KeyboardEvent) {
   if (
+    scopeUncertain.value ||
     viewer.value ||
     moving.value ||
     deletion.value ||
@@ -693,6 +720,7 @@ onMounted(async () => {
   // Layer.showModal runs in the parent mount hook. Never wait for I/O here.
   await nextTick()
   if (
+    !scopeUncertain.value &&
     validOrigin(true) &&
     slot.value &&
     initialUrl === coverUrl.value &&
@@ -754,19 +782,32 @@ defineExpose({ close, key })
     >
       <X />
     </button>
-    <button v-if="uncertain && !moving" :disabled="locked" @click="reconcile">
+    <button
+      v-if="!scopeUncertain && uncertain && !moving"
+      :disabled="locked"
+      @click="reconcile"
+    >
       刷新核对
     </button>
     <div
-      v-if="issue && !moving"
+      v-if="scopeUncertain || (issue && !moving)"
       ref="alertBox"
       tabindex="-1"
       class="danger"
       role="alert"
     >
-      {{ issue }}
+      {{
+        scopeUncertain
+          ? '其他窗口已切换目录，无法保存。请复制草稿后取消修改。'
+          : issue
+      }}
     </div>
-    <div v-if="error" ref="readError" tabindex="-1" class="danger">
+    <div
+      v-if="error && !scopeUncertain"
+      ref="readError"
+      tabindex="-1"
+      class="danger"
+    >
       {{ error }}
       <button :disabled="locked" @click="uncertain ? reconcile() : refresh()">
         重试
@@ -780,14 +821,15 @@ defineExpose({ close, key })
       @open="openCostume"
       @leave="leaveCostume(true)"
       :asset="current"
-      :ready="!!data"
+      :ready="!!data && !scopeUncertain"
       :pictures="items"
       @upload="(files, bind) => upload(files, 'waiting', bind)"
-      :locked="locked || (uncertain && !!data)"
+      :locked="scopeUncertain ? writing : locked || (uncertain && !!data)"
       @save="save"
       v-slot="{ editing, managing }"
     >
       <div
+        v-if="!scopeUncertain"
         v-show="!managing"
         :class="{ drop: dragging, 'edit-previews': editing }"
         @dragover.prevent="dragging = !outfit && !locked && !uncertain"
@@ -950,7 +992,7 @@ defineExpose({ close, key })
       </div>
     </Editor>
     <button
-      v-show="!outfit"
+      v-show="!outfit && !scopeUncertain"
       :disabled="!data || locked || uncertain"
       @click="
         guard(() => {
@@ -962,7 +1004,7 @@ defineExpose({ close, key })
       <FolderInput />
       移动到
     </button>
-    <details ref="details" v-show="!outfit">
+    <details ref="details" v-show="!outfit && !scopeUncertain">
       <summary @click.prevent="toggleTraining" :aria-expanded="training">
         训练详情
       </summary>
@@ -990,7 +1032,10 @@ defineExpose({ close, key })
     <Layer v-if="confirm" label="未保存" @close="keepEditing">
       <h2>有未保存的修改</h2>
       <button autofocus @click="keepEditing">继续编辑</button>
-      <button :disabled="!data || locked || uncertain" @click="proceed(true)">
+      <button
+        :disabled="scopeUncertain || !data || locked || uncertain"
+        @click="proceed(true)"
+      >
         保存并继续
       </button>
       <button @click="proceed()">放弃修改</button>

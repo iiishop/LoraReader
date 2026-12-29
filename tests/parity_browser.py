@@ -231,6 +231,8 @@ def parity(page, url, app, root):
     with page.expect_response(lambda r: r.request.method == "DELETE") as conflict:
         button(page, "确认删除").click()
     assert conflict.value.status == 409 and recipe.exists()
+    expect(page.locator(".banner.danger")).to_have_count(0)
+    expect(count).to_have_text("7")
     expect(page.locator(".recipe-drawer [role=alert]")).to_contain_text("刷新核对")
     expect(remove).to_be_disabled()
     button(page, "关闭并重新读取").click()
@@ -407,6 +409,7 @@ def motion_feedback(page, root):
     assert quick.evaluate("e=>e.offsetWidth") == width
     page.evaluate("releaseCopy()")
     expect(quick).to_contain_text("已复制")
+    expect(page.locator(".toast")).to_have_count(0)
     assert quick.evaluate("e=>e.offsetWidth") == width
     expect(quick.locator("small")).to_have_count(0)
     assert quick.evaluate("e=>e.offsetWidth") == width
@@ -571,6 +574,7 @@ def retry_after_library_change(page, url, app, root):
         if dismiss.is_visible():
             dismiss.click()
         expect(page.locator(".model-detail")).to_have_count(0)
+        expect(page.locator(".card")).to_have_count(0)
         with page.expect_response("**/config") as response:
             button(alert, "重试").click()
         assert (
@@ -627,6 +631,8 @@ def retry_directory_switch(page, url, app, root):
             before = client.get("/config").json
             assert before["lora_path"] == str(destination if committed else original)
             if committed:
+                expect(page.locator(".card, .setup code, .title b")).to_have_count(0)
+                expect(alert).not_to_contain_text("仍显示")
                 second = page.context.browser.new_page(
                     viewport={"width": 1440, "height": 900}
                 )
@@ -886,6 +892,526 @@ def deep_folder(browser, url, app, root):
         page.close()
 
 
+def report_keyboard(page):
+    scan = button(page, "重新扫描")
+    groups = page.locator(".issues [aria-pressed]")
+    repairs = page.locator(".preview-repair")
+    family = page.locator(".bar").first
+    scan.focus()
+    page.keyboard.press("Tab")
+    expect(family).to_be_focused()
+    for width, height, size in [(760, 820, 100), (390, 600, 200)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("size=>document.documentElement.style.fontSize=size+'%'", size)
+        with page.expect_response("**/health"):
+            scan.click()
+        expect(scan).to_be_enabled()
+        expect(page.locator(".desk [role=status]")).to_contain_text("体检完成")
+        expect(page.locator(".toast")).to_have_count(0)
+        scan.focus()
+        tabs, rows = groups.all(), repairs.all()
+        assert len(tabs) == 3 and len(rows) == 2
+        order = [scan, *tabs, *rows, family]
+        for target in order[1:]:
+            page.keyboard.press("Tab")
+            expect(target).to_be_focused()
+            if target is tabs[0]:
+                assert page.locator(".desk").evaluate("el=>el.scrollTop") == 0
+            if target is rows[0]:
+                assert target.locator(".push").evaluate("""el=>{
+                    const r=el.getBoundingClientRect()
+                    return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el
+                }""")
+        for target in reversed(order[:-1]):
+            page.keyboard.press("Shift+Tab")
+            expect(target).to_be_focused()
+        assert page.locator(".desk").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def health_scope(page, url, app, root, empty):
+    other = page.context.browser.new_page(viewport={"width": 1440, "height": 900})
+    try:
+        for existing in (False, True):
+            assert (
+                app.test_client()
+                .post("/config", json={"lora_path": str(root)})
+                .status_code
+                == 200
+            )
+            for window in (page, other):
+                window.goto(url)
+                expect(window.locator(".title b")).to_have_text("4")
+            if existing:
+                button(page, "库体检").click()
+                expect(page.locator(".report")).to_be_visible()
+            held = []
+            page.route("**/health", held.append, times=1)
+            with page.expect_request("**/health"):
+                button(page, "重新扫描" if existing else "库体检").click()
+            button(other, "设置").click()
+            other.locator(".setup input").fill(str(empty))
+            button(other, "切换目录").click()
+            expect(other.locator(".empty")).to_be_visible()
+            with page.expect_response("**/health") as conflict:
+                held.pop().continue_()
+            assert conflict.value.status == 409
+            assert conflict.value.json()["error"] == "Library changed"
+            expect(page.get_by_role("alert")).to_contain_text("其他窗口")
+            expect(page.locator(".report,.card,.toast,.title b")).to_have_count(0)
+            button(page, "全部 LoRA").click()
+            expect(page.locator(".card,.empty")).to_have_count(0)
+            with page.expect_response("**/config") as retry:
+                button(page, "重试").click()
+            assert retry.value.request.method == "GET"
+            assert (
+                retry.value.json()["library_id"]
+                == app.test_client().get("/config").json["library_id"]
+            )
+            expect(page.locator(".title b")).to_have_text("0")
+            expect(page.locator(".empty")).to_be_visible()
+    finally:
+        other.close()
+    print(
+        "PASS first and refreshed health 409 clear previous results and retry current library"
+    )
+
+
+def scan_feedback(page, url, app, root):
+    fixture(root, "", 4)
+    for name in ("Night Street", "Frost"):
+        (root / name).with_suffix(".png").unlink()
+    empty = root.parent / "empty"
+    empty.mkdir()
+    assert (
+        app.test_client().post("/config", json={"lora_path": str(root)}).status_code
+        == 200
+    )
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.goto(url)
+    expect(page.locator(".title b")).to_have_text("4")
+    button(page, "设置").click()
+    force = button(page, "强制重扫")
+    primary = page.locator(".setup .primary").bounding_box()
+    assert abs(force.bounding_box()["y"] - primary["y"] - primary["height"] - 12) < 1
+    assert page.locator(".setup input").bounding_box()["height"] < 60
+    held = []
+    page.route("**/scan-all-loras?force=1", held.append, times=1)
+    with page.expect_request("**/scan-all-loras?force=1"):
+        force.click()
+    expect(page.locator(".setup")).to_contain_text("正在扫描")
+    expect(page.locator(".banner")).to_have_count(0)
+    button(page, "全部 LoRA").click()
+    expect(page.locator(".title")).to_contain_text("正在更新")
+    expect(page.locator(".card")).to_have_count(4)
+    held.pop().continue_()
+    expect(page.locator(".toast")).to_have_count(1)
+    button(page, "库体检").click()
+    report = page.locator(".report")
+    expect(report).to_have_css("column-gap", "24px")
+    for panel in report.locator(".surface").all():
+        expect(panel).to_have_css("border-top-width", "0px")
+    button(page, "重新扫描").click()
+    expect(page.locator(".toast")).to_have_count(2)
+    page.set_viewport_size({"width": 959, "height": 760})
+    expect(page.locator(".toast")).to_have_count(1)
+    assert (
+        page.locator(".issues").bounding_box()["y"]
+        < page.locator(".bar").first.bounding_box()["y"]
+    )
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    assert page.locator(".desk").evaluate("e=>e.scrollWidth<=e.clientWidth")
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    expect(page.locator(".toast")).to_have_count(1)
+    button(page, "关闭提示").click()
+
+    report_keyboard(page)
+    rows = page.locator(".finding")
+    expect(rows).to_have_count(2)
+    original = rows.first.locator("code").inner_text()
+    rows.first.locator("strong").click()
+    expect(button(page, "添加预览")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(button(rows.first, "补预览")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(button(page, "添加预览")).to_be_focused()
+    page.locator(".drawer input[type=file]").set_input_files(root / "A/Iris.png")
+    expect(page.locator(".hero img")).to_be_visible()
+    expect(button(page, "添加预览")).to_be_enabled()
+    page.keyboard.press("Escape")
+    expect(rows).to_have_count(1)
+    expect(rows.first).not_to_contain_text(original)
+    expect(button(rows.first, "补预览")).to_be_focused()
+    page.locator(".issues button", has_text="缺少信息").click()
+    rows.first.locator("strong").click()
+    expect(page.locator(".drawer")).to_have_count(0)
+    for action, field in [("补触发词", "触发词"), ("补备注", "备注")]:
+        target = button(rows.first, action)
+        target.click()
+        expect(page.get_by_label(field, exact=True)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(target).to_be_focused()
+
+    page.route("**/health", held.append, times=1)
+    with page.expect_request("**/health"):
+        button(page, "重新扫描").click()
+    expect(page.locator(".findings[inert]")).to_be_visible()
+    held.pop().fulfill(status=503, json={"error": "Synthetic failure"})
+    expect(page.get_by_role("alert")).to_contain_text("仍显示上次体检结果")
+    button(page, "重试").click()
+    expect(page.locator(".findings:not([inert])")).to_be_visible()
+    button(page, "设置").click()
+    page.locator(".setup input").fill(str(empty))
+    page.route("**/scan-all-loras", held.append, times=1)
+    with page.expect_request("**/scan-all-loras"):
+        button(page, "切换目录").click()
+    expect(page.locator(".scan-grid")).to_be_visible()
+    expect(page.locator(".title b,.card,.report,.toast")).to_have_count(0)
+    held.pop().fulfill(status=503, json={"error": "Synthetic failure"})
+    expect(page.get_by_role("alert")).not_to_contain_text("仍显示")
+    expect(page.locator(".empty,.card,.scan-grid")).to_have_count(0)
+    button(page, "库体检").click()
+    expect(page.locator(".desk")).to_contain_text("扫描失败")
+    expect(page.locator(".report")).to_have_count(0)
+    expect(page.get_by_text("本次扫描未发现这类问题")).to_have_count(0)
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    button(page, "重试").click()
+    result = page.get_by_text("本次扫描未发现这类问题")
+    expect(result).to_be_visible()
+    expect(page.locator(".toast")).to_have_count(0)
+    assert result.evaluate("""el=>{
+        const r=el.getBoundingClientRect()
+        return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el
+    }""")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    health_scope(page, url, app, root, empty)
+    page.emulate_media(reduced_motion="no-preference")
+    print("PASS scan feedback, recovery, repair focus, narrow report and notices")
+
+
+COSTUME_DRAFTS = (
+    ("白昼 · 亚麻衬衫", "First draft"),
+    ("暮色 · 绒面长风衣", "Second draft"),
+)
+
+
+def prepare_costume_drafts(page):
+    prompt = page.get_by_label("服装词", exact=True)
+    name = page.get_by_label("服装名称", exact=True)
+    button(page, "添加服装").click()
+    button(page, "从触发词生成默认项").click()
+    expect(prompt).to_have_value("old_scope_token")
+    button(page, "从备注追加 1 套").click()
+    expect(prompt).to_have_value("old_scope_note")
+    button(page, "取消修改").click()
+
+    # Start fresh so both import actions would be available without the scope guard.
+    button(page, "添加服装").click()
+    for title, text in COSTUME_DRAFTS:
+        button(page, "新增服装").click()
+        name.fill(title)
+        prompt.fill(text)
+    expect(button(page, "从触发词生成默认项")).to_be_enabled()
+    expect(button(page, "从备注追加 1 套")).to_be_enabled()
+    return prompt
+
+
+def check_costume_drafts(page, prompt):
+    for action in (
+        "新增服装",
+        "从触发词生成默认项",
+        "从备注追加 1 套",
+        "上移",
+        "下移",
+        "移除此套",
+    ):
+        expect(button(page, action)).to_have_count(0)
+    name = page.get_by_label("服装名称", exact=True)
+    expect(name).not_to_be_editable()
+    expect(prompt).not_to_be_editable()
+    for i, (title, text) in enumerate(COSTUME_DRAFTS, 1):
+        button(page, f"{i} · {title}").click()
+        expect(name).to_have_value(title)
+        expect(prompt).to_have_value(text)
+        prompt.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.press("Control+c")
+        page.wait_for_function(
+            "async value => await navigator.clipboard.readText() === value",
+            arg=text,
+        )
+
+
+def check_costume_tab_hit(page, prompt):
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    first, second = COSTUME_DRAFTS
+    button(page, f"1 · {first[0]}").click()
+    for _ in range(3):  # second tab, name, prompt
+        page.keyboard.press("Tab")
+    expect(prompt).to_be_focused()
+    page.keyboard.press("Control+a")
+    tab = button(page, f"2 · {second[0]}")
+    # Align the last glyph with the sticky close button even if the name wraps.
+    x, y = tab.locator("span").evaluate("""span => {
+        const text = span.firstChild
+        const last = document.createRange()
+        last.setStart(text, text.length - 1)
+        last.setEnd(text, text.length)
+        const drawer = span.closest("dialog")
+        const close = drawer.querySelector(".close-detail").getBoundingClientRect()
+        const rect = last.getBoundingClientRect()
+        drawer.scrollTop += rect.y + rect.height / 2 - close.y - close.height / 2
+        const hit = last.getBoundingClientRect()
+        return [hit.x + hit.width / 2, hit.y + hit.height / 2]
+    }""")
+    if folder := os.getenv("SCOPE_SHOTS"):
+        page.screenshot(path=Path(folder) / "last-glyph.png")
+    page.mouse.click(x, y)
+    expect(tab).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_label("服装名称", exact=True)).to_have_value(second[0])
+    expect(prompt).to_have_value(second[1])
+    expect(page.get_by_text("有未保存的修改", exact=True)).not_to_be_visible()
+    if folder:
+        page.screenshot(path=Path(folder) / "selected-costume.png")
+    page.get_by_title("关闭详情").click()
+    expect(page.get_by_text("有未保存的修改", exact=True)).to_be_visible()
+    button(page, "继续编辑").click()
+    expect(prompt).to_have_value(second[1])
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
+
+
+def cross_scope(browser, url, app, root):
+    fixture(root, "old", 4)
+    empty = root.parent / "new-scope"
+    empty.mkdir()
+    recipe = root / "LoraCombine/old/config.json"
+    recipe.parent.mkdir(parents=True)
+    recipe.write_text(
+        json.dumps(
+            {
+                "name": "Legacy",
+                "loras": [
+                    {
+                        "name": "Mist Temple.safetensors",
+                        "relative_path": "A",
+                        "weight": 0.8,
+                    },
+                    {
+                        "name": "Night Street.safetensors",
+                        "relative_path": "",
+                        "weight": 0.65,
+                    },
+                ],
+            }
+        )
+    )
+    page, other = [
+        browser.new_page(
+            viewport={"width": 1440, "height": 900},
+            reduced_motion="reduce",
+            permissions=["clipboard-read", "clipboard-write"],
+        )
+        for _ in range(2)
+    ]
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        for scenario in (
+            "detail",
+            "edit",
+            "costume",
+            "save",
+            "list",
+            "drawer",
+            "recipe",
+            "weight",
+            "costume-save",
+            "late",
+        ):
+            costume_draft = scenario in ("costume", "costume-save")
+            if scenario == "costume-save":
+                side = root / "A/Mist Temple.json"
+                side.write_text(
+                    json.dumps(
+                        {
+                            "activation text": "old_scope_token",
+                            "notes": "Rain: old_scope_note",
+                        }
+                    )
+                )
+                original = side.read_bytes()
+            assert (
+                app.test_client()
+                .post("/config", json={"lora_path": str(root)})
+                .status_code
+                == 200
+            )
+            for window in (page, other):
+                window.goto(url)
+                expect(window.locator(".title b")).to_have_text("4")
+            held = []
+            endpoint = "**/health"
+            if scenario in ("detail", "edit", "costume", "late"):
+                button(page, "库体检").click()
+                expect(page.locator(".report")).to_be_visible()
+                page.route(endpoint, held.append, times=1)
+                with page.expect_request(endpoint):
+                    button(page, "重新扫描").click()
+                button(page, "全部 LoRA").click()
+            if costume_draft or scenario in ("detail", "edit", "save"):
+                mist(page)
+                expect(button(page, "编辑")).to_be_enabled()
+                if scenario == "costume-save":
+                    field = prepare_costume_drafts(page)
+                    endpoint = "**/update-config"
+                elif scenario == "costume":
+                    button(page, "添加服装").click()
+                    button(page, "新增服装").click()
+                    field = page.get_by_label("服装词", exact=True)
+                elif scenario != "detail":
+                    button(page, "编辑").click()
+                    field = page.get_by_label("备注", exact=True)
+                    if scenario == "save":
+                        endpoint = "**/update-config"
+            if scenario == "list":
+                endpoint = "**/lora-combinations"
+            if scenario in ("drawer", "recipe"):
+                button(page, "组合配方").click()
+                endpoint = "**/combination-previews/**"
+                page.route(endpoint, held.append, times=1)
+                with page.expect_request(endpoint):
+                    page.locator(".recipe-card").click()
+                field = page.get_by_label("配方名称", exact=True)
+            if scenario == "weight":
+                button(page, "组合配方").click()
+                with page.expect_response("**/combination-previews/**"):
+                    page.locator(".recipe-card").click()
+                field = page.get_by_label("Mist Temple 精调", exact=True)
+                endpoint = "**/lora-combinations/*"
+            recipe_draft = scenario in ("recipe", "weight")
+            draft = recipe_draft or costume_draft or scenario in ("edit", "save")
+            if draft:
+                expected = "1.25" if scenario == "weight" else "Keep this draft"
+                if scenario == "costume-save":
+                    expected = COSTUME_DRAFTS[1][1]
+                else:
+                    field.fill(expected)
+                if recipe_draft:
+                    expect(button(page, "保存配方")).to_be_enabled()
+                if scenario == "recipe":
+                    button(page, "加入 LoRA").click()
+                    expect(page.locator(".picker")).to_be_visible()
+            button(other, "设置").click()
+            other.locator(".setup input").fill(str(empty))
+            button(other, "切换目录").click()
+            expect(other.locator(".empty")).to_be_visible()
+            if scenario == "late":
+                button(page, "设置").click()
+                button(page, "强制重扫").click()
+                expect(page.locator(".title b")).to_have_text("0")
+            with page.expect_response(endpoint) as response:
+                if scenario == "list":
+                    button(page, "组合配方").click()
+                elif scenario == "save":
+                    button(page, "保存").click()
+                elif scenario == "costume-save":
+                    button(page, "保存服装").click()
+                elif scenario == "weight":
+                    button(page, "保存配方").click()
+                else:
+                    held.pop().continue_()
+            assert (
+                response.value.status == 409
+                and response.value.json()["error"] == "Library changed"
+            )
+            if scenario == "late":
+                settle(page)
+                expect(page.locator(".title b")).to_have_text("0")
+                expect(page.locator(".banner")).to_have_count(0)
+                continue
+            alert = page.locator(".banner.danger")
+            expect(alert).to_contain_text("其他窗口")
+            if draft:
+                page.bring_to_front()
+                expect(page.locator(".drawer [role=alert]")).to_contain_text("其他窗口")
+                expect(field).to_have_value(expected)
+                expect(page.locator(".drawer [role=alert]")).to_be_in_viewport()
+                expect(
+                    page.locator(".card:visible,.recipe-card,.report")
+                ).to_have_count(0)
+                if folder := os.getenv("SCOPE_SHOTS"):
+                    page.screenshot(path=Path(folder) / f"draft-{scenario}.png")
+                page.evaluate("navigator.clipboard.writeText('before-copy')")
+                if scenario == "weight":
+                    assert response.value.request.method == "PUT"
+                    expect(
+                        page.locator(".member .member-actions,.member [type=range]")
+                    ).to_have_count(0)
+                    expect(
+                        page.get_by_label("Night Street 精调", exact=True)
+                    ).to_have_value("0.65")
+                    expect(field).not_to_be_editable()
+                    field.click()
+                    expect(field).to_be_focused()
+                    page.keyboard.press("ArrowUp")
+                    page.keyboard.press("Control+a")
+                else:
+                    field.select_text()
+                page.keyboard.press("Control+c")
+                page.wait_for_function(
+                    "async value => await navigator.clipboard.readText() === value",
+                    arg=expected,
+                )
+                expect(page.locator(".drawer .copy,.picker,.effects")).to_have_count(0)
+                action = (
+                    "保存配方"
+                    if recipe_draft
+                    else ("保存服装" if costume_draft else "保存")
+                )
+                expect(button(page, action)).to_be_disabled()
+                if recipe_draft:
+                    expect(button(page, "删除配方")).to_be_disabled()
+                if scenario == "costume-save":
+                    check_costume_drafts(page, field)
+                    check_costume_tab_hit(page, field)
+                    assert side.read_bytes() == original
+                if costume_draft:
+                    expect(button(page, "上传服装图")).to_be_disabled()
+                if scenario == "save" or recipe_draft:
+                    page.get_by_title(
+                        "关闭配方" if recipe_draft else "关闭详情"
+                    ).click()
+                    if scenario == "save":
+                        expect(button(page, "保存并继续")).to_be_disabled()
+                    button(page, "放弃修改").click()
+                else:
+                    button(page, "取消修改").click()
+            expect(
+                page.locator(
+                    "dialog[open],.drawer,.image-flight,.card,.recipe-card,.empty,.toast"
+                )
+            ).to_have_count(0)
+            with page.expect_response("**/config") as retry:
+                button(alert, "重试").click()
+            assert retry.value.request.method == "GET"
+            expect(page.locator(".title b")).to_have_text("0")
+            expect(alert).to_have_count(0)
+            print("PASS cross-window library change", scenario)
+        assert not errors, errors
+        print("PASS late 409 after new scan")
+    finally:
+        page.close()
+        other.close()
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -918,7 +1444,19 @@ def run():
                     app,
                     Path(tmp) / "switch",
                 )
+                scan_feedback(
+                    page,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "feedback",
+                )
                 assert not errors, errors
+                cross_scope(
+                    browser,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "cross",
+                )
                 deep_folder(
                     browser,
                     f"http://127.0.0.1:{server.server_port}",

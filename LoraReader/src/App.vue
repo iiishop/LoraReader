@@ -26,6 +26,8 @@ import Sidebar from './components/Sidebar.vue'
 import Toast from './components/Toast.vue'
 import {
   assets,
+  scopeUncertain,
+  protectedDraft,
   settings,
   library,
   busy,
@@ -59,6 +61,9 @@ const wide = matchMedia('(min-width:1200px)'),
   desktop = ref(wide.matches),
   narrow = ref(mobile.matches),
   expanded = ref(wide.matches)
+watch([narrow, notices], ([compact, items]) => {
+  if (compact && items.length > 1) notices.value = items.slice(-1)
+})
 const overlay = computed(
   () => !!library.value && !desktop.value && expanded.value,
 )
@@ -120,6 +125,12 @@ function resize() {
 spacious.addEventListener('change', snap)
 wide.addEventListener('change', resize)
 mobile.addEventListener('change', resize)
+watch([scopeUncertain, protectedDraft], ([invalid, protectedEdit]) => {
+  if (!invalid) return
+  stopFlight()
+  returning = undefined
+  if (!protectedEdit) selection.value = undefined
+})
 watch(library, () => {
   stopFlight()
   selection.value = undefined
@@ -142,17 +153,17 @@ function navigate(name: string, folder = '') {
 }
 const picker = ref<HTMLButtonElement>()
 const pickFailed = ref(false)
+watch(busy, (value) => {
+  if (value) pickFailed.value = false
+})
 async function reselect() {
   page.value = '设置'
-  problem.value = ''
   await nextTick()
   if (picker.value) picker.value.focus()
   else document.querySelector<HTMLInputElement>('.setup input')?.select()
 }
 async function pick() {
   if (picking.value || busy.value) return
-  pickFailed.value = false
-  problem.value = ''
   picking.value = true
   try {
     const result = await request<{ path: string }>('select-folder')
@@ -172,7 +183,7 @@ async function pick() {
   }
 }
 function open(a: Asset, i: number, origin: CardOrigin | null) {
-  if (busy.value || selection.value) return
+  if (scopeUncertain.value || busy.value || selection.value) return
   selection.value = { asset: a, initial: i, origin }
   const scope = library.value
   request<{ global_clicks: number }>('lora-click', scope, {
@@ -180,7 +191,7 @@ function open(a: Asset, i: number, origin: CardOrigin | null) {
     search_term: filters.q,
   })
     .then(({ global_clicks }) => {
-      if (scope !== library.value) return
+      if (scopeUncertain.value || scope !== library.value) return
       // Keep the current ordering until the next query. The catalog stores raw rows.
       for (const item of assets.value)
         if (item.name === a.name)
@@ -189,6 +200,7 @@ function open(a: Asset, i: number, origin: CardOrigin | null) {
     .catch(() => {})
 }
 async function lookup(target: Asset | string) {
+  if (scopeUncertain.value) return
   if (typeof target !== 'string') {
     const asset = assets.value.find((a) => a.rel_path === target.rel_path)
     if (!asset || busy.value) {
@@ -214,6 +226,10 @@ const flight = useFlight()
 let returning: Promise<HTMLElement | undefined> | undefined
 function close(index: number, shot?: ReturnType<typeof capture>) {
   if (!selection.value) return
+  if (scopeUncertain.value) {
+    selection.value = undefined
+    return
+  }
   returning = restore(index, shot)
 }
 async function retire(el: Element, done: () => void) {
@@ -223,7 +239,8 @@ async function retire(el: Element, done: () => void) {
   try {
     card = await target
   } finally {
-    leaveDetail(el as HTMLElement, done, card)
+    if (scopeUncertain.value) done()
+    else leaveDetail(el as HTMLElement, done, card)
   }
 }
 async function restore(index: number, shot?: ReturnType<typeof capture>) {
@@ -231,6 +248,7 @@ async function restore(index: number, shot?: ReturnType<typeof capture>) {
   const asset = selection.value!.asset
   selection.value = undefined
   await nextTick()
+  if (scopeUncertain.value) return
   if (diagnostics.value) {
     diagnostics.value.restore()
     return
@@ -238,6 +256,7 @@ async function restore(index: number, shot?: ReturnType<typeof capture>) {
   if (selection.value || library.value !== scope) return
   const target = await gallery.value?.restore(asset, index, shot)
   if (
+    !scopeUncertain.value &&
     !selection.value &&
     library.value === scope &&
     target &&
@@ -289,7 +308,7 @@ scan()
     <div v-if="library && expanded" class="shade" @click="expanded = false" />
     <Sidebar
       v-if="library"
-      v-show="!narrow || expanded"
+      v-show="(!narrow || expanded) && !(scopeUncertain && protectedDraft)"
       :open="expanded"
       @toggle="toggleSidebar"
       @navigate="navigate"
@@ -305,16 +324,15 @@ scan()
         <Menu />
         菜单
       </button>
-      <div
-        v-if="(busy || picking) && page !== '库体检'"
-        class="banner"
-        role="status"
-      >
-        {{ busy || '正在选择目录' }}
-        <span v-if="assets.length">· 更新中</span>
+      <div v-if="busy && !library && !scanAction" class="banner" role="status">
+        {{ busy }}
       </div>
       <div
-        v-if="problem || scanAction === 'retry'"
+        v-if="
+          problem ||
+          (scanAction === 'retry' &&
+            (!library || page === '设置' || page === '组合配方'))
+        "
         class="banner danger"
         :role="problem ? 'alert' : undefined"
       >
@@ -331,11 +349,14 @@ scan()
           重新选择
         </button>
       </div>
-      <div v-if="!library || page === '设置'" class="center">
+      <div
+        v-if="(!library && (!busy || !!scanAction)) || page === '设置'"
+        class="center"
+      >
         <section class="setup">
           <FolderOpen />
           <h1>{{ library ? '设置' : '选择 LoRA 文件夹' }}</h1>
-          <p v-if="library">
+          <p v-if="library && !scopeUncertain">
             当前目录 ·
             <code>{{ settings.lora_path }}</code>
           </p>
@@ -372,10 +393,10 @@ scan()
               class="scan-icon"
             />
             {{
-              picking
-                ? '正在选择目录'
-                : scanAction === 'path'
-                  ? busy
+              scanAction === 'path'
+                ? busy
+                : picking
+                  ? '正在选择目录'
                   : library
                     ? '切换目录'
                     : '选择 LoRA 文件夹'
@@ -401,12 +422,15 @@ scan()
         :key="library"
         @repair="
           (asset, repair) =>
+            !scopeUncertain &&
             (selection = { asset, repair, initial: 0, origin: null })
         "
       />
       <Gallery
         v-if="library"
-        v-show="page === '全部 LoRA' || page === '常用热度'"
+        v-show="
+          !scopeUncertain && (page === '全部 LoRA' || page === '常用热度')
+        "
         ref="gallery"
         :key="library"
         :covered="!!selection"
@@ -438,7 +462,7 @@ scan()
     <div
       class="notices"
       :inert="overlay"
-      :key="library"
+      :key="scopeUncertain ? undefined : library"
       v-reflow="notices"
       role="status"
     >

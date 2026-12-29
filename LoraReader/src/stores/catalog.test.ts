@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { effectScope } from 'vue'
+import { effectScope, ref } from 'vue'
 import { useLatest } from '../composables/latest'
 import {
   familyOf,
@@ -10,8 +10,17 @@ import {
   words,
   source,
 } from './catalog'
-import { scan, assets, busy, problem } from './library'
-import type { Asset } from '../api'
+import {
+  scan,
+  assets,
+  busy,
+  problem,
+  scopeUncertain,
+  protectedDraft,
+  useDraftProtection,
+  notices,
+} from './library'
+import { request, type Asset } from '../api'
 function model(folder: string, family: string, dim: string, notes: string) {
   return {
     name: 'night.1.safetensors',
@@ -170,4 +179,95 @@ it('requires a boolean compatibility flag even on legacy sidecars', () => {
       基模型: ['Illustrious'],
     }),
   ).toEqual([legacy])
+})
+
+describe('library-scoped request invalidation', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const conflict = (error = 'Library changed') =>
+    Response.json({ error }, { status: 409 })
+  async function catalog(id: string) {
+    const library_id = id
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id }))
+      .mockResolvedValueOnce(
+        Response.json({ library_id, directories: ['A'], lora_files: [a] }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+    return fetch
+  }
+
+  it('clears the current scope and presents a single global retry', async () => {
+    const fetch = await catalog('current')
+    notices.value = [{ id: 1, text: 'old' }]
+    fetch.mockResolvedValueOnce(conflict())
+    const scope = effectScope()
+    const state = scope.run(() => useLatest())!
+    await state.load(() => request('previews', 'current'))
+    expect(state.error.value).toBe('')
+    expect(problem.value).toContain('其他窗口')
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([])
+    expect(notices.value).toEqual([])
+    scope.stop()
+  })
+
+  it.each(['same', 'different'])(
+    'ignores late 409 after scanning %s ID',
+    async (id) => {
+      const fetch = await catalog('same')
+      const slow = deferred<Response>()
+      fetch.mockReturnValueOnce(slow.promise)
+      const old = request('health', 'same')
+      await catalog(id)
+      slow.resolve(conflict())
+      await expect(old).rejects.toThrow('Library changed')
+      expect(assets.value).toEqual([a])
+      expect(scopeUncertain.value).toBe(false)
+      expect(problem.value).toBe('')
+    },
+  )
+
+  it('retains drafts through writes and clears on last release', async () => {
+    const fetch = await catalog('draft')
+    const scope = effectScope()
+    const writing = ref(true)
+    scope.run(() => {
+      useDraftProtection(() => true)
+      useDraftProtection(() => writing.value)
+    })
+    fetch.mockResolvedValueOnce(conflict())
+    await expect(request('update-config', 'draft', {})).rejects.toThrow(
+      'Library changed',
+    )
+    writing.value = false
+    expect(scopeUncertain.value).toBe(true)
+    expect(protectedDraft.value).toBe(true)
+    expect(assets.value).toEqual([a])
+    scope.stop()
+    expect(protectedDraft.value).toBe(false)
+    expect(assets.value).toEqual([])
+  })
+
+  it.each([
+    ['current', 'Config field changed'],
+    ['current', 'Preview changed'],
+    ['current', 'Costume preview changed'],
+    ['current', 'Recipe changed'],
+    ['current', 'Library busy'],
+    ['current', 'Restore previous library first'],
+    ['other', 'Library changed'],
+    ['', 'Library changed'],
+  ])('does not clear on %s / %s', async (id, error) => {
+    const fetch = await catalog('current')
+    fetch.mockResolvedValueOnce(conflict(error))
+    await expect(
+      request(id ? 'update-config' : 'config', id, {}),
+    ).rejects.toThrow(error)
+    expect(scopeUncertain.value).toBe(false)
+    expect(assets.value).toEqual([a])
+    expect(problem.value).toBe('')
+  })
 })

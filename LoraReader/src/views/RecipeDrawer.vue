@@ -32,9 +32,23 @@ import {
   type Recipe,
   type Member,
 } from '../stores/recipe'
-import { assets, duplicate, library, revision } from '../stores/library'
+import {
+  assets,
+  duplicate,
+  library,
+  revision,
+  scopeUncertain,
+  useDraftProtection,
+} from '../stores/library'
 import { words } from '../stores/catalog'
-import { request, message, Failure, photo, type Asset } from '../api'
+import {
+  request,
+  message,
+  libraryChanged,
+  Failure,
+  photo,
+  type Asset,
+} from '../api'
 
 const props = defineProps<{ recipe: Recipe | null }>()
 const emit = defineEmits<{ close: [changed: boolean, id?: string] }>()
@@ -183,6 +197,7 @@ const locked = computed(
 async function deleteRecipe() {
   const target = saved.value
   if (
+    scopeUncertain.value ||
     !confirming.value ||
     !target ||
     locked.value ||
@@ -202,9 +217,9 @@ async function deleteRecipe() {
       undefined,
       'DELETE',
     )
-    if (scope === library.value) emit('close', true)
+    if (!scopeUncertain.value && scope === library.value) emit('close', true)
   } catch (e) {
-    if (scope !== library.value) return
+    if (scopeUncertain.value || scope !== library.value) return
     changed.value = true
     conflict.value = true
     issue.value = '删除未确认 · ' + message(e)
@@ -225,7 +240,15 @@ const signature = computed(() =>
 )
 const baseline = ref(signature.value),
   dirty = computed(() => baseline.value !== signature.value)
+useDraftProtection(() => dirty.value || locked.value)
+const scopeAlert = ref<HTMLElement>()
+watch(scopeUncertain, (invalid) => {
+  if (!invalid) return
+  confirming.value = picker.value = discard.value = false
+  nextTick(() => scopeAlert.value?.focus())
+})
 const saveStatus = computed(() => {
+  if (scopeUncertain.value) return '无法保存'
   if (writing.value) return '保存中'
   if (conflict.value) return '请重新读取'
   if (issue.value && dirty.value) return '重试保存'
@@ -233,6 +256,7 @@ const saveStatus = computed(() => {
 })
 const canSave = computed(
   () =>
+    !scopeUncertain.value &&
     !!name.value.trim() &&
     !!prompt.value &&
     dirty.value &&
@@ -302,10 +326,11 @@ async function save() {
       body,
       prior ? 'PUT' : 'POST',
     )
-    if (scope !== library.value) return
+    if (scopeUncertain.value || scope !== library.value) return
     accept(result)
     changed.value = true
   } catch (e) {
+    if (scopeUncertain.value || libraryChanged(e)) return
     issue.value = message(e)
     conflict.value = e instanceof Failure && e.status === 409
     // A lost POST receipt must not create a second recipe on retry.
@@ -315,7 +340,7 @@ async function save() {
         const all = await request<Recipe[]>('lora-combinations', scope)
         const recovered = all.find((r) => r.client_id === clientId)
         if (recovered) {
-          if (scope !== library.value) return
+          if (scopeUncertain.value || scope !== library.value) return
           accept(recovered)
           conflict.value = false
           issue.value = ''
@@ -340,6 +365,7 @@ const top = ref<HTMLElement>(),
         aria-label="配方名称"
         placeholder="配方名称"
         :disabled="writing"
+        :readonly="scopeUncertain"
         v-model="name"
       />
       <small role="status">{{ saveStatus }}</small>
@@ -358,7 +384,16 @@ const top = ref<HTMLElement>(),
         </button>
       </div>
     </div>
-    <p v-if="issue" role="alert" class="danger">
+    <p
+      v-if="scopeUncertain"
+      role="alert"
+      tabindex="-1"
+      ref="scopeAlert"
+      class="danger"
+    >
+      其他窗口已切换目录，无法保存。请复制草稿后关闭配方。
+    </p>
+    <p v-else-if="issue" role="alert" class="danger">
       {{ issue }} · 草稿已保留
       <button v-if="conflict" @click="close">关闭并重新读取</button>
     </p>
@@ -366,9 +401,12 @@ const top = ref<HTMLElement>(),
       <fieldset :disabled="writing">
         <div class="line">
           <h2 ref="top" tabindex="-1">配方成员 · {{ rows.length }}</h2>
-          <button class="jump" @click="bottom?.focus()">跳到复制预览</button>
+          <button v-if="!scopeUncertain" class="jump" @click="bottom?.focus()">
+            跳到复制预览
+          </button>
           <button
             ref="join"
+            :disabled="scopeUncertain"
             class="push"
             :aria-expanded="picker"
             @click="choose()"
@@ -436,7 +474,7 @@ const top = ref<HTMLElement>(),
             >
               <div class="line">
                 <img
-                  v-if="m.asset?.covers.length"
+                  v-if="!scopeUncertain && m.asset?.covers.length"
                   :src="photo(m.asset.covers[0], scope, revision)"
                   alt=""
                 />
@@ -447,7 +485,7 @@ const top = ref<HTMLElement>(),
                   <small v-if="m.asset && duplicate.has(m.asset.name)">
                     {{ m.asset.rel_path }}
                   </small>
-                  <small>
+                  <small v-if="!scopeUncertain">
                     {{
                       words(m.asset?.config.activation_text).join(', ') ||
                       '未设触发词'
@@ -455,10 +493,12 @@ const top = ref<HTMLElement>(),
                   </small>
                   <template v-if="!m.asset || problems[i] === '重复成员'">
                     <small class="risk">{{ problems[i] }}</small>
-                    <button @click="choose(m)">重新关联</button>
+                    <button :disabled="scopeUncertain" @click="choose(m)">
+                      重新关联
+                    </button>
                   </template>
                 </div>
-                <div class="line member-actions">
+                <div v-if="!scopeUncertain" class="line member-actions">
                   <button
                     :title="'上移 ' + title(m)"
                     :disabled="!i"
@@ -484,12 +524,21 @@ const top = ref<HTMLElement>(),
               >
                 旧权重 · {{ m.source.weight ?? '未设置' }}，请明确调整
               </small>
-              <Weight v-model="m.value" :name="title(m)" />
+              <label v-if="scopeUncertain" class="weight line">
+                权重
+                <input
+                  readonly
+                  inputmode="decimal"
+                  :aria-label="title(m) + ' 精调'"
+                  :value="m.value"
+                />
+              </label>
+              <Weight v-else v-model="m.value" :name="title(m)" />
             </article>
           </TransitionGroup>
         </div>
         <button
-          v-if="removed"
+          v-if="removed && !scopeUncertain"
           :disabled="
             !!removed.row.asset && selected.has(removed.row.asset.rel_path)
           "
@@ -499,15 +548,22 @@ const top = ref<HTMLElement>(),
           撤销移除 {{ title(removed.row) }}
         </button>
         <div class="texts">
-          <h3>自动触发词</h3>
-          <p class="muted">{{ output.tokens || '暂无触发词' }}</p>
+          <template v-if="!scopeUncertain">
+            <h3>自动触发词</h3>
+            <p class="muted">{{ output.tokens || '暂无触发词' }}</p>
+          </template>
           <label>
             {{ original ? '原正向文本' : '公共场景' }}
-            <textarea v-model="scene" placeholder="例如 blue hour" />
+            <textarea
+              :readonly="scopeUncertain"
+              v-model="scene"
+              placeholder="例如 blue hour"
+            />
           </label>
           <label v-if="saved && saved.prompt_mode !== 'separate'">
             <input
               type="checkbox"
+              :disabled="scopeUncertain"
               :checked="!original"
               @change="original = !original"
             />
@@ -515,11 +571,11 @@ const top = ref<HTMLElement>(),
           </label>
           <label>
             负向提示词
-            <textarea v-model="negative" />
+            <textarea :readonly="scopeUncertain" v-model="negative" />
           </label>
           <label>
             备注
-            <textarea v-model="note" />
+            <textarea :readonly="scopeUncertain" v-model="note" />
           </label>
         </div>
         <button
@@ -527,18 +583,18 @@ const top = ref<HTMLElement>(),
           class="danger"
           title="删除配方"
           aria-label="删除配方"
-          :disabled="locked || conflict"
+          :disabled="scopeUncertain || locked || conflict"
           @click="confirming = true"
         >
           <Trash2 /> 删除配方
         </button>
       </fieldset>
       <section>
-        <div class="line">
+        <div v-if="!scopeUncertain" class="line">
           <h2 ref="bottom" tabindex="-1">复制预览</h2>
           <button class="jump" @click="top?.focus()">返回配方成员</button>
         </div>
-        <div class="output">
+        <div class="output" v-if="!scopeUncertain">
           <div
             class="line formats"
             v-format="comfy"
@@ -582,13 +638,13 @@ const top = ref<HTMLElement>(),
         <Effects
           v-if="saved"
           :recipe="saved"
-          :disabled="writing || conflict"
+          :disabled="scopeUncertain || writing || conflict"
           @updated="saved = { ...saved, revision: $event }"
           @conflict="conflictOnImage"
           @busy="effectsBusy = $event"
           @changed="changed = true"
         />
-        <template v-else>
+        <template v-else-if="!scopeUncertain">
           <h2>效果图</h2>
           <p class="muted">保存配方后添加效果图</p>
         </template>
@@ -618,7 +674,9 @@ const top = ref<HTMLElement>(),
         <h2>放弃未保存的修改？</h2>
         <p>已上传或删除的效果图不会还原。</p>
         <div class="line">
-          <button autofocus @click="discard = false">继续编辑</button>
+          <button autofocus @click="discard = false">
+            {{ scopeUncertain ? '返回草稿' : '继续编辑' }}
+          </button>
           <button class="danger" @click="finish">放弃修改</button>
         </div>
       </Layer>

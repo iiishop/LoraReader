@@ -23,6 +23,8 @@ import {
   scan,
   page,
   busy,
+  problem,
+  scanned,
 } from '../stores/library'
 import { tag, empty } from '../stores/catalog'
 import { photo, type Asset } from '../api'
@@ -537,8 +539,22 @@ function enterEmpty(el: Element) {
 <template>
   <div class="scroll" ref="scroller" @scroll="update">
     <Toolbar v-model:masonry="masonry" v-model:density="density" />
+    <div
+      v-if="busy && !scanned"
+      class="scan-grid"
+      aria-hidden="true"
+      :style="{
+        gridTemplateColumns: 'repeat(' + plan.columns + ', 1fr)',
+        gap: gap + 'px',
+      }"
+    >
+      <div v-for="i in plan.columns * 3" :key="i" />
+    </div>
     <Transition :css="false" @enter="enterEmpty" @leave="leaveEmpty"
-      ><div v-if="!results.length && !busy" class="empty">
+      ><div
+        v-if="!results.length && !busy && scanned && !problem"
+        class="empty"
+      >
         <template v-if="assets.length">
           <h2>没有匹配项</h2>
           <button @click="Object.assign(filters, empty())">清空筛选</button>

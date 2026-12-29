@@ -8,8 +8,8 @@ import {
   type ObjectDirective,
 } from 'vue'
 import { Images, Trash2 } from 'lucide-vue-next'
-import { request, message, Failure } from '../api'
-import { library } from '../stores/library'
+import { request, message, Failure, libraryChanged } from '../api'
+import { library, scopeUncertain } from '../stores/library'
 import { type Recipe, preview } from '../stores/recipe'
 import { useLatest } from '../composables/latest'
 import { canAnimate, motion, exitAt } from '../composables/motion'
@@ -104,6 +104,7 @@ async function update(path: string, body: object, method: string) {
   await nextTick()
 }
 async function refresh() {
+  if (scopeUncertain.value) return
   const result = await load(async () => {
     try {
       return await request<{ previews: string[] }>(
@@ -111,7 +112,8 @@ async function refresh() {
         scope,
       )
     } catch (e) {
-      if (e instanceof Failure && e.status === 409) return e
+      if (!libraryChanged(e) && e instanceof Failure && e.status === 409)
+        return e
       throw e
     }
   })
@@ -150,7 +152,7 @@ function select(path: string) {
 }
 async function change(files?: FileList | null) {
   const path = pending.value
-  if (locked.value || (!files?.length && !path)) return
+  if (scopeUncertain.value || locked.value || (!files?.length && !path)) return
   pending.value = ''
   const batch = Array.from(files || [])
   if (input.value) input.value.value = ''
@@ -163,6 +165,7 @@ async function change(files?: FileList | null) {
       feedback.value.push('已删除 ' + filename(path))
     }
     for (const file of batch) {
+      if (scopeUncertain.value) break
       const form = new FormData()
       form.append('file', file)
       try {
@@ -192,6 +195,7 @@ function filename(path: string) {
 </script>
 <template>
   <div
+    v-if="!scopeUncertain"
     class="effects"
     @dragover.prevent
     @drop.prevent="change($event.dataTransfer?.files)"
@@ -264,7 +268,11 @@ function filename(path: string) {
     </div>
   </div>
   <Transition :css="false" @leave="hideConfirm">
-    <Layer v-if="pending" label="删除效果图" @close="pending = ''">
+    <Layer
+      v-if="!scopeUncertain && pending"
+      label="删除效果图"
+      @close="pending = ''"
+    >
       <h2>删除 {{ filename(pending) }}？</h2>
       <p>仅删除此配方中的这张效果图，无法撤销。</p>
       <div class="line">
@@ -274,7 +282,7 @@ function filename(path: string) {
     </Layer>
   </Transition>
   <Compare
-    v-if="comparing"
+    v-if="!scopeUncertain && comparing"
     v-model="selection"
     :pictures="pictures"
     :version="version"

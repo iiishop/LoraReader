@@ -9,7 +9,15 @@ import {
   X,
   SlidersHorizontal,
 } from 'lucide-vue-next'
-import { assets, filters as f, query, page, results } from '../stores/library'
+import {
+  busy,
+  scanned,
+  assets,
+  filters as f,
+  query,
+  page,
+  results,
+} from '../stores/library'
 import {
   facets,
   facet,
@@ -171,13 +179,16 @@ watch(
         <option :value="true">包含子目录</option>
         <option :value="false">仅当前目录</option>
       </select>
-      <span class="muted">
+      <span v-if="scanned" class="muted">
         匹配
         <b ref="digits">
           <i v-for="(d, i) in numbers" :key="i">{{ d }}</i>
         </b>
         / 全库 {{ assets.length }}
       </span>
+      <span v-if="busy" class="muted" role="status">{{
+        scanned ? '正在更新' : busy
+      }}</span>
       <label class="search">
         <Search />
         <input

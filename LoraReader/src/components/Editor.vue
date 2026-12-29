@@ -6,7 +6,7 @@ import CostumeEditor from './CostumeEditor.vue'
 import type { Costume } from '../utils/costumes'
 import type { Asset, Config, Picture, PreviewBinding } from '../api'
 import { words, families, source, tag } from '../stores/catalog'
-import { duplicate } from '../stores/library'
+import { duplicate, scopeUncertain } from '../stores/library'
 import Copy from './Copy.vue'
 
 const props = defineProps<{
@@ -175,6 +175,7 @@ defineExpose({
         <label>
           触发词
           <textarea
+            :readonly="scopeUncertain"
             v-model="draft.activation_text"
             placeholder="逗号或换行分隔"
           />
@@ -186,16 +187,17 @@ defineExpose({
             pattern="[+\-]?[0-9]*[.]?[0-9]+"
             maxlength="24"
             placeholder="0.8"
+            :readonly="scopeUncertain"
             v-model="draft.preferred_weight"
           />
         </label>
         <label class="secondary-field">
           备注
-          <textarea v-model="draft.notes" />
+          <textarea :readonly="scopeUncertain" v-model="draft.notes" />
         </label>
         <label>
           Civitai 链接
-          <input v-model="draft.civitai_link" />
+          <input :readonly="scopeUncertain" v-model="draft.civitai_link" />
         </label>
         <small v-if="draft.civitai_link && !source(draft.civitai_link)">
           仅可打开 Civitai 的 HTTPS 链接
@@ -220,7 +222,7 @@ defineExpose({
           可用于 Illustrious
         </label>
         <p
-          v-if="conflict"
+          v-if="conflict && !scopeUncertain"
           role="alert"
           class="danger"
           ref="warning"
@@ -234,7 +236,14 @@ defineExpose({
     </form></Transition
   >
   <slot :editing="editing" :managing="managing !== undefined" />
-  <template v-if="choice === undefined && !editing && managing === undefined">
+  <template
+    v-if="
+      !scopeUncertain &&
+      choice === undefined &&
+      !editing &&
+      managing === undefined
+    "
+  >
     <div class="row wrap">
       <span v-if="ready">
         推荐权重　{{ asset.config.preferred_weight ?? '默认 0.8' }}
@@ -257,8 +266,8 @@ defineExpose({
     <p class="danger" v-if="asset.config.error">侧车无法读取，请修复后重扫</p>
     <p class="danger" v-if="asset.metadata.error">模型头无法读取</p>
   </template>
-  <template v-if="!editing && managing === undefined">
-    <template v-if="choice === undefined">
+  <template v-if="!scopeUncertain && !editing && managing === undefined">
+    <template v-if="!scopeUncertain && choice === undefined">
       <div class="row wrap">
         <strong>触发词</strong>
         <Copy
@@ -299,7 +308,7 @@ defineExpose({
       @manage="manage"
     />
     <p v-else class="danger">服装格式异常，请先核对侧车文件。</p>
-    <template v-if="choice === undefined">
+    <template v-if="!scopeUncertain && choice === undefined">
       <button
         v-if="costumes?.length"
         :aria-expanded="expanded"
@@ -345,7 +354,7 @@ defineExpose({
       />
     </template>
   </template>
-  <template v-if="choice === undefined">
+  <template v-if="!scopeUncertain && choice === undefined">
     <p class="muted">
       自动识别 · {{ asset.automatic.base_model }} ·
       {{ Math.round(asset.automatic.confidence * 100) }}%
