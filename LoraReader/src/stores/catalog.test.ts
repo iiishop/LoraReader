@@ -28,6 +28,7 @@ import {
   useDraftProtection,
   notices,
   notify,
+  applyExternalLibrarySwitch,
 } from './library'
 import { request, type Asset } from '../api'
 function model(folder: string, family: string, dim: string, notes: string) {
@@ -155,7 +156,7 @@ describe('latest request owns data, errors and loading', () => {
     expect(busy.value).toBe('')
   })
 
-  it('rejects a completed 200 delivered after another window changed libraries', async () => {
+  it('invalidates an in-flight scan immediately on a same-origin switch broadcast and ignores a late completed 200', async () => {
     const original = { library_id: 'first-window' }
     const job = { ...original, job_id: 'held', snapshot_version: 1 }
     const held = deferred<Response>()
@@ -164,10 +165,19 @@ describe('latest request owns data, errors and loading', () => {
       .mockResolvedValueOnce(Response.json(original))
       .mockResolvedValueOnce(Response.json({ ...job, status: 'running' }))
       .mockReturnValueOnce(held.promise)
-      .mockResolvedValueOnce(Response.json({ library_id: 'other-window' }))
     vi.stubGlobal('fetch', fetch)
     const running = scan(true)
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'other-tab',
+        token: 'other-tab:1',
+        libraryId: 'other-window',
+      }),
+    ).toBe(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(problem.value).toContain('其他窗口')
+    expect(notices.value).toEqual([])
     held.resolve(
       Response.json({ ...job, status: 'completed', lora_files: [a] }),
     )
@@ -175,30 +185,148 @@ describe('latest request owns data, errors and loading', () => {
     expect(notices.value).toEqual([])
     expect(scopeUncertain.value).toBe(true)
     expect(assets.value).toEqual([])
+    expect(busy.value).toBe('')
+  })
+
+  it('rejects a late config 200 or completed 200 via synchronous shared storage even before async events fire', async () => {
+    const storage = new Map<string, string>()
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value)
+      },
+    }
+    vi.stubGlobal('window', { localStorage })
+    // Pre-existing stale record from an earlier session must not invalidate a fresh scan.
+    localStorage.setItem(
+      'lorareader.library_switch',
+      JSON.stringify({
+        sender: 'yesterday',
+        token: 'yesterday:1',
+        libraryId: 'stale-old-session',
+      }),
+    )
+    const heldConfig = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'sync-first' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'sync-first',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockReturnValueOnce(heldConfig.promise)
+    vi.stubGlobal('fetch', fetch)
+    await scan(true)
+    expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+
+    const second = scan(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    // Sibling tab commits a switch (even same path gets a new library_id) into shared storage.
+    localStorage.setItem(
+      'lorareader.library_switch',
+      JSON.stringify({
+        sender: 'tab-b',
+        token: 'tab-b:2',
+        libraryId: 'sync-second',
+      }),
+    )
+    heldConfig.resolve(Response.json({ library_id: 'sync-first' }))
+    await second
+    expect(notices.value).toEqual([])
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([])
     expect(problem.value).toContain('其他窗口')
     expect(busy.value).toBe('')
   })
 
-  it('ignores a late completion check after a newer scan', async () => {
-    const config = { library_id: 'before' }
-    const next = { library_id: 'after' }
-    const held = deferred<Response>()
+  it('publishes same-origin switch notices on POST /config commit and preserves drafts on external invalidation', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
     const fetch = vi
       .fn()
-      .mockResolvedValueOnce(Response.json(config))
-      .mockResolvedValueOnce(Response.json({ ...config, lora_files: [a] }))
-      .mockReturnValueOnce(held.promise)
-      .mockResolvedValueOnce(Response.json(next))
-      .mockResolvedValueOnce(Response.json({ ...next, lora_files: [b] }))
+      .mockResolvedValueOnce(Response.json({ library_id: 'committed-id' }))
+      .mockResolvedValueOnce(
+        Response.json({ library_id: 'committed-id', lora_path: '/lib/a' }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'committed-id',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
     vi.stubGlobal('fetch', fetch)
-    const first = scan(true)
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
-    await refreshCatalog()
-    held.resolve(Response.json(config))
-    await first
-    expect(assets.value).toEqual([b])
+    await scan(false, '/lib/a')
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ libraryId: 'committed-id' })
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toMatchObject({ libraryId: 'committed-id' })
+
+    // Protected draft stays intact when another window switches libraries.
+    const dirty = ref(true)
+    const scope = effectScope()
+    scope.run(() => useDraftProtection(() => dirty.value))
+    expect(protectedDraft.value).toBe(true)
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'tab-c',
+        token: 'tab-c:3',
+        libraryId: 'committed-id-2',
+      }),
+    ).toBe(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([a])
     expect(notices.value).toEqual([])
-    expect(problem.value).toBe('')
+    // A scoped tombstone for an older library must not affect a window already on a newer library.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'tab-d',
+        token: 'tab-d:4',
+        invalidatedLibraryId: 'unrelated-old-id',
+        uncertain: true,
+      }),
+    ).toBe(false)
+    // Remote invalidations must not echo back into BroadcastChannel.
+    expect(posted).toHaveLength(1)
+    dirty.value = false
+    scope.stop()
+    expect(assets.value).toEqual([])
+
+    // A server-confirmed 409 broadcasts a scoped tombstone to sibling windows.
+    const conflictFetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'server-409-lib' }))
+      .mockResolvedValueOnce(
+        Response.json({ error: 'Library changed' }, { status: 409 }),
+      )
+    vi.stubGlobal('fetch', conflictFetch)
+    await scan(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toMatchObject({
+      invalidatedLibraryId: 'server-409-lib',
+      uncertain: true,
+    })
   })
 
   it.each(['completed', 'failed', 'cancelled'])(
@@ -210,7 +338,6 @@ describe('latest request owns data, errors and loading', () => {
         .fn()
         .mockResolvedValueOnce(Response.json(config))
         .mockResolvedValueOnce(Response.json(first))
-        .mockResolvedValueOnce(Response.json(config))
         .mockResolvedValueOnce(Response.json(config))
         .mockResolvedValueOnce(
           Response.json({
@@ -261,7 +388,6 @@ describe('latest request owns data, errors and loading', () => {
         }),
       )
       .mockReturnValueOnce(poll.promise)
-      .mockResolvedValueOnce(Response.json({ library_id: 'prog' }))
     vi.stubGlobal('fetch', fetch)
     page.value = '设置'
     const run = scan(true)
@@ -329,7 +455,6 @@ describe('latest request owns data, errors and loading', () => {
       )
       .mockReturnValueOnce(poll.promise)
       .mockResolvedValueOnce(Response.json({ library_id: 'same-lib' }))
-      .mockResolvedValueOnce(Response.json({ library_id: 'same-lib' }))
     vi.stubGlobal('fetch', fetch)
 
     const first = scan(true)
@@ -363,8 +488,7 @@ describe('latest request owns data, errors and loading', () => {
       }),
     )
     await Promise.all([first, second])
-    expect(fetch).toHaveBeenCalledTimes(5)
-    expect(fetch.mock.calls[4][0]).toBe('/api/config')
+    expect(fetch).toHaveBeenCalledTimes(4)
     expect(assets.value[0].config.notes).toBe('patched')
   })
 
@@ -570,7 +694,6 @@ describe('library-scoped request invalidation', () => {
       )
       .mockReturnValueOnce(batch.promise)
       .mockReturnValueOnce(done.promise)
-      .mockResolvedValueOnce(Response.json({ library_id: 'edit-race' }))
     vi.stubGlobal('fetch', fetch)
 
     const running = scan(true)

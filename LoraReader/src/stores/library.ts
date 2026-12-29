@@ -297,8 +297,188 @@ export function useDraftProtection(active: () => boolean) {
   onScopeDispose(release)
 }
 
-function invalidateScope(scope: string, error: Failure, turn: number) {
+const LIBRARY_SWITCH_KEY = 'lorareader.library_switch'
+const LIBRARY_SWITCH_CHANNEL = 'lorareader.library'
+const windowId =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : 'win-' +
+      Math.random().toString(36).slice(2) +
+      '-' +
+      Date.now().toString(36)
+
+export type LibrarySwitchNotice = {
+  sender: string
+  token: string
+  libraryId?: string
+  invalidatedLibraryId?: string
+  uncertain?: boolean
+}
+
+type SwitchBaseline = {
+  storageToken: string
+  externalEpoch: number
+}
+
+let switchSerial = 0
+let lastHandledSwitchToken = ''
+let externalSwitchEpoch = 0
+let latestExternalSwitch: LibrarySwitchNotice | undefined
+let switchingPostCount = 0
+let libraryChannel: BroadcastChannel | undefined
+
+const externalSwitchErrors = new WeakSet<Failure>()
+function externalSwitchFailure() {
+  const error = new Failure(409, 'Library changed')
+  externalSwitchErrors.add(error)
+  return error
+}
+
+function parseSwitchNotice(raw: unknown): LibrarySwitchNotice | undefined {
+  let value = raw
+  if (typeof raw === 'string') {
+    if (!raw) return undefined
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      return undefined
+    }
+  }
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.sender !== 'string' ||
+    typeof record.token !== 'string' ||
+    !record.sender ||
+    !record.token
+  ) {
+    return undefined
+  }
+  return {
+    sender: record.sender,
+    token: record.token,
+    libraryId:
+      typeof record.libraryId === 'string' && record.libraryId
+        ? record.libraryId
+        : undefined,
+    invalidatedLibraryId:
+      typeof record.invalidatedLibraryId === 'string' &&
+      record.invalidatedLibraryId
+        ? record.invalidatedLibraryId
+        : undefined,
+    uncertain: record.uncertain === true,
+  }
+}
+
+function readSwitchNotice(): LibrarySwitchNotice | undefined {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined
+    return parseSwitchNotice(window.localStorage.getItem(LIBRARY_SWITCH_KEY))
+  } catch {
+    return undefined
+  }
+}
+
+function captureSwitchBaseline(): SwitchBaseline {
+  return {
+    storageToken: readSwitchNotice()?.token ?? '',
+    externalEpoch: externalSwitchEpoch,
+  }
+}
+
+function doesSwitchInvalidate(
+  notice: LibrarySwitchNotice,
+  targetLibraryId: string,
+): boolean {
+  if (notice.sender === windowId) return false
+  if (notice.libraryId) {
+    return !!targetLibraryId && notice.libraryId !== targetLibraryId
+  }
+  if (notice.uncertain) {
+    if (notice.invalidatedLibraryId) {
+      return !targetLibraryId || notice.invalidatedLibraryId === targetLibraryId
+    }
+    return true
+  }
+  return false
+}
+
+function hasExternalSwitchSince(
+  baseline: SwitchBaseline,
+  targetLibraryId: string,
+): boolean {
+  const stored = readSwitchNotice()
+  if (
+    stored &&
+    stored.token !== baseline.storageToken &&
+    doesSwitchInvalidate(stored, targetLibraryId)
+  ) {
+    return true
+  }
+  if (
+    externalSwitchEpoch !== baseline.externalEpoch &&
+    latestExternalSwitch &&
+    doesSwitchInvalidate(latestExternalSwitch, targetLibraryId)
+  ) {
+    return true
+  }
+  return false
+}
+
+function assertNoExternalSwitch(
+  baseline: SwitchBaseline,
+  targetLibraryId: string,
+) {
+  if (hasExternalSwitchSince(baseline, targetLibraryId)) {
+    throw externalSwitchFailure()
+  }
+}
+
+function publishLibrarySwitch(
+  payload: Omit<LibrarySwitchNotice, 'sender' | 'token'>,
+): SwitchBaseline {
+  const token = windowId + ':' + ++switchSerial
+  const notice: LibrarySwitchNotice = {
+    sender: windowId,
+    token,
+    ...payload,
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LIBRARY_SWITCH_KEY, JSON.stringify(notice))
+    }
+  } catch {}
+  try {
+    if (libraryChannel) {
+      libraryChannel.postMessage(notice)
+    } else if (
+      typeof window !== 'undefined' &&
+      typeof BroadcastChannel === 'function'
+    ) {
+      const channel = new BroadcastChannel(LIBRARY_SWITCH_CHANNEL)
+      try {
+        channel.postMessage(notice)
+      } finally {
+        channel.close()
+      }
+    }
+  } catch {}
+  return {
+    storageToken: readSwitchNotice()?.token ?? token,
+    externalEpoch: externalSwitchEpoch,
+  }
+}
+
+function invalidateScope(
+  scope: string,
+  error: Failure,
+  turn: number,
+  remote = false,
+) {
   if (scope !== library.value || turn !== generation) return
+  if (!remote && scope) {
+    publishLibrarySwitch({ invalidatedLibraryId: scope, uncertain: true })
+  }
   // Retire other pending responses, including an in-flight scan.
   generation++
   scanController?.abort()
@@ -315,6 +495,42 @@ function invalidateScope(scope: string, error: Failure, turn: number) {
   notices.value = []
   if (!protectedDraft.value) discardResults()
 }
+
+export function applyExternalLibrarySwitch(raw: unknown): boolean {
+  const notice = parseSwitchNotice(raw)
+  if (!notice || notice.sender === windowId) return false
+  if (notice.token === lastHandledSwitchToken) return false
+  lastHandledSwitchToken = notice.token
+  externalSwitchEpoch++
+  latestExternalSwitch = notice
+  if (switchingPostCount > 0) return false
+  const currentScope = library.value
+  const affected = currentScope
+    ? doesSwitchInvalidate(notice, currentScope)
+    : scanState.active && !!notice.uncertain
+  if (!affected) return false
+  invalidateScope(currentScope, externalSwitchFailure(), generation, true)
+  return true
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === LIBRARY_SWITCH_KEY && event.newValue) {
+      applyExternalLibrarySwitch(event.newValue)
+    }
+  })
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      libraryChannel = new BroadcastChannel(LIBRARY_SWITCH_CHANNEL)
+      libraryChannel.onmessage = (event) => {
+        applyExternalLibrarySwitch(event.data)
+      }
+    } catch {
+      libraryChannel = undefined
+    }
+  }
+}
+
 onLibraryChange((scope) => {
   const turn = generation
   return (error) => invalidateScope(scope, error, turn)
@@ -371,6 +587,7 @@ export async function scan(
   // an in-flight promise for an authoritative post-write/post-conflict refresh
   // or after a newer mutation has been confirmed in this window.
   let precheckedConfig: Settings | undefined
+  let precheckBaseline: SwitchBaseline | undefined
   if (
     !path &&
     !fresh &&
@@ -381,10 +598,22 @@ export async function scan(
     activeScanKey === library.value &&
     activeScanStartSeq >= confirmedMutationSeq
   ) {
+    precheckBaseline = captureSwitchBaseline()
     try {
       precheckedConfig = await request<Settings>('config')
     } catch {
       precheckedConfig = undefined
+    }
+    if (
+      precheckedConfig &&
+      (scopeUncertain.value ||
+        hasExternalSwitchSince(
+          precheckBaseline,
+          precheckedConfig.library_id || '',
+        ))
+    ) {
+      precheckedConfig = undefined
+      precheckBaseline = undefined
     }
     if (
       precheckedConfig &&
@@ -406,6 +635,7 @@ export async function scan(
     : library.value
   retryArgs = { force, path, baseLibrary }
   const turn = ++generation
+  let switchBaseline = precheckBaseline ?? captureSwitchBaseline()
   const startedOnSettings = force && !path && page.value === '设置'
   let leftSettings = false
   const stopSettingsWatch = startedOnSettings
@@ -446,6 +676,7 @@ export async function scan(
       if (path && !config) {
         // A different window can switch after the GET but before this write.
         // Only a failed selection precondition consumes the retry intent.
+        switchingPostCount++
         try {
           const saved = await request<{ library_id: string }>(
             'config',
@@ -458,6 +689,9 @@ export async function scan(
             controller.signal,
           )
           if (turn !== generation) return
+          switchBaseline = publishLibrarySwitch({
+            libraryId: saved.library_id,
+          })
           // The switch is committed even if the following config GET fails.
           adopt({
             ...settings.value,
@@ -476,11 +710,17 @@ export async function scan(
             error.status >= 500 ||
             libraryChanged(error)
           ) {
+            switchBaseline = publishLibrarySwitch({
+              invalidatedLibraryId: baseLibrary || undefined,
+              uncertain: true,
+            })
             scopeUncertain.value = true
             discardResults()
             page.value = '设置'
           }
           if (!retrySwitch || !libraryChanged(error)) throw error
+        } finally {
+          switchingPostCount--
         }
         if (turn !== generation) return
       }
@@ -493,6 +733,7 @@ export async function scan(
         controller.signal,
       )
       if (turn !== generation) return
+      assertNoExternalSwitch(switchBaseline, config.library_id || '')
       if (expected && config.library_id !== expected)
         throw new Failure(409, 'Library changed')
       adopt(config)
@@ -511,19 +752,6 @@ export async function scan(
         body.min_mutation_seq = minMutationSeq
       }
       const announce = !!path || force || action === 'retry'
-      // A successful response may have been in transit while another window
-      // switched libraries. Check only terminal results that would be announced.
-      const confirmLibrary = async () => {
-        const live = await request<Settings>(
-          'config',
-          '',
-          undefined,
-          'GET',
-          controller.signal,
-        )
-        if (live.library_id !== config.library_id)
-          throw new Failure(409, 'Library changed')
-      }
       const started = await request<ScanTask | Scan>(
         'scan-tasks' + (force ? '?force=1' : ''),
         library.value,
@@ -534,11 +762,8 @@ export async function scan(
       if (turn !== generation) return
       if (started.library_id !== library.value)
         throw new Failure(409, 'Library changed')
+      assertNoExternalSwitch(switchBaseline, library.value)
 
-      if (announce && (!isScanTask(started) || started.status === 'completed')) {
-        await confirmLibrary()
-        if (turn !== generation) return
-      }
       if (!isScanTask(started)) {
         scanned.value = true
         const nextAssets = mergePatchedAssets(started.lora_files, -1)
@@ -609,10 +834,7 @@ export async function scan(
         if (turn !== generation) return
         if (next.library_id !== library.value)
           throw new Failure(409, 'Library changed')
-        if (announce && next.status === 'completed') {
-          await confirmLibrary()
-          if (turn !== generation) return
-        }
+        assertNoExternalSwitch(switchBaseline, library.value)
         current = next
         applySnapshot(current)
         if (current.status === 'cancelled' && current.superseded_by) {
@@ -667,9 +889,13 @@ export async function scan(
         current.mutation_seq !== undefined &&
         current.mutation_seq < requiredSeq
       ) {
-        throw new Failure(500, 'Scan snapshot is older than the confirmed change')
+        throw new Failure(
+          500,
+          'Scan snapshot is older than the confirmed change',
+        )
       }
 
+      assertNoExternalSwitch(switchBaseline, library.value)
       scanned.value = true
       scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
       catalogRevision.value++
@@ -691,7 +917,12 @@ export async function scan(
     } catch (e) {
       if (turn !== generation || isAbortError(e)) return
       if (e instanceof Failure && libraryChanged(e))
-        return invalidateScope(library.value, e, turn)
+        return invalidateScope(
+          library.value,
+          e,
+          turn,
+          externalSwitchErrors.has(e),
+        )
       problem.value =
         message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
     } finally {
