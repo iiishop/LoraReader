@@ -27,6 +27,7 @@ import {
   protectedDraft,
   useDraftProtection,
   notices,
+  notify,
 } from './library'
 import { request, type Asset } from '../api'
 function model(folder: string, family: string, dim: string, notes: string) {
@@ -138,7 +139,7 @@ describe('latest request owns data, errors and loading', () => {
         }),
       )
     vi.stubGlobal('fetch', fetch)
-    const first = scan()
+    const first = scan(true)
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     await scan()
     slow.resolve(
@@ -148,10 +149,45 @@ describe('latest request owns data, errors and loading', () => {
       }),
     )
     await first
+    expect(notices.value).toEqual([])
     expect(assets.value).toEqual([a])
     expect(problem.value).toBe('')
     expect(busy.value).toBe('')
   })
+
+  it.each(['completed', 'failed', 'cancelled'])(
+    'retires only the previous completion before a second scan ends as %s',
+    async (status) => {
+      const config = { library_id: 'repeat-' + status }
+      const first = { ...config, directories: ['A'], lora_files: [a] }
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(config))
+        .mockResolvedValueOnce(Response.json(first))
+        .mockResolvedValueOnce(Response.json(config))
+        .mockResolvedValueOnce(
+          Response.json({
+            ...first,
+            job_id: 'second',
+            status,
+            snapshot_version: 1,
+            lora_files: [a, b],
+          }),
+        )
+        .mockResolvedValueOnce(Response.json(config))
+      vi.stubGlobal('fetch', fetch)
+      await scan(true)
+      expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+      notify('已复制')
+      const copy = notices.value[1]
+      const second = scan(true)
+      expect(notices.value).toEqual([copy])
+      await second
+      expect(notices.value.map((n) => n.text)).toEqual(
+        status === 'completed' ? ['已复制', '扫描完成 · 2 枚'] : ['已复制'],
+      )
+    },
+  )
 
   it('streams progressive scan tasks without hijacking active page or bumping revision', async () => {
     const poll = deferred<Response>()
@@ -603,6 +639,7 @@ describe('library-scoped request invalidation', () => {
     await scan(true)
     expect(scopeUncertain.value).toBe(true)
     expect(problem.value).toContain('其他窗口')
+    expect(notices.value).toEqual([])
     expect(assets.value).toEqual([a])
     scope.stop()
     expect(assets.value).toEqual([])
@@ -734,6 +771,7 @@ describe('library-scoped request invalidation', () => {
       }),
     )
     await oldScan
+    expect(notices.value).toEqual([])
     expect(assets.value.map((x) => x.rel_path)).toEqual([
       'A/B/alpha.safetensors',
     ])
@@ -821,6 +859,7 @@ describe('library-scoped request invalidation', () => {
       }),
     )
     await oldScan
+    expect(notices.value).toEqual([])
     expect(assets.value[0].config.notes).toBe('after-write')
   })
 })

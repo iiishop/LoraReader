@@ -180,10 +180,16 @@ export function reset() {
   Object.assign(filters, defaults())
   page.value = '全部 LoRA'
 }
-export const notices = ref<{ id: number; text: string }[]>([])
+type Notice = { id: number; text: string; kind?: 'scan-complete' }
+export const notices = ref<Notice[]>([])
 let serial = 0
-export function notify(text: string) {
-  notices.value = [...notices.value.slice(-2), { id: ++serial, text }]
+export function notify(text: string, kind?: Notice['kind']) {
+  notices.value = [...notices.value.slice(-2), { id: ++serial, text, kind }]
+}
+function notifyScanComplete() {
+  if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
+    return
+  notify('扫描完成 · ' + assets.value.length + ' 枚', 'scan-complete')
 }
 export const scanAction = ref('')
 // expected belongs to the originating write. A manual refresh must adopt
@@ -407,6 +413,8 @@ export async function scan(
         if (next !== '设置') leftSettings = true
       })
     : undefined
+  if (notices.value.some((n) => n.kind === 'scan-complete'))
+    notices.value = notices.value.filter((n) => n.kind !== 'scan-complete')
   resetScanState()
   scanState.active = true
   scanState.phase = path ? 'switching' : 'discovering'
@@ -520,14 +528,7 @@ export async function scan(
         assets.value = nextAssets
         folders.value = started.directories
         catalogRevision.value++
-        if (path || force || action === 'retry') {
-          if (
-            page.value === '库体检' &&
-            matchMedia('(max-width: 959px)').matches
-          )
-            notices.value = []
-          else notify('扫描完成 · ' + assets.value.length + ' 枚')
-        }
+        if (path || force || action === 'retry') notifyScanComplete()
         return
       }
 
@@ -663,9 +664,7 @@ export async function scan(
         ) {
           page.value = '全部 LoRA'
         }
-        if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
-          notices.value = []
-        else notify('扫描完成 · ' + assets.value.length + ' 枚')
+        notifyScanComplete()
       }
     } catch (e) {
       if (turn !== generation || isAbortError(e)) return
