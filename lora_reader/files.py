@@ -65,14 +65,24 @@ def decode_object(text):
     return record
 
 
-def save(path, record):
+def save(path, record, *, compact=False):
     temp = None
     try:
         with NamedTemporaryFile(
             dir=path.parent, delete=False, mode="w", encoding="utf8"
         ) as out:
             temp = Path(out.name)
-            json.dump(record, out, ensure_ascii=False, indent=2, allow_nan=False)
+            if compact:
+                out.write(
+                    json.dumps(
+                        record,
+                        ensure_ascii=False,
+                        allow_nan=False,
+                        separators=(",", ":"),
+                    )
+                )
+            else:
+                json.dump(record, out, ensure_ascii=False, indent=2, allow_nan=False)
             out.flush()
             os.fsync(out.fileno())
         temp.replace(path)

@@ -4,6 +4,9 @@ import hashlib
 import json
 import subprocess
 import sys
+import threading
+import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -169,7 +172,21 @@ def create_app(state=None):
     app.config.update(
         MAX_CONTENT_LENGTH=64 * 1024 * 1024, TRUSTED_HOSTS=["127.0.0.1", "localhost"]
     )
-    lock = FileLock(state / "library.lock", timeout=15)
+    file_lock = FileLock(state / "library.lock", timeout=15)
+    local_lock = threading.RLock()
+
+    @contextmanager
+    def lock():
+        # Wake the next preview/scan thread on release, without making every
+        # local contender poll the filesystem at FileLock's 50 ms interval.
+        deadline = time.monotonic() + file_lock.timeout
+        if not local_lock.acquire(timeout=file_lock.timeout):
+            raise Timeout(file_lock.lock_file)
+        try:
+            with file_lock.acquire(timeout=max(0, deadline - time.monotonic())):
+                yield
+        finally:
+            local_lock.release()
 
     def settings():
         data = load(config, {"lora_path": ""})
@@ -211,8 +228,8 @@ def create_app(state=None):
             None,
         ):
             return
-        lock.acquire()
-        g.locked = True
+        g.library_guard = ExitStack()
+        g.library_guard.enter_context(lock())
         if request.endpoint == "configuration":
             return
         current = settings()
@@ -245,8 +262,8 @@ def create_app(state=None):
 
     @app.teardown_request
     def unlock(error):
-        if g.pop("locked", False):
-            lock.release()
+        if guard := g.pop("library_guard", None):
+            guard.close()
 
     @app.errorhandler(HTTPException)
     def http_error(exc):
@@ -395,7 +412,7 @@ def create_app(state=None):
     def scan_task_status(job_id):
         # Validate current library identity under a brief lock, then release before
         # waiting so polling never blocks preview/detail/config requests.
-        with lock:
+        with lock():
             current = settings()
             base = current.get("lora_path")
             library_id = current.get("library_id")
@@ -418,7 +435,7 @@ def create_app(state=None):
         # Re-check library identity after waiting so a cross-window library
         # switch during long-poll immediately reports 409 Library changed
         # instead of returning a silent 200 cancelled.
-        with lock:
+        with lock():
             latest_id = settings().get("library_id")
         if latest_id != library_id or (
             result is not None and result.get("cancel_reason") == "library_changed"

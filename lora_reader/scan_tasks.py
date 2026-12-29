@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 FIRST_BATCH_SIZE = 48
 BATCH_SIZE = 64
+PARALLEL_BATCH_SECONDS = 0.020
 PROGRESSIVE_PUBLISH_INTERVAL = 0.25
 MAX_WAIT_MS = 250
 MAX_RETAINED_TASKS = 16
@@ -98,6 +99,7 @@ def save_snapshot(
             "directories": directories,
             "lora_files": items,
         },
+        compact=True,
     )
 
 
@@ -241,16 +243,6 @@ class ScanTask:
     snapshot_dirs: list[str] = field(default_factory=list)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
-
-    def progress_key(self) -> tuple:
-        return (
-            self.status,
-            self.phase,
-            self.discovered,
-            self.processed,
-            self.total,
-            self.snapshot_version,
-        )
 
     def to_payload(self, *, since: int = -1) -> dict:
         data: dict = {
@@ -451,27 +443,21 @@ class ScanTaskManager:
         wait_ms: int = 0,
     ) -> dict | None:
         timeout = min(max(wait_ms, 0), MAX_WAIT_MS) / 1000.0
-        deadline = time.monotonic() + timeout
         with self._cond:
             task = self._tasks.get(job_id)
             if not task or task.library_id != library_id:
                 return None
-            if (
-                timeout > 0
-                and task.status == "running"
-                and task.snapshot_version <= max(since, 0)
-            ):
-                initial = task.progress_key()
-                while (
-                    task.status == "running"
-                    and task.snapshot_version <= max(since, 0)
-                    and task.progress_key() == initial
-                    and not self._shutting_down
-                ):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._cond.wait(remaining)
+            # Wake immediately for usable data or terminal state. Sample counters
+            # at the caller's bounded timeout instead of a request per folder/batch.
+            if timeout > 0:
+                self._cond.wait_for(
+                    lambda: (
+                        task.status != "running"
+                        or task.snapshot_version > max(since, 0)
+                        or self._shutting_down
+                    ),
+                    timeout,
+                )
             return task.to_payload(since=since)
 
     def cancel(self, job_id: str, library_id: str) -> dict | None:
@@ -550,7 +536,7 @@ class ScanTaskManager:
         errors (broken root, PermissionError, unmutated missing files, or synthetic
         errors while the file still exists) return False and propagate unchanged.
         """
-        with self._file_lock:
+        with self._file_lock():
             if task.cancel_event.is_set():
                 return False
             current = self._read_settings()
@@ -577,7 +563,7 @@ class ScanTaskManager:
                 return
 
             # Phase 0: read existing SQLite cache under a brief lock.
-            with self._file_lock:
+            with self._file_lock():
                 if task.cancel_event.is_set():
                     return
                 current = self._read_settings()
@@ -613,7 +599,7 @@ class ScanTaskManager:
                 files: dict[str, os.stat_result] = {}
                 for n in names:
                     try:
-                        info = (here / n).lstat()
+                        info = os.lstat(os.path.join(current_dir, n))
                     except FileNotFoundError:
                         if task.cancel_event.is_set():
                             return
@@ -630,7 +616,7 @@ class ScanTaskManager:
                     if not name.endswith(".safetensors"):
                         continue
                     path = here / name
-                    rel = path.relative_to(root).as_posix()
+                    rel = f"{relative}/{name}" if relative else name
                     signature = (stat.st_mtime_ns, stat.st_size)
                     old = cache.get(rel)
                     changed = not old or old[2:4] != signature or task.force
@@ -648,7 +634,6 @@ class ScanTaskManager:
                         return
                     if task.discovered != discovered:
                         task.discovered = discovered
-                        self._cond.notify_all()
 
             if task.cancel_event.is_set():
                 return
@@ -656,6 +641,14 @@ class ScanTaskManager:
             # Deterministic shallow-first ordering so root & primary folders become
             # browsable on the very first progressive batch during a cold scan.
             jobs.sort(key=lambda j: (j.rel.count("/"), j.rel))
+            if task.progressive and len(jobs) > FIRST_BATCH_SIZE:
+                # Reserve half the batch for the default newest-first viewport.
+                # Keep shallow-first discovery for the remaining slots and tail.
+                recent = sorted(jobs, key=lambda j: (-j.stat.st_mtime_ns, j.rel))[
+                    : FIRST_BATCH_SIZE // 2
+                ]
+                promoted = {j.rel for j in recent}
+                jobs = recent + [j for j in jobs if j.rel not in promoted]
             sorted_dirs = sorted(directories)
             counts = index.clicks(self._state)
             global_counts = counts["global"]
@@ -669,13 +662,17 @@ class ScanTaskManager:
                 task.processed = 0
                 if not task.has_cached and not task.snapshot_dirs:
                     task.snapshot_dirs = sorted_dirs
-                self._cond.notify_all()
 
             # Phase 2: prepare headers & sidecars in progressive batches (lock-free).
             prepared_by_rel: dict[str, tuple[index.ScanJob, dict, str, str]] = {}
             partial_items: list[dict] = []
             cursor = 0
             last_publish = time.monotonic()
+            prepare_chunk = (
+                index.prepare_batch
+                if task.has_cached and not task.force
+                else index.prepare_all
+            )
 
             while cursor < len(jobs):
                 if task.cancel_event.is_set():
@@ -703,8 +700,15 @@ class ScanTaskManager:
                     active_chunk = chunk
 
                 try:
-                    prepared_chunk = (
-                        index.prepare_all(active_chunk) if active_chunk else []
+                    started = time.monotonic()
+                    prepared_chunk = prepare_chunk(active_chunk) if active_chunk else []
+                    # On fast storage small batches cost more in thread handoffs
+                    # than I/O. Keep two readers for slow disks and re-evaluate
+                    # at every batch in case the next folder is on slower media.
+                    prepare_chunk = (
+                        index.prepare_all
+                        if time.monotonic() - started >= PARALLEL_BATCH_SECONDS
+                        else index.prepare_batch
                     )
                 except FileNotFoundError:
                     if task.cancel_event.is_set():
@@ -755,7 +759,7 @@ class ScanTaskManager:
                         task.snapshot_mutation_seq = task.start_mutation_seq
                         task.snapshot_version += 1
                         last_publish = now
-                    self._cond.notify_all()
+                        self._cond.notify_all()
 
             if task.cancel_event.is_set():
                 return
@@ -764,10 +768,9 @@ class ScanTaskManager:
                 if task.cancel_event.is_set():
                     return
                 task.phase = "finalizing"
-                self._cond.notify_all()
 
             # Phase 3: atomic commit under brief library.lock with mutation reconciliation.
-            with self._file_lock:
+            with self._file_lock():
                 if task.cancel_event.is_set():
                     return
                 current = self._read_settings()

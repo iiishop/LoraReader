@@ -973,3 +973,43 @@ def test_genuine_disk_errors_still_fail_scan_and_are_not_masked(tmp_path, monkey
         failed_existing = _wait_task(url, t_existing["job_id"], lib_id)
         assert failed_existing["status"] == "failed"
         assert "File operation failed" in failed_existing["error"]
+
+
+def test_first_snapshot_includes_default_gallery_head(tmp_path, monkeypatch):
+    """A folder at the end of discovery can own the whole first viewport."""
+    import os
+
+    root = tmp_path / "models"
+    _build_library(root, 120)
+    newest = set()
+    for i in range(24):
+        path = root / "Z" / f"recent{i:02}.safetensors"
+        _write_model(path)
+        os.utime(path, (2000000000 + i,) * 2)
+        newest.add(path.name)
+
+    release = Event()
+
+    def pause_in_tail(path):
+        if path.name == "Model_118.safetensors":
+            assert release.wait(5)
+        return real_read_header(path)
+
+    monkeypatch.setattr(index, "read_header", pause_in_tail)
+    app = create_app(tmp_path / "state")
+    client = app.test_client()
+    client.post("/api/config", json={"lora_path": str(root)})
+    task = client.post("/api/scan-tasks", json={}).get_json()
+    route = "/api/scan-tasks/" + task["job_id"]
+    try:
+        deadline = time.monotonic() + 4
+        while True:
+            snapshot = client.get(route + "?since=0&wait=250").get_json()
+            if snapshot["snapshot_version"] or time.monotonic() >= deadline:
+                break
+        assert snapshot["partial"] and snapshot["snapshot_version"] == 1
+        assert newest <= {item["name"] for item in snapshot["lora_files"]}
+        assert any(not item["relative_path"] for item in snapshot["lora_files"])
+    finally:
+        release.set()
+        app.extensions["scan_manager"].shutdown()
