@@ -222,3 +222,11 @@ def test_registered_separator(tmp_path):
     assert registry.execution_name("dir/X") == "dir\\X"
     with pytest.raises(ValueError):
         identity.relative("dir\\X")
+
+
+def test_no_routes_without_middleware_host(monkeypatch):
+    from types import SimpleNamespace
+
+    host = SimpleNamespace(instance=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=host))
+    reader_bridge.register_routes(object())

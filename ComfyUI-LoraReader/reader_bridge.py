@@ -241,11 +241,17 @@ def portable(path, data):
 
 
 def register_routes(routes):
-    from aiohttp import web
-    from comfy.cli_args import args
     from server import PromptServer
 
-    security.install(PromptServer.instance.app, args.listen)
+    # A route table alone cannot install the namespace guard.
+    app = getattr(PromptServer.instance, "app", None)
+    if app is None:
+        return
+
+    from aiohttp import web
+    from comfy.cli_args import args
+
+    security.install(app, args.listen)
     prefix = "/lorareader/v1/"
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
