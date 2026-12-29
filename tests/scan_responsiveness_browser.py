@@ -827,6 +827,68 @@ def run() -> None:
                 )
                 page.close()
 
+            # --- Test 10: Move model while a slow force rescan is actively running (before reading source) ---
+            state_active = tmp / "state_active_move"
+            lib_active = tmp / "lib_active_move"
+            build_library(lib_active, count=100)
+            with serve(state_active, delay_ms=45.0) as (url, app_active):
+                assert (
+                    app_active.test_client()
+                    .post("/config", json={"lora_path": str(lib_active)})
+                    .status_code
+                    == 200
+                )
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.set_default_timeout(15000)
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(url)
+                expect(page.locator(".title b")).to_have_text("100", timeout=20000)
+                wait_idle(page, timeout=20000)
+
+                btn(page, "设置").click()
+                btn(page, "强制重扫").click()
+                btn(page, "全部 LoRA").click()
+                search_active = page.locator("input[type=search]")
+                search_active.fill("Mist Temple")
+                page.locator('button.card[title="A/Mist Temple.safetensors"]').click()
+                btn(page, "移动到").click()
+                page.get_by_label("目标目录").select_option("B/nested")
+                expect(page.locator("header [role=status]")).to_contain_text("正在更新")
+                with page.expect_response("**/move-lora") as move_resp:
+                    btn(page, "移动到此处").click()
+                assert move_resp.value.status == 200
+                dest_rel = "B/nested/Mist Temple.safetensors"
+                assert (lib_active / dest_rel).exists() and not (
+                    lib_active / "A/Mist Temple.safetensors"
+                ).exists()
+                wait_idle(page, timeout=25000)
+                # Scan must complete without error and Detail must close automatically without manual recovery.
+                expect(page.locator(".model-detail")).to_have_count(0)
+                expect(page.locator(".banner.danger")).to_have_count(0)
+                expect(page.locator(".title b")).to_have_text("9")
+                expect(page.locator(f'button.card[title="{dest_rel}"]')).to_have_count(
+                    1
+                )
+
+                btn(page, "全部 LoRA").click()
+                search_active.fill("Mist Temple")
+                expect(page.locator(".card")).to_have_count(1)
+                titles_active = page.locator(".card").evaluate_all(
+                    "els => els.map(e => e.title)"
+                )
+                assert titles_active == [dest_rel], titles_active
+                page.locator(f'button.card[title="{dest_rel}"]').click()
+                expect(page.locator(".model-detail[open] .hero img")).to_be_visible()
+                expect(btn(page, "编辑")).to_be_enabled()
+                page.locator(".model-detail .close-detail").click()
+                expect(page.locator(".model-detail[open]")).to_have_count(0)
+                assert not errors, errors
+                print(
+                    "PASS Test 10 move during active slow force scan completes cleanly without manual recovery"
+                )
+                page.close()
+
             browser.close()
     print("ALL DEA-1012 scan responsiveness browser checks PASSED")
 

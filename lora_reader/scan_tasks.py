@@ -181,6 +181,8 @@ def _scan_single_folder(
     rel_folder: str,
     cache: dict[str, tuple],
     force: bool,
+    *,
+    fresh_rels: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[bool, list[tuple[index.ScanJob, list[str]]]]:
     here = root / rel_folder if rel_folder else root
     if not here.is_dir() or here.is_symlink() or here.resolve() != here:
@@ -196,7 +198,10 @@ def _scan_single_folder(
         rel = path.relative_to(root).as_posix()
         signature = (stat.st_mtime_ns, stat.st_size)
         old = cache.get(rel)
-        changed = not old or old[2:4] != signature or force
+        already_fresh = rel in fresh_rels and old is not None and old[2:4] == signature
+        changed = (
+            False if already_fresh else (not old or old[2:4] != signature or force)
+        )
         side = path.with_suffix(".json")
         if side.name not in files:
             side = None
@@ -534,6 +539,36 @@ class ScanTaskManager:
             remaining = max(0.0, deadline - time.monotonic())
             thread.join(timeout=remaining)
 
+    def _is_concurrently_vanished(
+        self, task: ScanTask, path: Path, rel_folder: str
+    ) -> bool:
+        """Return True iff `path` disappeared due to a confirmed concurrent mutation.
+
+        Briefly acquires `self._file_lock` so any in-progress Flask mutation holding
+        `library.lock` (e.g. `move_batch` followed by `note_mutation`) finishes
+        recording its mutated folders before we check `_mutated_folders`. Real disk
+        errors (broken root, PermissionError, unmutated missing files, or synthetic
+        errors while the file still exists) return False and propagate unchanged.
+        """
+        with self._file_lock:
+            if task.cancel_event.is_set():
+                return False
+            current = self._read_settings()
+            if (
+                current.get("library_id") != task.library_id
+                or Path(current.get("lora_path", "")) != task.root
+                or not task.root.is_dir()
+            ):
+                return False
+            with self._cond:
+                mutated_seq = self._mutation_seq.get(task.library_id, 0)
+                mutated_folders = set(self._mutated_folders.get(task.library_id, set()))
+            if mutated_seq == task.start_mutation_seq:
+                return False
+            if rel_folder not in mutated_folders and None not in mutated_folders:
+                return False
+            return not path.exists()
+
     def _run(self, task: ScanTask) -> None:
         root = task.root
         db_path = _db_path(self._state, root)
@@ -574,13 +609,20 @@ class ScanTaskManager:
                     and not (here / d).is_symlink()
                     and (here / d).resolve() == here / d
                 ]
-                files = {
-                    n: info
-                    for n in names
-                    if S_ISREG((info := (here / n).lstat()).st_mode)
-                }
-                previews = images(files.keys())
                 relative = here.relative_to(root).as_posix() if here != root else ""
+                files: dict[str, os.stat_result] = {}
+                for n in names:
+                    try:
+                        info = (here / n).lstat()
+                    except FileNotFoundError:
+                        if task.cancel_event.is_set():
+                            return
+                        if self._is_concurrently_vanished(task, here / n, relative):
+                            continue
+                        raise
+                    if S_ISREG(info.st_mode):
+                        files[n] = info
+                previews = images(files.keys())
                 directories.add(relative)
                 for idx, (name, stat) in enumerate(files.items()):
                     if idx % 64 == 0 and task.cancel_event.is_set():
@@ -642,7 +684,46 @@ class ScanTaskManager:
                 chunk = jobs[cursor : cursor + size]
                 cursor += len(chunk)
 
-                for job, item, raw, body in index.prepare_all(chunk):
+                with self._cond:
+                    if task.cancel_event.is_set():
+                        return
+                    mutated_now = set(self._mutated_folders.get(task.library_id, set()))
+
+                if mutated_now:
+                    active_chunk = [
+                        job
+                        for job in chunk
+                        if (
+                            None not in mutated_now
+                            and job.rel.rpartition("/")[0] not in mutated_now
+                        )
+                        or job.path.exists()
+                    ]
+                else:
+                    active_chunk = chunk
+
+                try:
+                    prepared_chunk = (
+                        index.prepare_all(active_chunk) if active_chunk else []
+                    )
+                except FileNotFoundError:
+                    if task.cancel_event.is_set():
+                        return
+                    prepared_chunk = []
+                    for job in active_chunk:
+                        if task.cancel_event.is_set():
+                            return
+                        try:
+                            prepared_chunk.append(index.prepare(job))
+                        except FileNotFoundError:
+                            rel_folder = job.rel.rpartition("/")[0]
+                            if self._is_concurrently_vanished(
+                                task, job.path, rel_folder
+                            ):
+                                continue
+                            raise
+
+                for job, item, raw, body in prepared_chunk:
                     item["global_clicks"] = global_counts.get(job.path.name, 0)
                     item["search_clicks"] = 0
                     item["cover_stamps"] = stamps_by_rel.get(job.rel, [])
@@ -656,7 +737,7 @@ class ScanTaskManager:
                 with self._cond:
                     if task.cancel_event.is_set():
                         return
-                    task.processed = len(prepared_by_rel)
+                    task.processed = min(cursor, len(jobs))
                     should_publish = (
                         task.progressive
                         and cursor < len(jobs)
@@ -708,6 +789,19 @@ class ScanTaskManager:
                         # Fallback: unknown folder scope, re-read all existing folders.
                         mutated_folders = set(directories)
                     live_cache = _read_sqlite_cache(db_path)
+                    prior_by_rel = dict(prepared_by_rel)
+                    reconcile_cache = dict(live_cache)
+                    for rel_key, (pjob, pitem, praw, pbody) in prior_by_rel.items():
+                        reconcile_cache[rel_key] = (
+                            0,
+                            rel_key,
+                            pjob.stat.st_mtime_ns,
+                            pjob.stat.st_size,
+                            praw,
+                            pitem["header_hash"],
+                            pbody,
+                        )
+                    fresh_rels = set(prior_by_rel)
                     for rel_folder in sorted(
                         f for f in mutated_folders if f is not None
                     ):
@@ -719,7 +813,11 @@ class ScanTaskManager:
                         ]:
                             prepared_by_rel.pop(rel_key, None)
                         exists, refreshed = _scan_single_folder(
-                            root, rel_folder, live_cache, force=task.force
+                            root,
+                            rel_folder,
+                            reconcile_cache,
+                            force=task.force,
+                            fresh_rels=fresh_rels,
                         )
                         if exists:
                             directories.add(rel_folder)

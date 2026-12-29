@@ -7,7 +7,7 @@ import logging
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -668,3 +668,308 @@ def test_fresh_scan_after_move_and_external_change(tmp_path, monkeypatch):
             x["rel_path"] == "B/nested/ExternalNew.safetensors"
             for x in done_ext["lora_files"]
         )
+
+
+def _post_move(url: str, hdr: dict[str, str], src: str, dst: str, name: str) -> int:
+    req = Request(
+        f"{url}/api/move-lora",
+        data=json.dumps(
+            {"sourcePath": src, "targetPath": dst, "loraName": name}
+        ).encode(),
+        headers={**hdr, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(req, timeout=5) as resp:
+        assert resp.status == 200
+        return int(resp.headers["X-Mutation-Seq"])
+
+
+def test_move_during_walk_stage_reconciles_cleanly(tmp_path, monkeypatch):
+    """Stage 1 (walking): file disappears after os.walk lists it, before lstat()."""
+    from lora_reader import scan_tasks as scan_tasks_mod
+
+    root = tmp_path / "walk_move"
+    state = tmp_path / "state"
+    _build_library(root, 40)
+    (root / "B" / "nested").mkdir(parents=True, exist_ok=True)
+
+    real_walk = scan_tasks_mod.os.walk
+    entered_a = Event()
+    move_done = Event()
+    intercept = {"active": False}
+
+    def gated_walk(top, *args, **kwargs):
+        for current_dir, dirs, names in real_walk(top, *args, **kwargs):
+            if (
+                intercept["active"]
+                and Path(current_dir) == root / "A"
+                and "Model_000.safetensors" in names
+            ):
+                entered_a.set()
+                assert move_done.wait(timeout=5.0)
+            yield current_dir, dirs, names
+
+    monkeypatch.setattr(scan_tasks_mod.os, "walk", gated_walk)
+
+    with _live_server(state) as (url, _app):
+        _, cfg = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(root)}
+        )
+        lib_id = cfg["library_id"]
+        hdr = {"X-Library-Id": lib_id}
+        _, init = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        assert _wait_task(url, init["job_id"], lib_id)["status"] == "completed"
+
+        intercept["active"] = True
+        _, running = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        assert entered_a.wait(timeout=5.0)
+        move_seq = _post_move(url, hdr, "A", "B/nested", "Model_000")
+        _, attached = _http_json(
+            f"{url}/api/scan-tasks",
+            method="POST",
+            body={"force": False, "fresh": True, "min_mutation_seq": move_seq},
+            headers=hdr,
+        )
+        assert attached["job_id"] == running["job_id"]
+        move_done.set()
+        done = _wait_task(url, attached["job_id"], lib_id)
+        assert done["status"] == "completed"
+        assert done["mutation_seq"] >= move_seq
+        rels = {x["rel_path"] for x in done["lora_files"]}
+        assert len(rels) == 40
+        assert "B/nested/Model_000.safetensors" in rels
+        assert "A/Model_000.safetensors" not in rels
+
+
+def test_move_before_source_read_and_mid_chunk_race_reconciles_cleanly(
+    tmp_path, monkeypatch
+):
+    """Stage 2 (before reading source): both proactive skip and exact mid-chunk FileNotFoundError."""
+    root = tmp_path / "unread_move"
+    state = tmp_path / "state"
+    # 120 models -> root has 60 models (first batch 48 + second batch 12), A/ has 60 models
+    # so A/Model_000 is queued in a later chunk (shallow-first) and A/Model_002 can be paused mid-chunk.
+    _build_library(root, 120)
+    (root / "B" / "nested").mkdir(parents=True, exist_ok=True)
+
+    pause_root = Event()
+    release_root = Event()
+    pause_mid_chunk = Event()
+    release_mid_chunk = Event()
+    stage = {"mode": "idle"}
+
+    def controlled_read(path: Path):
+        if (
+            stage["mode"] == "proactive"
+            and path.parent == root
+            and not pause_root.is_set()
+        ):
+            pause_root.set()
+            assert release_root.wait(timeout=5.0)
+        elif (
+            stage["mode"] == "mid_chunk"
+            and path.parent == root / "A"
+            and path.name == "Model_002.safetensors"
+            and not pause_mid_chunk.is_set()
+        ):
+            pause_mid_chunk.set()
+            assert release_mid_chunk.wait(timeout=5.0)
+        return real_read_header(path)
+
+    monkeypatch.setattr(index, "read_header", controlled_read)
+
+    with _live_server(state) as (url, _app):
+        _, cfg = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(root)}
+        )
+        lib_id = cfg["library_id"]
+        hdr = {"X-Library-Id": lib_id}
+        _, init = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        assert _wait_task(url, init["job_id"], lib_id)["status"] == "completed"
+
+        # Subcase A: move A/Model_000 while Phase 2 is still reading root chunk (before A/ chunk starts).
+        stage["mode"] = "proactive"
+        _, run_a = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        assert pause_root.wait(timeout=5.0)
+        seq_a = _post_move(url, hdr, "A", "B/nested", "Model_000")
+        _, attached_a = _http_json(
+            f"{url}/api/scan-tasks",
+            method="POST",
+            body={"force": False, "fresh": True, "min_mutation_seq": seq_a},
+            headers=hdr,
+        )
+        assert attached_a["job_id"] == run_a["job_id"]
+        assert "lora_files" not in attached_a
+        release_root.set()
+        done_a = _wait_task(url, attached_a["job_id"], lib_id)
+        assert done_a["status"] == "completed"
+        assert done_a["mutation_seq"] >= seq_a
+        rels_a = {x["rel_path"] for x in done_a["lora_files"]}
+        assert len(rels_a) == 120
+        assert "B/nested/Model_000.safetensors" in rels_a
+        assert "A/Model_000.safetensors" not in rels_a
+
+        # Subcase B: move A/Model_002 AFTER active_chunk passed exists() and entered index.prepare_all().
+        stage["mode"] = "mid_chunk"
+        _, run_b = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        assert pause_mid_chunk.wait(timeout=5.0)
+        seq_b = _post_move(url, hdr, "A", "B/nested", "Model_002")
+        _, attached_b = _http_json(
+            f"{url}/api/scan-tasks",
+            method="POST",
+            body={"force": False, "fresh": True, "min_mutation_seq": seq_b},
+            headers=hdr,
+        )
+        assert attached_b["job_id"] == run_b["job_id"]
+        assert "lora_files" not in attached_b
+        release_mid_chunk.set()
+        done_b = _wait_task(url, attached_b["job_id"], lib_id)
+        assert done_b["status"] == "completed"
+        assert done_b["mutation_seq"] >= seq_b
+        rels_b = {x["rel_path"] for x in done_b["lora_files"]}
+        assert len(rels_b) == 120
+        assert "B/nested/Model_002.safetensors" in rels_b
+        assert "A/Model_002.safetensors" not in rels_b
+
+
+def test_move_after_source_already_read_reconciles_without_reparsing_folder(
+    tmp_path, monkeypatch
+):
+    """Stage 3 (after source read): removes stale prepared entry and reuses fresh headers in Phase 3."""
+    root = tmp_path / "post_read_move"
+    state = tmp_path / "state"
+    _build_library(root, 40)
+    (root / "B" / "nested").mkdir(parents=True, exist_ok=True)
+    # Place a sentinel file deeper so Phase 2 pauses AFTER A/Model_000 & A/Model_002 are read.
+    _write_model(root / "B" / "nested" / "Z_Last.safetensors", trigger="z_last")
+
+    source_read = Event()
+    pause_last = Event()
+    release_last = Event()
+    reads: dict[str, int] = {}
+    armed = {"on": False}
+
+    def tracking_read(path: Path):
+        rel = path.relative_to(root).as_posix()
+        if armed["on"]:
+            reads[rel] = reads.get(rel, 0) + 1
+            if rel == "B/nested/Z_Last.safetensors" and not pause_last.is_set():
+                assert source_read.wait(timeout=5.0)
+                pause_last.set()
+                assert release_last.wait(timeout=5.0)
+        result = real_read_header(path)
+        if armed["on"] and rel == "A/Model_000.safetensors":
+            source_read.set()
+        return result
+
+    monkeypatch.setattr(index, "read_header", tracking_read)
+
+    with _live_server(state) as (url, _app):
+        _, cfg = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(root)}
+        )
+        lib_id = cfg["library_id"]
+        hdr = {"X-Library-Id": lib_id}
+        _, init = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        assert _wait_task(url, init["job_id"], lib_id)["status"] == "completed"
+
+        armed["on"] = True
+        _, run = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        assert pause_last.wait(timeout=5.0)
+        move_seq = _post_move(url, hdr, "A", "B/nested", "Model_000")
+        release_last.set()
+
+        done = _wait_task(url, run["job_id"], lib_id)
+        assert done["status"] == "completed"
+        assert done["mutation_seq"] >= move_seq
+        rels = {x["rel_path"] for x in done["lora_files"]}
+        assert len(rels) == 41
+        assert "B/nested/Model_000.safetensors" in rels
+        assert "A/Model_000.safetensors" not in rels
+        # Surviving sibling in A/ was already force-parsed in Phase 2 and must not be re-parsed in Phase 3.
+        assert reads.get("A/Model_002.safetensors") == 1
+
+
+def test_genuine_disk_errors_still_fail_scan_and_are_not_masked(tmp_path, monkeypatch):
+    """Real PermissionError or unmutated/existing FileNotFoundError must still fail the scan."""
+    root = tmp_path / "real_errors"
+    state = tmp_path / "state"
+    _build_library(root, 12)
+    (root / "B" / "nested").mkdir(parents=True, exist_ok=True)
+
+    with _live_server(state) as (url, _app):
+        _, cfg = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(root)}
+        )
+        lib_id = cfg["library_id"]
+        hdr = {"X-Library-Id": lib_id}
+        _, init = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        assert _wait_task(url, init["job_id"], lib_id)["status"] == "completed"
+
+        # Case 1: PermissionError fails scan cleanly.
+        def perm_error(path: Path):
+            if path.name == "Model_004.safetensors":
+                raise PermissionError("access denied")
+            return real_read_header(path)
+
+        monkeypatch.setattr(index, "read_header", perm_error)
+        _, t_perm = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        failed_perm = _wait_task(url, t_perm["job_id"], lib_id)
+        assert failed_perm["status"] == "failed"
+        assert "File operation failed" in failed_perm["error"]
+
+        # Case 2: Unmutated FileNotFoundError (no concurrent mutation) fails scan cleanly.
+        def bogus_fnf(path: Path):
+            if path.name == "Model_004.safetensors":
+                raise FileNotFoundError("unexpected read failure")
+            return real_read_header(path)
+
+        monkeypatch.setattr(index, "read_header", bogus_fnf)
+        _, t_fnf = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        failed_fnf = _wait_task(url, t_fnf["job_id"], lib_id)
+        assert failed_fnf["status"] == "failed"
+        assert "File operation failed" in failed_fnf["error"]
+
+        # Case 3: Even after an unrelated move in folder A/, a synthetic FileNotFoundError
+        # on an existing file must NOT be masked because path.exists() is still True.
+        pause_a = Event()
+        release_a = Event()
+
+        def existing_fnf_after_move(path: Path):
+            if path.name == "Model_004.safetensors":
+                if not pause_a.is_set():
+                    pause_a.set()
+                    assert release_a.wait(timeout=5.0)
+                raise FileNotFoundError("existing file read error")
+            return real_read_header(path)
+
+        monkeypatch.setattr(index, "read_header", existing_fnf_after_move)
+        _, t_existing = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        assert pause_a.wait(timeout=5.0)
+        _post_move(url, hdr, "A", "B/nested", "Model_000")
+        release_a.set()
+        failed_existing = _wait_task(url, t_existing["job_id"], lib_id)
+        assert failed_existing["status"] == "failed"
+        assert "File operation failed" in failed_existing["error"]
