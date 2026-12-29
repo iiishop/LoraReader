@@ -453,6 +453,135 @@ describe('latest request owns data, errors and loading', () => {
     expect(scopeUncertain.value).toBe(false)
   })
 
+  it('broadcasts immediately on POST /config commit before GET /config resolves and ignores lower library_seq', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const heldGet = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-1',
+          library_seq: 1,
+          state_id: 'state-mono',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-1',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-3',
+          library_seq: 3,
+          state_id: 'state-mono',
+        }),
+      )
+      .mockReturnValueOnce(heldGet.promise)
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-3',
+          directories: ['A'],
+          lora_files: [b],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+
+    const switching = scan(false, '/lib/c')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4))
+    // Broadcast happens immediately upon POST /config 200 while GET /config is still pending.
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({
+      libraryId: 'seq-3',
+      librarySeq: 3,
+      stateId: 'state-mono',
+    })
+    // An out-of-order older POST commit (seq=2 < seq=3) must NOT invalidate this newer window.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'older-tab',
+        token: 'older-tab:1',
+        libraryId: 'seq-2',
+        librarySeq: 2,
+        stateId: 'state-mono',
+      }),
+    ).toBe(false)
+    expect(scopeUncertain.value).toBe(false)
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toMatchObject({
+      libraryId: 'seq-3',
+      librarySeq: 3,
+      stateId: 'state-mono',
+    })
+
+    heldGet.resolve(
+      Response.json({
+        library_id: 'seq-3',
+        library_seq: 3,
+        state_id: 'state-mono',
+        lora_path: '/lib/c',
+      }),
+    )
+    await switching
+    expect(assets.value).toEqual([b])
+    expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+    expect(scopeUncertain.value).toBe(false)
+
+    // Conversely, an older POST 200 (seq=2) arriving when shared storage already has seq=3
+    // is rejected immediately without calling GET /config or overwriting shared storage.
+    const olderPost = deferred<Response>()
+    const staleFetch = vi.fn().mockReturnValueOnce(olderPost.promise)
+    vi.stubGlobal('fetch', staleFetch)
+    const staleRun = scan(false, '/lib/b')
+    await vi.waitFor(() => expect(staleFetch).toHaveBeenCalledTimes(1))
+    // Pretend sibling window advanced to seq=4 while this POST (seq=3) was in flight.
+    const seq4 = {
+      sender: 'newer-tab',
+      token: 'newer-tab:2',
+      libraryId: 'seq-4',
+      librarySeq: 4,
+      stateId: 'state-mono',
+    }
+    storage.set('lorareader.library_switch', JSON.stringify(seq4))
+    applyExternalLibrarySwitch(seq4)
+    olderPost.resolve(
+      Response.json({
+        library_id: 'seq-3-late',
+        library_seq: 3,
+        state_id: 'state-mono',
+      }),
+    )
+    await staleRun
+    expect(staleFetch).toHaveBeenCalledTimes(1)
+    expect(posted).toHaveLength(1)
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toEqual(seq4)
+    expect(scopeUncertain.value).toBe(true)
+    expect(notices.value).toEqual([])
+  })
+
   it.each(['completed', 'failed', 'cancelled'])(
     'retires only the previous completion before a second scan ends as %s',
     async (status) => {

@@ -298,10 +298,33 @@ def create_app(state=None):
             if not previous.is_dir() or previous.resolve() != previous:
                 raise Conflict("Restore previous library first")
             recover(previous, state)
+        previous_config = settings()
+        state_id = previous_config.get("state_id")
+        if not isinstance(state_id, str) or not state_id:
+            state_id = uuid4().hex
+        prev_seq = previous_config.get("library_seq")
+        library_seq = (
+            prev_seq
+            if isinstance(prev_seq, int) and not isinstance(prev_seq, bool)
+            else 0
+        ) + 1
         library_id = uuid4().hex
-        save(config, {"lora_path": str(Path(base).resolve()), "library_id": library_id})
+        save(
+            config,
+            {
+                "lora_path": str(Path(base).resolve()),
+                "library_id": library_id,
+                "library_seq": library_seq,
+                "state_id": state_id,
+            },
+        )
         scan_manager.cancel_except(library_id)
-        return {"status": "success", "library_id": library_id}
+        return {
+            "status": "success",
+            "library_id": library_id,
+            "library_seq": library_seq,
+            "state_id": state_id,
+        }
 
     @app.get("/select-folder")
     def select():

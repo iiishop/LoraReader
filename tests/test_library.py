@@ -1209,20 +1209,29 @@ def test_config_conditional_switch(tmp_path):
     first = client.post("/config", json={**target, "expected_library_id": ""})
     assert first.status_code == 200
     expected = first.json["library_id"]
+    state_id = first.json["state_id"]
+    assert state_id and first.json["library_seq"] == 1
+    assert client.get("/config").json["library_seq"] == 1
+    assert client.get("/config").json["state_id"] == state_id
     # An explicit selection remains unconditional and rotates the ID even
     # when selecting the same directory.
     replay = client.post("/config", json=target)
     assert replay.status_code == 200
     assert replay.json["library_id"] != expected
+    assert replay.json["state_id"] == state_id
+    assert replay.json["library_seq"] == 2
     for stale in ("", expected):
         result = client.post("/config", json={**target, "expected_library_id": stale})
         assert result.status_code == 409
         assert result.json == {"error": "Library changed"}
+    assert client.get("/config").json["library_seq"] == 2
     matched = client.post(
         "/config", json={**target, "expected_library_id": replay.json["library_id"]}
     )
     assert matched.status_code == 200
     assert matched.json["library_id"] != replay.json["library_id"]
+    assert matched.json["state_id"] == state_id
+    assert matched.json["library_seq"] == 3
 
 
 def test_config_stale_switch_has_no_side_effects(library):

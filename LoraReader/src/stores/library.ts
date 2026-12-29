@@ -311,8 +311,16 @@ export type LibrarySwitchNotice = {
   sender: string
   token: string
   libraryId?: string
+  librarySeq?: number
+  stateId?: string
   invalidatedLibraryId?: string
   uncertain?: boolean
+}
+
+type LibraryEpoch = {
+  libraryId: string
+  librarySeq?: number
+  stateId?: string
 }
 
 type SwitchBaseline = {
@@ -332,6 +340,14 @@ function externalSwitchFailure() {
   const error = new Failure(409, 'Library changed')
   externalSwitchErrors.add(error)
   return error
+}
+
+function currentEpoch(): LibraryEpoch {
+  return {
+    libraryId: library.value,
+    librarySeq: settings.value.library_seq,
+    stateId: settings.value.state_id,
+  }
 }
 
 function parseSwitchNotice(raw: unknown): LibrarySwitchNotice | undefined {
@@ -361,6 +377,16 @@ function parseSwitchNotice(raw: unknown): LibrarySwitchNotice | undefined {
       typeof record.libraryId === 'string' && record.libraryId
         ? record.libraryId
         : undefined,
+    librarySeq:
+      typeof record.librarySeq === 'number' &&
+      Number.isInteger(record.librarySeq) &&
+      record.librarySeq >= 0
+        ? record.librarySeq
+        : undefined,
+    stateId:
+      typeof record.stateId === 'string' && record.stateId
+        ? record.stateId
+        : undefined,
     invalidatedLibraryId:
       typeof record.invalidatedLibraryId === 'string' &&
       record.invalidatedLibraryId
@@ -386,17 +412,72 @@ function captureSwitchBaseline(): SwitchBaseline {
   }
 }
 
+function isStrictlyNewerEpoch(
+  candidate: { stateId?: string; librarySeq?: number },
+  reference: { stateId?: string; librarySeq?: number },
+): boolean | undefined {
+  if (
+    candidate.stateId &&
+    reference.stateId &&
+    candidate.stateId === reference.stateId &&
+    typeof candidate.librarySeq === 'number' &&
+    typeof reference.librarySeq === 'number'
+  ) {
+    return candidate.librarySeq > reference.librarySeq
+  }
+  return undefined
+}
+
+function shouldPreserveStoredNotice(
+  stored: LibrarySwitchNotice | undefined,
+  incoming: LibrarySwitchNotice,
+): boolean {
+  if (!stored) return false
+  if (
+    stored.stateId &&
+    incoming.stateId &&
+    stored.stateId === incoming.stateId &&
+    typeof stored.librarySeq === 'number' &&
+    typeof incoming.librarySeq === 'number'
+  ) {
+    if (stored.librarySeq > incoming.librarySeq) return true
+    if (
+      stored.librarySeq === incoming.librarySeq &&
+      stored.libraryId &&
+      !incoming.libraryId
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 function doesSwitchInvalidate(
   notice: LibrarySwitchNotice,
-  targetLibraryId: string,
+  target: LibraryEpoch,
 ): boolean {
   if (notice.sender === windowId) return false
   if (notice.libraryId) {
-    return !!targetLibraryId && notice.libraryId !== targetLibraryId
+    if (!target.libraryId || notice.libraryId === target.libraryId) return false
+    const newer = isStrictlyNewerEpoch(notice, target)
+    if (newer !== undefined) return newer
+    return true
   }
   if (notice.uncertain) {
     if (notice.invalidatedLibraryId) {
-      return !targetLibraryId || notice.invalidatedLibraryId === targetLibraryId
+      if (!target.libraryId) return true
+      if (notice.invalidatedLibraryId !== target.libraryId) return false
+      if (
+        notice.stateId &&
+        target.stateId &&
+        notice.stateId === target.stateId &&
+        typeof notice.librarySeq === 'number' &&
+        typeof target.librarySeq === 'number' &&
+        notice.librarySeq < target.librarySeq
+      ) {
+        return false
+      }
+      return true
     }
     return true
   }
@@ -405,31 +486,51 @@ function doesSwitchInvalidate(
 
 function hasExternalSwitchSince(
   baseline: SwitchBaseline,
-  targetLibraryId: string,
+  target: LibraryEpoch,
 ): boolean {
   const stored = readSwitchNotice()
-  if (
-    stored &&
-    stored.token !== baseline.storageToken &&
-    doesSwitchInvalidate(stored, targetLibraryId)
-  ) {
-    return true
+  if (stored) {
+    if (
+      stored.sender !== windowId &&
+      stored.libraryId &&
+      target.libraryId &&
+      stored.libraryId !== target.libraryId &&
+      isStrictlyNewerEpoch(stored, target) === true
+    ) {
+      return true
+    }
+    if (
+      stored.token !== baseline.storageToken &&
+      doesSwitchInvalidate(stored, target)
+    ) {
+      return true
+    }
   }
-  if (
-    externalSwitchEpoch !== baseline.externalEpoch &&
-    latestExternalSwitch &&
-    doesSwitchInvalidate(latestExternalSwitch, targetLibraryId)
-  ) {
-    return true
+  if (latestExternalSwitch) {
+    if (
+      latestExternalSwitch.sender !== windowId &&
+      latestExternalSwitch.libraryId &&
+      target.libraryId &&
+      latestExternalSwitch.libraryId !== target.libraryId &&
+      isStrictlyNewerEpoch(latestExternalSwitch, target) === true
+    ) {
+      return true
+    }
+    if (
+      externalSwitchEpoch !== baseline.externalEpoch &&
+      doesSwitchInvalidate(latestExternalSwitch, target)
+    ) {
+      return true
+    }
   }
   return false
 }
 
 function assertNoExternalSwitch(
   baseline: SwitchBaseline,
-  targetLibraryId: string,
+  target: LibraryEpoch,
 ) {
-  if (hasExternalSwitchSince(baseline, targetLibraryId)) {
+  if (hasExternalSwitchSince(baseline, target)) {
     throw externalSwitchFailure()
   }
 }
@@ -442,6 +543,13 @@ function publishLibrarySwitch(
     sender: windowId,
     token,
     ...payload,
+  }
+  const stored = readSwitchNotice()
+  if (
+    shouldPreserveStoredNotice(stored, notice) ||
+    shouldPreserveStoredNotice(latestExternalSwitch, notice)
+  ) {
+    return captureSwitchBaseline()
   }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -477,7 +585,12 @@ function invalidateScope(
 ) {
   if (scope !== library.value || turn !== generation) return
   if (!remote && scope) {
-    publishLibrarySwitch({ invalidatedLibraryId: scope, uncertain: true })
+    publishLibrarySwitch({
+      invalidatedLibraryId: scope,
+      librarySeq: settings.value.library_seq,
+      stateId: settings.value.state_id,
+      uncertain: true,
+    })
   }
   // Retire other pending responses, including an in-flight scan.
   generation++
@@ -501,15 +614,17 @@ export function applyExternalLibrarySwitch(raw: unknown): boolean {
   if (!notice || notice.sender === windowId) return false
   if (notice.token === lastHandledSwitchToken) return false
   lastHandledSwitchToken = notice.token
-  externalSwitchEpoch++
-  latestExternalSwitch = notice
+  if (!shouldPreserveStoredNotice(latestExternalSwitch, notice)) {
+    externalSwitchEpoch++
+    latestExternalSwitch = notice
+  }
   if (switchingPostCount > 0) return false
-  const currentScope = library.value
-  const affected = currentScope
-    ? doesSwitchInvalidate(notice, currentScope)
+  const current = currentEpoch()
+  const affected = current.libraryId
+    ? doesSwitchInvalidate(notice, current)
     : scanState.active && !!notice.uncertain
   if (!affected) return false
-  invalidateScope(currentScope, externalSwitchFailure(), generation, true)
+  invalidateScope(current.libraryId, externalSwitchFailure(), generation, true)
   return true
 }
 
@@ -607,10 +722,11 @@ export async function scan(
     if (
       precheckedConfig &&
       (scopeUncertain.value ||
-        hasExternalSwitchSince(
-          precheckBaseline,
-          precheckedConfig.library_id || '',
-        ))
+        hasExternalSwitchSince(precheckBaseline, {
+          libraryId: precheckedConfig.library_id || '',
+          librarySeq: precheckedConfig.library_seq,
+          stateId: precheckedConfig.state_id,
+        }))
     ) {
       precheckedConfig = undefined
       precheckBaseline = undefined
@@ -633,6 +749,11 @@ export async function scan(
   const baseLibrary = retrySwitch
     ? (retryArgs.baseLibrary ?? '')
     : library.value
+  const baseLibrarySeq =
+    settings.value.library_id === baseLibrary
+      ? settings.value.library_seq
+      : undefined
+  const baseStateId = settings.value.state_id
   retryArgs = { force, path, baseLibrary }
   const turn = ++generation
   let switchBaseline = precheckBaseline ?? captureSwitchBaseline()
@@ -654,7 +775,9 @@ export async function scan(
 
   const run = (async () => {
     let savedLibraryId = ''
+    let savedEpoch: LibraryEpoch | undefined
     let supersededDuringPost = false
+    let publishedSavedSwitch = false
     let postReturnedBaseline: SwitchBaseline | undefined
     try {
       // Every POST creates a new library ID, even for the same directory.
@@ -681,7 +804,11 @@ export async function scan(
         // Only a failed selection precondition consumes the retry intent.
         switchingPostCount++
         try {
-          const saved = await request<{ library_id: string }>(
+          const saved = await request<{
+            library_id: string
+            library_seq?: number
+            state_id?: string
+          }>(
             'config',
             '',
             {
@@ -693,27 +820,50 @@ export async function scan(
           )
           if (turn !== generation) return
           savedLibraryId = saved.library_id
+          savedEpoch = {
+            libraryId: saved.library_id,
+            librarySeq: saved.library_seq,
+            stateId: saved.state_id,
+          }
+          const orderedByServer =
+            typeof saved.library_seq === 'number' && !!saved.state_id
           supersededDuringPost = hasExternalSwitchSince(
             switchBaseline,
-            saved.library_id,
+            savedEpoch,
           )
-          postReturnedBaseline = captureSwitchBaseline()
-          // Do not broadcast saved.library_id until GET /config confirms it is
-          // still the live server selection; an out-of-order older POST 200 must
-          // never invalidate a sibling window that already committed a newer ID.
+          if (supersededDuringPost && orderedByServer) {
+            // A strictly higher server library_seq was already committed by a
+            // sibling window: do not publish, adopt, or overwrite the winner.
+            throw externalSwitchFailure()
+          }
           if (!supersededDuringPost) {
+            // Broadcast immediately upon POST commit so sibling scanning tabs
+            // cannot announce stale completions while GET /config is still in flight.
+            // Server-monotonic (state_id, library_seq) ensures an out-of-order older
+            // commit never invalidates a window already holding a higher sequence.
+            switchBaseline = publishLibrarySwitch({
+              libraryId: saved.library_id,
+              librarySeq: saved.library_seq,
+              stateId: saved.state_id,
+            })
+            publishedSavedSwitch = true
             // The switch is committed even if the following config GET fails.
             adopt({
               ...settings.value,
               library_id: saved.library_id,
+              library_seq: saved.library_seq,
+              state_id: saved.state_id,
               lora_path: path,
             })
             // Navigate into the new library immediately upon switch commit,
             // never asynchronously on scan completion.
             page.value = '全部 LoRA'
           }
+          postReturnedBaseline = captureSwitchBaseline()
         } catch (error) {
           if (turn !== generation || isAbortError(error)) return
+          if (error instanceof Failure && externalSwitchErrors.has(error))
+            throw error
           // A lost POST response can hide a committed switch. Keep the retry
           // precondition but never offer the old catalog as a fallback.
           if (
@@ -721,9 +871,14 @@ export async function scan(
             error.status >= 500 ||
             libraryChanged(error)
           ) {
-            if (baseLibrary && !hasExternalSwitchSince(switchBaseline, '')) {
+            if (
+              baseLibrary &&
+              !hasExternalSwitchSince(switchBaseline, { libraryId: '' })
+            ) {
               switchBaseline = publishLibrarySwitch({
                 invalidatedLibraryId: baseLibrary,
+                librarySeq: baseLibrarySeq,
+                stateId: baseStateId,
                 uncertain: true,
               })
             }
@@ -747,14 +902,24 @@ export async function scan(
       )
       if (turn !== generation) return
       const activeBaseline = postReturnedBaseline ?? switchBaseline
-      assertNoExternalSwitch(activeBaseline, config.library_id || '')
+      const configEpoch: LibraryEpoch = {
+        libraryId: config.library_id || '',
+        librarySeq: config.library_seq,
+        stateId: config.state_id,
+      }
+      assertNoExternalSwitch(activeBaseline, configEpoch)
       if (savedLibraryId) {
         if (config.library_id !== savedLibraryId) {
           throw externalSwitchFailure()
         }
-        switchBaseline = publishLibrarySwitch({
-          libraryId: savedLibraryId,
-        })
+        if (!publishedSavedSwitch) {
+          switchBaseline = publishLibrarySwitch({
+            libraryId: savedLibraryId,
+            librarySeq: config.library_seq,
+            stateId: config.state_id,
+          })
+          publishedSavedSwitch = true
+        }
       }
       if (expected && config.library_id !== expected)
         throw new Failure(409, 'Library changed')
@@ -784,7 +949,7 @@ export async function scan(
       if (turn !== generation) return
       if (started.library_id !== library.value)
         throw new Failure(409, 'Library changed')
-      assertNoExternalSwitch(switchBaseline, library.value)
+      assertNoExternalSwitch(switchBaseline, currentEpoch())
 
       if (!isScanTask(started)) {
         scanned.value = true
@@ -856,7 +1021,7 @@ export async function scan(
         if (turn !== generation) return
         if (next.library_id !== library.value)
           throw new Failure(409, 'Library changed')
-        assertNoExternalSwitch(switchBaseline, library.value)
+        assertNoExternalSwitch(switchBaseline, currentEpoch())
         current = next
         applySnapshot(current)
         if (current.status === 'cancelled' && current.superseded_by) {
@@ -917,7 +1082,7 @@ export async function scan(
         )
       }
 
-      assertNoExternalSwitch(switchBaseline, library.value)
+      assertNoExternalSwitch(switchBaseline, currentEpoch())
       scanned.value = true
       scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
       catalogRevision.value++
@@ -947,12 +1112,18 @@ export async function scan(
         )
       if (
         savedLibraryId &&
+        !publishedSavedSwitch &&
         !supersededDuringPost &&
         baseLibrary &&
-        !hasExternalSwitchSince(switchBaseline, savedLibraryId)
+        !hasExternalSwitchSince(
+          switchBaseline,
+          savedEpoch ?? { libraryId: savedLibraryId },
+        )
       ) {
         publishLibrarySwitch({
           invalidatedLibraryId: baseLibrary,
+          librarySeq: baseLibrarySeq,
+          stateId: baseStateId,
           uncertain: true,
         })
       }
