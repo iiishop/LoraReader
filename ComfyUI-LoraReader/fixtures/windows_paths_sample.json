@@ -1,0 +1,5 @@
+{
+  "registered": ["人物/半夏 +#%.safetensors", "Case/Same.safetensors", "case/Same.safetensors", "根.safetensors"],
+  "legacy": ["/人物\\半夏 +#%.safetensors", "Case\\Same.safetensors", "/case/Same.safetensors", "/根.safetensors"],
+  "invalid": ["C:foo", "C:\\foo", "\\\\host\\foo", "//host/foo", "../foo", "a//b", "a/./b", "a/..", "a\u0000b", "con.txt", "x/Lpt9.bin", "aux .foo", "x.", "x ", "a:b"]
+}
