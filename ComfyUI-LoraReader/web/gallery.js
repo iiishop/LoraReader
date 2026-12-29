@@ -3,6 +3,7 @@ import {
   describe,
   matches,
   makeRow,
+  replacementSession,
   hasManualWords,
   reorder,
   removeSelected,
@@ -198,8 +199,10 @@ function openLibrary({
     grid = $("#grid");
   const images = previews(),
     request = new AbortController();
-  const target =
+  const original =
     mode === "replace" ? draft.rows.find((r) => r.row_id === rowId) : null;
+  const session = original && replacementSession(original);
+  const target = session?.target;
   const state = { folder: null, recursive: true, query: "", filters: {} };
   const checked = new Set(),
     expanded = new Set(),
@@ -213,7 +216,6 @@ function openLibrary({
     sort = "名称排序",
     list = false,
     drawer = false,
-    keep = false,
     busy = false,
     ready = false;
   let columns = 4,
@@ -231,15 +233,10 @@ function openLibrary({
   const modelFor = (row) =>
     byName.get(row.name) ?? describe({ name: row.name, missing: true });
   // Only revise a choice already made. A preview alone must never edit the draft.
-  function updateChoice(item) {
-    const pos = index();
-    if (
-      target &&
-      pos >= 0 &&
-      draft.rows[pos].name === item.name &&
-      item.name !== target.name
-    )
-      draft.rows[pos] = makeRow(item, target, keep);
+  function updateChoice(item, toggle) {
+    if (!session) return;
+    const choice = session.derive(item, draft.rows, toggle);
+    if (choice.selected) draft.rows[choice.position] = choice.candidate;
   }
   function syncTarget() {
     if (!target) return;
@@ -635,7 +632,8 @@ function openLibrary({
         add.disabled =
           !chosen &&
           (item.missing || target?.locked || (target && index() < 0));
-        if (target && index() < 0 && !chosen) add.hidden = true;
+        if (target && (index() < 0 || item.name === target.name) && !chosen)
+          add.hidden = true;
         card.append(images.picture(item), caption, add);
         row.append(card);
       }
@@ -676,10 +674,9 @@ function openLibrary({
         note("目标行已锁定或移除");
         return;
       }
-      draft.rows[index()] =
-        item.name === target.name
-          ? structuredClone(target)
-          : makeRow(item, target, keep);
+      const choice = session.derive(item, draft.rows);
+      if (!choice.enabled) return;
+      draft.rows[choice.position] = choice.candidate;
     } else {
       draft.rows.push(makeRow(item));
       note("已加入草稿");
@@ -726,17 +723,12 @@ function openLibrary({
     );
     add.disabled =
       !existing && (item.missing || target?.locked || (target && index() < 0));
-    if (!target || index() >= 0 || existing) head.append(add);
+    if (!target || (index() >= 0 && item.name !== target.name) || existing)
+      head.append(add);
     pane.append(head);
     if (target && index() >= 0) {
       const diff = element("div", "diff");
-      const current = draft.rows[index()];
-      const candidate =
-        current.name === item.name
-          ? current
-          : item.name === target.name
-            ? target
-            : makeRow(item, target, keep);
+      const { candidate, keep, enabled } = session.derive(item, draft.rows);
       const manual = hasManualWords(target);
       const weights = (r) => r.strength_model + " / " + r.strength_clip;
       diff.append(
@@ -767,10 +759,9 @@ function openLibrary({
       const check = element("input");
       check.type = "checkbox";
       check.checked = keep;
-      check.disabled = target.locked;
+      check.disabled = !enabled;
       check.onchange = () => {
-        keep = check.checked;
-        updateChoice(item);
+        updateChoice(item, check.checked);
         refresh();
       };
       label.prepend(check);
@@ -877,10 +868,18 @@ function openLibrary({
     form.onsubmit = (e) => {
       e.preventDefault();
       const data = Object.fromEntries(new FormData(form));
-      for (const key of ["m", "c"])
+      for (const key of ["m", "c"]) {
         data[key] = data[key] === "" ? null : Number(data[key]);
+        if (data[key] !== null && !Number.isFinite(data[key])) {
+          note("建议权重需要有效数字");
+          return;
+        }
+      }
+      const changed = ["m", "c", "words"].some(
+        (key) => (item[key] ?? null) !== (data[key] === "" ? null : data[key]),
+      );
       mark(item, data);
-      updateChoice(item);
+      if (changed) updateChoice(item);
       criteria();
       refresh();
     };

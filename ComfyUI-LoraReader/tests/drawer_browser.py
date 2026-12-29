@@ -104,6 +104,11 @@ def run(page, capture=False):
     assert focused == NAMES[0] + ".safetensors"
     click("#cancel")
 
+    page.evaluate("start('replace')")
+    assert find(".diff input").is_disabled()
+    click("article:nth-child(1) .picture")
+    assert find(".diff input").is_disabled()
+    click("#cancel")
     for select_first, keep in [(True, False), (False, False), (True, True)]:
         page.evaluate("start('replace')")
         click("article:nth-child(3) " + (".add" if select_first else ".picture"))
@@ -130,6 +135,36 @@ def run(page, capture=False):
         assert f"{row['strength_model']} / {row['strength_clip']}" in preview
         if not keep:
             assert row["linked"] is False
+
+    for keep in (False, True):
+        for notes in (False, True):
+            page.evaluate("start('replace')")
+            click("article:nth-child(3) .add")
+            check = find(".diff input")
+            assert not check.is_checked()
+            check.set_checked(keep)
+            click("article:nth-child(4) .picture")
+            assert not check.is_checked()
+            check.check()
+            if keep:
+                check.uncheck()
+            click("article:nth-child(3) .picture")
+            if notes:
+                click("aside .edit")
+                find("[name=notes]").fill(str(keep))
+                click("form button")
+            assert check.is_checked() == keep
+            assert ("→ 1 / 1" if keep else "→ 0.37 / 0.61") in find(
+                ".diff"
+            ).inner_text()
+            if capture:
+                shot("keep" if keep else "suggested")
+            click("#apply")
+            row = page.evaluate("saved.rows[1]")
+            assert row["row_id"] == "r1" and row["name"].startswith("03")
+            assert (row["strength_model"], row["strength_clip"]) == (
+                (1, 1) if keep else (0.37, 0.61)
+            )
 
 
 if __name__ == "__main__":

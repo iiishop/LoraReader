@@ -4,6 +4,7 @@ import {
   describe,
   matches,
   makeRow,
+  replacementSession,
   removeSelected,
   reorder,
 } from "../web/lib/gallery-state.mjs";
@@ -93,4 +94,45 @@ test("automatic words follow consecutive replacements, including legacy empty ro
     makeRow({ name: "sky", words: "cloud" }, typed, false).trigger_words,
     "literal, text",
   );
+});
+
+test("keep is isolated by registered name and scoped to one replacement", () => {
+  const original = {
+    row_id: "r",
+    name: "original",
+    strength_model: 0.8,
+    strength_clip: 0.8,
+    linked: true,
+  };
+  const session = replacementSession(original);
+  const rows = [original, { row_id: "other", name: "existing" }];
+  const a = { name: "A/x", m: 0.37, c: 0.61, words: "sky" };
+  const b = { name: "B/x", m: 0.4, c: 0.5 };
+  const view = (item, toggle) => session.derive(item, rows, toggle);
+  for (const item of [original, rows[1], { name: "missing", missing: true }])
+    assert.equal(view(item, true).enabled, false);
+  rows[0] = view(a).candidate;
+  const selected = structuredClone(rows[0]);
+  assert.equal(view(b, true).selected, false);
+  assert.equal(view(a).keep, false);
+  assert.deepEqual(rows[0], selected);
+  assert.deepEqual(view({ ...a, notes: "note" }).candidate, selected);
+  assert.equal(view(b).candidate.strength_model, 0.8);
+  rows[0] = view(a, true).candidate;
+  assert.equal(view(b, false).keep, false);
+  assert.equal(view(a).keep, true);
+  const edit = { ...a, m: 0.2, c: 0.7, words: "rain" };
+  for (const keep of [true, false]) {
+    const { candidate: r, selected } = view(edit, keep);
+    assert.ok(selected);
+    assert.deepEqual(
+      [r.strength_model, r.strength_clip, r.linked],
+      keep ? [0.8, 0.8, true] : [0.2, 0.7, false],
+    );
+    assert.deepEqual(r.trigger_words, ["rain"]);
+  }
+  view(b, true);
+  rows[0] = view(b).candidate;
+  assert.equal(rows[0].strength_clip, 0.8);
+  assert.equal(replacementSession(original).derive(b, rows).keep, false);
 });

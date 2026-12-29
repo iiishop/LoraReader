@@ -28,34 +28,50 @@ def verify(page):
     dialog.wait_for(state="hidden")
     initial = page.evaluate("rows()")
     assert len(initial) == 2 and all(row["sha256"] for row in initial)
-    page.locator(".lr-name").nth(1).click()
-    click("#drawer")
-    click('.member:nth-child(3) [aria-label="上移"]')
-    click("#drawer")
-    click("article:nth-child(3) .add")
-    assert "第 1 行" in dialog.locator("header strong").inner_text()
-    click("aside .edit")
-    for key, value in (("m", "0.37"), ("c", "0.61"), ("words", "blue_sky")):
-        dialog.locator(f'[name="{key}"]').fill(value)
-    click("form button")
-    if "--record" in sys.argv:
-        page.screenshot(path="native-replace.png")
-    click("#apply")
-    dialog.wait_for(state="hidden")
-    changed = page.evaluate("rows()")
-    row = changed[0]
-    assert row["name"].startswith("02") and row["row_id"] == initial[1]["row_id"]
-    assert row["trigger_words"] == ["blue_sky"]
-    assert (row["strength_model"], row["strength_clip"], row["linked"]) == (
-        0.37,
-        0.61,
-        False,
-    )
-    assert row["sha256"] != initial[1]["sha256"]
-    page.keyboard.press("Control+z")
-    page.wait_for_function(
-        "expected=>JSON.stringify(rows())===JSON.stringify(expected)", arg=initial
-    )
+    for keep, notes in [(False, False), (False, True), (True, False), (True, True)]:
+        page.locator(".lr-name").nth(1).click()
+        click("#drawer")
+        click('.member:nth-child(3) [aria-label="上移"]')
+        click("#drawer")
+        click("article:nth-child(3) .add")
+        assert "第 1 行" in dialog.locator("header strong").inner_text()
+        click("aside .edit")
+        for key, value in (("m", "0.37"), ("c", "0.61"), ("words", "blue_sky")):
+            dialog.locator(f'[name="{key}"]').fill(value)
+        click("form button")
+        check = dialog.locator(".diff input")
+        assert not check.is_checked()
+        check.set_checked(keep)
+        click("article:nth-child(4) .picture")
+        assert not check.is_checked()
+        check.check()
+        if keep:
+            check.uncheck()
+        click("article:nth-child(3) .picture")
+        if notes:
+            click("aside .edit")
+            dialog.locator("[name=notes]").fill(str(keep))
+            click("form button")
+        assert check.is_checked() == keep
+        assert ("→ 1 / 1" if keep else "→ 0.37 / 0.61") in dialog.locator(
+            ".diff"
+        ).inner_text()
+        if "--record" in sys.argv:
+            page.screenshot(path="native-replace.png")
+        click("#apply")
+        dialog.wait_for(state="hidden")
+        changed = page.evaluate("rows()")
+        row = changed[0]
+        assert row["name"].startswith("02") and row["row_id"] == initial[1]["row_id"]
+        assert row["trigger_words"] == ["blue_sky"]
+        assert (row["strength_model"], row["strength_clip"], row["linked"]) == (
+            (1, 1, True) if keep else (0.37, 0.61, False)
+        )
+        assert row["sha256"] != initial[1]["sha256"]
+        page.keyboard.press("Control+z")
+        page.wait_for_function(
+            "expected=>JSON.stringify(rows())===JSON.stringify(expected)", arg=initial
+        )
     print(
         "Native Loader replacement, hash, words, weights and one keyboard Undo passed"
     )

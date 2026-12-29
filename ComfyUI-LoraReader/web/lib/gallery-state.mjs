@@ -108,3 +108,35 @@ export function removeSelected(rows, ids) {
   const boundary = rows.findLastIndex((r) => r.locked);
   return rows.filter((r, i) => i <= boundary || !ids.has(r.row_id));
 }
+
+// One session per dialog. Navigation and metadata edits never share preferences
+// between candidates, even when two directories contain the same basename.
+export function replacementSession(original) {
+  const target = Object.freeze(structuredClone(original));
+  const preferences = new Map();
+  function derive(item, rows, toggle) {
+    const position = rows.findIndex((row) => row.row_id === target.row_id);
+    const current = rows[position];
+    const existing = rows.find((row) => row.name === item.name);
+    const enabled =
+      !!current &&
+      !current.locked &&
+      !target.locked &&
+      !item.missing &&
+      item.name !== target.name &&
+      (!existing || existing === current);
+    if (enabled && toggle !== undefined) preferences.set(item.name, toggle);
+    const keep = enabled && preferences.get(item.name) === true;
+    const candidate = enabled
+      ? makeRow(item, target, keep)
+      : structuredClone(existing ?? target);
+    return {
+      position,
+      enabled,
+      keep,
+      candidate,
+      selected: enabled && existing === current,
+    };
+  }
+  return { target, derive };
+}
