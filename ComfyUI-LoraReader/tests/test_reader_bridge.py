@@ -72,7 +72,10 @@ def test_confirm_and_relocate(tmp_path):
     result = check(locate=True)
     assert result["items"][0]["status"] == "relocated"
     assert not result["ready"]
-    snap = check(choices={"r": result["items"][0]["candidates"][0]})["snapshot"]
+    confirmed = check(choices={"r": result["items"][0]["candidates"][0]})
+    snap = confirmed["snapshot"]
+    assert confirmed["items"][0]["name"] == snap["rows"][0]["name"] == "b"
+    assert confirmed["items"] == check(force=True)["items"]
     assert snap["extension"] == {"x": 1}
     snap["rows"].append(dict(snap["rows"][0], row_id="s"))
     assert not check()["ready"]
@@ -230,3 +233,47 @@ def test_no_routes_without_middleware_host(monkeypatch):
     host = SimpleNamespace(instance=SimpleNamespace())
     monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=host))
     reader_bridge.register_routes(object())
+
+
+def test_live_mapping_cannot_fall_through_to_second_root(tmp_path, monkeypatch):
+    first, second = tmp_path / "one", tmp_path / "two"
+    name = "IL/item.safetensors"
+    for base in (first, second):
+        (base / "IL").mkdir(parents=True)
+        (base / name).write_bytes(base.name.encode())
+    monkeypatch.setattr(
+        identity.Registry, "current", lambda: identity.Registry([first, second], [name])
+    )
+    api = reader_bridge.Bridge()
+    monkeypatch.setattr(reader_bridge, "bridge", api)
+    monkeypatch.setattr(api, "config", lambda: ("id", first / "IL"))
+    rel = "item.safetensors"
+    monkeypatch.setattr(
+        reader_bridge,
+        "read",
+        lambda *_: {"library_id": "id", "lora_files": [{"rel_path": rel}]},
+    )
+    assert api.status()["counts"]["matched"] == 1
+    token = api.request("bind", "id", None, {"confirm": True, "library_id": "id"})[
+        "session"
+    ]
+    row = {"row_id": "1", "name": name, "reader_rel_path": rel}
+    data = {"snapshot": {"schema_version": 1, "library_ref": "id", "rows": [row]}}
+    endpoint = "recipes/portable/import"
+    option = reader_bridge.portable(endpoint, data)["items"][0]["candidates"][0]
+    (first / name).unlink()
+    assert not any(
+        r["status"] == "matched"
+        for r in api.request("catalog", "id", token, {})["items"]
+    )
+    with pytest.raises(reader_bridge.Changed):
+        reader_bridge.portable(endpoint, data, "id", token)
+    other = reader_bridge.portable(endpoint, data)["items"][0]["candidates"][0]
+    assert other["sha256"] != option["sha256"]
+    data["choices"] = {"1": other}
+    with pytest.raises(reader_bridge.Changed):
+        reader_bridge.portable(endpoint, data, "id", token)
+    assert (
+        reader_bridge.portable(endpoint, data)["snapshot"]["rows"][0]["reader_rel_path"]
+        is None
+    )

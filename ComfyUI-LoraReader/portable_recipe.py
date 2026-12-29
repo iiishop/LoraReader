@@ -67,6 +67,7 @@ def verify(
     force=False,
     locate=False,
     old_format=False,
+    reader_bound=False,
 ):
     draft = deepcopy(snapshot)
     if type(draft.get("schema_version")) is not int or draft["schema_version"] != 1:
@@ -129,9 +130,12 @@ def verify(
                 choice["name"]
             ):
                 raise ValueError("候选已变化，请重新复核")
-            if choice["name"] != name or (expected and expected != choice["sha256"]):
+            if choice["name"] != name or (
+                expected != choice["sha256"] and (expected or not reader_bound)
+            ):
                 row["reader_rel_path"] = None
             row.update(choice)
+            options = [choice]
             status = "verified"
         if enabled:
             if status == "verified":
@@ -144,7 +148,7 @@ def verify(
             {
                 "row_id": rid,
                 "execution_name": registry.execution_name(row["name"]),
-                "name": name,
+                "name": row["name"],
                 "enabled": enabled,
                 "status": status,
                 "candidates": options,

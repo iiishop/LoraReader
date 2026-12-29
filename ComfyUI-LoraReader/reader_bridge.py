@@ -107,13 +107,14 @@ class Bridge:
                 data = read("scan-all-loras", lid)
                 if data["library_id"] != lid:
                     raise Changed
-                rows = Registry.current().catalog(root, data["lora_files"])
-                if self.config() != key:
-                    raise Changed
-                self.rows = rows
-                self.resources = {r["rel_path"]: r for r in rows if r["rel_path"]}
+                self.records = data["lora_files"]
                 self.current = key
-            counts = Counter(r["status"] for r in self.rows)
+            # Keep the Reader scan, never a stale resolution of Comfy root precedence.
+            rows = Registry.current().catalog(root, self.records)
+            if self.config() != key:
+                raise Changed
+            self.resources = {r["rel_path"]: r for r in rows if r["rel_path"]}
+            counts = Counter(r["status"] for r in rows)
             return {
                 "library_id": lid,
                 "library": root.name,
@@ -133,6 +134,26 @@ class Bridge:
         key = self.config()
         with self.lock:
             if key != self.current or key[0] != lid or token not in self.tokens:
+                raise Changed
+
+    def live_catalog(self, registry, lid, token):
+        with self.lock:
+            self.check(lid, token)
+            root = self.current[1]
+            records = self.records
+        return registry.catalog(root, records)
+
+    def check_rows(self, registry, lid, token, snapshot):
+        if snapshot.get("library_ref") != lid:
+            raise Changed
+        matched = {
+            item["rel_path"]: item["name"]
+            for item in self.live_catalog(registry, lid, token)
+            if item["status"] == "matched"
+        }
+        for row in snapshot["rows"]:
+            rel = row.get("reader_rel_path")
+            if rel and matched.get(rel) != registry.execution_name(row["name"]):
                 raise Changed
 
     def request(self, action, lid, token, data):
@@ -167,10 +188,13 @@ class Bridge:
             with self.lock:
                 self.tokens.discard(token)
             return {"connected": False}
-        self.check(lid, token)
         if action == "catalog":
-            result = {"library_id": lid, "items": self.rows}
-        elif action == "recipes":
+            self.check(lid, token)
+            items = self.live_catalog(Registry.current(), lid, token)
+            self.check(lid, token)
+            return {"library_id": lid, "items": items}
+        self.check(lid, token)
+        if action == "recipes":
             result = {"library_id": lid, "recipes": read("lora-combinations", lid)}
         else:
             result = self.preview(action, lid, data)
@@ -221,7 +245,7 @@ class Bridge:
 bridge = Bridge()
 
 
-def portable(path, data):
+def portable(path, data, lid=None, token=None):
     if data.keys() - {"snapshot", "choices", "propose", "force", "locate", "legacy"}:
         raise ValueError("不支持的配方参数")
     snapshot = data["snapshot"]
@@ -229,15 +253,24 @@ def portable(path, data):
         if snapshot.get("schema_version") == 1:
             validate(snapshot)
         return snapshot
-    return verify(
+    registry = Registry.current()
+    bound = lid is not None or token is not None
+    if bound:
+        bridge.check_rows(registry, lid, token, snapshot)
+    result = verify(
         snapshot,
-        Registry.current(),
+        registry,
+        reader_bound=bound,
         choices=data.get("choices"),
         propose=data.get("propose"),
         force=data.get("force") is True,
         locate=data.get("locate") is True,
         old_format=data.get("legacy") is True,
     )
+    if bound:
+        bridge.check_rows(Registry.current(), lid, token, snapshot)
+        bridge.check(lid, token)
+    return result
 
 
 def register_routes(routes):
@@ -266,9 +299,10 @@ def register_routes(routes):
                 data = dict(request.query)
             if not isinstance(data, dict):
                 raise TypeError
+            lid = request.headers.get("X-Library-Id")
+            token = request.headers.get("X-Reader-Session")
             if path.startswith("reader/"):
-                lid = request.headers.get("X-Library-Id") or data.get("library_id")
-                token = request.headers.get("X-Reader-Session")
+                lid = lid or data.get("library_id")
                 result = await asyncio.to_thread(
                     bridge.request, path.split("/")[1], lid, token, data
                 )
@@ -277,7 +311,7 @@ def register_routes(routes):
                         body=result[0], content_type=result[1], headers=headers
                     )
             else:
-                result = await asyncio.to_thread(portable, path, data)
+                result = await asyncio.to_thread(portable, path, data, lid, token)
             return web.json_response(
                 result,
                 headers=headers,

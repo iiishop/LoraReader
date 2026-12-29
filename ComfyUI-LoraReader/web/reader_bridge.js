@@ -1,6 +1,23 @@
 import { api } from "../../scripts/api.js";
 
 let session = null;
+let generation = 0;
+function setSession(value) {
+  generation++;
+  session = value;
+}
+async function release(binding) {
+  const res = await api.fetchApi("/lorareader/v1/reader/disconnect", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Library-Id": binding.library_id,
+      "X-Reader-Session": binding.session,
+    },
+    body: "{}",
+  });
+  if (!res.ok) throw Error("本页已断开，服务端会话释放失败");
+}
 const labels = {
   matched: "可匹配",
   proposed: "手动指定 · 请核对摘要",
@@ -35,7 +52,7 @@ async function request(path, body, auth = null, image = false) {
     : response.json());
   if (auth && auth !== session) throw Error("连接已变化");
   if (!response.ok) {
-    if (auth && [409, 403, 503].includes(response.status)) session = null;
+    if (auth && [409, 403, 503].includes(response.status)) setSession(null);
     throw Error(result.error || "读取失败");
   }
   return result;
@@ -106,7 +123,8 @@ function menu({ draft, apply }) {
  .lr-bridge main{background:#22262e;margin:16px 0;border-radius:12px;padding:14px;overflow:auto;max-height:43vh;min-height:140px}
  .lr-bridge article{padding:9px 0;border-bottom:1px solid #373c45;overflow-wrap:anywhere}
  .lr-bridge article span{flex:1;min-width:160px;white-space:pre-wrap}
- .lr-bridge img{width:94px;height:94px;object-fit:contain}
+ .lr-bridge img{width:56px;height:56px;object-fit:contain;border-radius:6px}
+ .lr-bridge img:not([src]){visibility:hidden}
  .lr-bridge output{display:block;color:#ffcb83;margin-top:8px}
  .lr-bridge section{margin-top:14px}
  .lr-bridge footer{justify-content:flex-end}
@@ -171,10 +189,14 @@ function menu({ draft, apply }) {
   }
   async function review(snapshot, options = {}, source = null) {
     if (source && source !== session) throw Error("请重新连接当前库");
-    const result = await request("recipes/portable/import", {
-      snapshot,
-      ...options,
-    });
+    const result = await request(
+      "recipes/portable/import",
+      {
+        snapshot,
+        ...options,
+      },
+      source,
+    );
     reset();
     if (result.warning) {
       element("p", panel, result.warning);
@@ -204,10 +226,17 @@ function menu({ draft, apply }) {
     if (!["native", "naiba_visual"].includes(next.engine))
       element("p", panel, "未知加载引擎，仅可导出");
     const choices = new Map();
+    let confirmButton, hint;
+    function syncChoices() {
+      confirmButton.disabled = choices.size === 0;
+      hint.textContent = choices.size
+        ? "已选 " + choices.size + " 项"
+        : "请先选择要重绑的文件";
+    }
     for (const [i, item] of result.items.entries()) {
       const line = element("article", panel),
         row = next.rows[i];
-      const name = element("span", line, item.name + "\n");
+      const name = element("span", line, row.name + "\n");
       element(
         "small",
         name,
@@ -230,10 +259,11 @@ function menu({ draft, apply }) {
             new Option(c.name + " · " + c.sha256.slice(0, 12), String(j)),
           ),
         );
-        select.onchange = () =>
-          select.value === ""
-            ? choices.delete(item.row_id)
-            : choices.set(item.row_id, item.candidates[Number(select.value)]);
+        select.onchange = () => {
+          if (select.value === "") choices.delete(item.row_id);
+          else choices.set(item.row_id, item.candidates[Number(select.value)]);
+          syncChoices();
+        };
         button(line, "另选文件", () => {
           const picker = element("select", line);
           picker.add(new Option("选择注册文件…", ""));
@@ -261,13 +291,16 @@ function menu({ draft, apply }) {
         review(next, { locate: true }, source),
       );
     button(bottom, "导出草稿", () => save(next));
-    if (result.items.some((x) => x.status !== "verified"))
-      button(
+    if (result.items.some((x) => x.status !== "verified")) {
+      hint = element("small", bottom);
+      confirmButton = button(
         bottom,
         "确认所选重绑",
         () => review(next, { choices: Object.fromEntries(choices) }, source),
         !result.ready,
       );
+      syncChoices();
+    }
     if (result.ready && ["native", "naiba_visual"].includes(next.engine))
       button(
         bottom,
@@ -275,7 +308,12 @@ function menu({ draft, apply }) {
         async () => {
           if (source) {
             if (source !== session) throw Error("请重新读取当前库");
-            await reader("catalog");
+            const verified = await request(
+              "identity/verify",
+              { snapshot: next },
+              source,
+            );
+            if (!verified.ready) throw Error("文件已变化，请重新核对");
           }
           if (!dialog.open) return;
           const execution = structuredClone(next);
@@ -343,6 +381,8 @@ function menu({ draft, apply }) {
             .join(" · "),
         );
         if (item.has_preview) {
+          const thumb = element("img", line);
+          thumb.alt = "";
           let loaded = false;
           const preview = async () => {
             if (loaded || bound !== session) return;
@@ -359,7 +399,7 @@ function menu({ draft, apply }) {
             if (id !== previewId || !line.isConnected) return;
             URL.revokeObjectURL(url);
             url = URL.createObjectURL(blob);
-            element("img", line).src = url;
+            thumb.src = url;
             loaded = true;
           };
           line.onmouseenter = () =>
@@ -451,16 +491,19 @@ function menu({ draft, apply }) {
         });
     });
     button(bottom, "断开连接", async () => {
-      await request("reader/disconnect", {}, bound);
-      session = null;
+      if (bound !== session) throw Error("连接已变化");
+      setSession(null);
+      await release(bound);
       reset();
       element("p", panel, "已断开连接");
     });
   }
   async function connect() {
     reset();
+    const attempt = ++generation;
     const info = await request("reader/status");
-    if (session?.library_id !== info.library_id) session = null;
+    if (!dialog.open || attempt !== generation) return;
+    if (session && session.library_id !== info.library_id) setSession(null);
     element("h3", panel, info.library);
     element(
       "p",
@@ -478,11 +521,19 @@ function menu({ draft, apply }) {
       bottom,
       "确认绑定",
       async () => {
-        session = await request("reader/bind", {
+        const attempt = ++generation;
+        const binding = await request("reader/bind", {
           library_id: info.library_id,
           confirm: true,
         });
-        await catalog();
+        if (!dialog.open || attempt !== generation) {
+          await release(binding);
+          return;
+        }
+        const old = session;
+        setSession(binding);
+        if (old) await release(old);
+        if (dialog.open && session === binding) await catalog();
       },
       true,
     );

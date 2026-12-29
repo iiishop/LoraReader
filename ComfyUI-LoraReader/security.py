@@ -36,8 +36,10 @@ def install(app, listen):
         path = request.path.removeprefix("/api")
         if path.startswith("/lorareader/v1/"):
             action = path.removeprefix("/lorareader/v1/")
-            local = action.startswith(
-                ("reader/", "collect/", "gallery/thumb", "proof/")
+            local = (
+                "X-Reader-Session" in request.headers
+                or "X-Library-Id" in request.headers
+                or action.startswith(("reader/", "collect/", "gallery/thumb", "proof/"))
             )
             try:
                 guard(
