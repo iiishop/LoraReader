@@ -11,7 +11,14 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 from flask import Flask, g, request, send_file
 from PIL import Image, UnidentifiedImageError
-from werkzeug.exceptions import BadRequest, Conflict, Forbidden, HTTPException, NotFound
+from werkzeug.exceptions import (
+    BadRequest,
+    Conflict,
+    Forbidden,
+    HTTPException,
+    NotFound,
+    UnprocessableEntity,
+)
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from . import costumes, index, png_info, recipes
@@ -358,6 +365,64 @@ def create_app(state=None):
             else 0,
         }
         save(state / "clicks.json", counts)
+        return result
+
+    @app.post("/costume-preview")
+    def costume_preview():
+        data = payload()
+        action = data.get("action", "assign")
+        if action not in ("assign", "undo"):
+            raise UnprocessableEntity("Invalid costume preview action")
+        undo = action == "undo"
+        change = data.get("undo") if undo else data
+        required = {"filename", "image_id", "source_index", "target_index"}
+        if undo:
+            required.update(
+                {
+                    "added_to_target",
+                    "restore_target_cover",
+                    "restore_source_slots",
+                    "restore_source_cover",
+                }
+            )
+        if (
+            not {"path", "lora_name", "expected_costumes"} <= data.keys()
+            or not isinstance(change, dict)
+            or not required <= change.keys()
+        ):
+            raise BadRequest("Missing costume preview fields")
+
+        folder = directory(g.root, data["path"])
+        model = model_path(folder, data["lora_name"])
+        side = inside(folder, model.stem + ".json")
+        record = load(side, {})
+        rows = record.get("costumes")
+        if not isinstance(rows, list):
+            raise UnprocessableEntity("Expected a costume array")
+        if not costumes.same_snapshot(rows, data["expected_costumes"]):
+            raise Conflict("Config field changed")
+        owned = set(images(safe_names(folder)).get(model.stem, []))
+        name = change["filename"]
+        if not isinstance(name, str) or name not in owned:
+            raise Conflict("Costume preview changed")
+        try:
+            digest = image_id(picture(folder, name))
+        except (NotFound, FileNotFoundError) as exc:
+            raise Conflict("Costume preview changed") from exc
+        if digest != change["image_id"]:
+            raise Conflict("Costume preview changed")
+
+        changed, inverse = costumes.edit_preview(rows, owned, change, undo)
+        if changed:
+            save(side, record)
+        result = {
+            "status": "success",
+            "changed": changed,
+            "has_config": True,
+            "costumes": rows,
+        }
+        if not undo:
+            result["undo"] = inverse
         return result
 
     @app.post("/update-config")

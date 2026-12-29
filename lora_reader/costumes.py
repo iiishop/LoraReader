@@ -101,9 +101,7 @@ def updates(root, model, pictures, mapping, destination=None):
         if not isinstance(entry, dict) or not isinstance(entry.get("previews"), list):
             continue
         refs = entry["previews"]
-        cover = entry.get("main_preview_index", 0)
-        if type(cover) is not int:
-            cover = 0
+        cover = _cover(entry)
         kept = []
         removed_before = 0
         for i, ref in enumerate(refs):
@@ -118,10 +116,141 @@ def updates(root, model, pictures, mapping, destination=None):
             changed = True
             entry["previews"] = kept
             if len(kept) < len(refs):
-                entry["main_preview_index"] = max(
-                    0, min(cover - removed_before, len(kept) - 1)
-                )
+                entry["main_preview_index"] = _clamp(cover - removed_before, kept)
     if not changed:
         return {}
     target = destination / side.name if destination else side
     return {target.relative_to(root).as_posix(): record}
+
+
+def same_snapshot(current, expected):
+    """JSON numbers compare by value, but booleans are distinct from 0 and 1."""
+    if isinstance(current, dict):
+        return (
+            isinstance(expected, dict)
+            and current.keys() == expected.keys()
+            and all(
+                same_snapshot(value, expected[key]) for key, value in current.items()
+            )
+        )
+    if isinstance(current, list):
+        return (
+            isinstance(expected, list)
+            and len(current) == len(expected)
+            and all(same_snapshot(a, b) for a, b in zip(current, expected, strict=True))
+        )
+    if isinstance(current, bool) or isinstance(expected, bool):
+        return current is expected
+    return current == expected
+
+
+def _index(value, size):
+    if type(value) is not int or not 0 <= value < size:
+        raise UnprocessableEntity("Invalid costume index or slot")
+    return value
+
+
+def _row(rows, index):
+    row = rows[_index(index, len(rows))]
+    if not isinstance(row, dict) or not isinstance(row.get("previews", []), list):
+        raise UnprocessableEntity("Invalid costume previews")
+    return row
+
+
+def _cover(row):
+    cover = row.get("main_preview_index")
+    return cover if type(cover) is int else 0
+
+
+def _clamp(cover, refs):
+    return max(0, min(cover, len(refs) - 1))
+
+
+def _matches(row, name, owned):
+    return [
+        i
+        for i, ref in enumerate(row.get("previews", []))
+        if _filename(ref, owned) == name
+    ]
+
+
+def edit_preview(rows, owned, change, undo):
+    """Apply one checked edit in memory. Return (changed, inverse)."""
+    name = change["filename"]
+    target = _row(rows, change["target_index"])
+    origin = change["source_index"]
+    source = _row(rows, origin) if origin is not None else None
+    matches = _matches(target, name, owned)
+    if undo:
+        _restore(change, target, source, matches, owned)
+        return True, None
+
+    slots = _matches(source, name, owned) if source is not None else []
+    if source is not None and not slots:
+        raise Conflict("Costume preview changed")
+    if source is target or (source is None and matches):
+        return False, None
+
+    refs = target.get("previews", [])
+    inverse = {
+        "filename": name,
+        "image_id": change["image_id"],
+        "target_index": change["target_index"],
+        "added_to_target": not matches,
+        "restore_target_cover": _clamp(_cover(target), refs),
+        "source_index": origin,
+        "restore_source_slots": slots,
+        "restore_source_cover": None,
+    }
+    if source is not None:
+        cover = _cover(source)
+        inverse["restore_source_cover"] = _clamp(cover, source["previews"])
+        removed = set(slots)
+        kept = [ref for i, ref in enumerate(source["previews"]) if i not in removed]
+        source["previews"] = kept
+        source["main_preview_index"] = _clamp(
+            cover - sum(i < cover for i in slots), kept
+        )
+    if not matches:
+        cover = target.get("main_preview_index")
+        if (
+            type(cover) is not int
+            or not 0 <= cover < len(refs)
+            or _filename(refs[cover], owned) is None
+        ):
+            target["main_preview_index"] = len(refs)
+        target["previews"] = [*refs, name]
+    return True, inverse
+
+
+def _restore(change, target, source, matches, owned):
+    added = change["added_to_target"]
+    slots = change["restore_source_slots"]
+    cover = change["restore_source_cover"]
+    if (
+        type(added) is not bool
+        or not isinstance(slots, list)
+        or source is target
+        or (source is None and (slots or cover is not None or not added))
+        or (source is not None and not slots)
+    ):
+        raise UnprocessableEntity("Invalid costume undo")
+    if not matches:
+        raise Conflict("Costume preview changed")
+    refs = target["previews"]
+    target_cover = _index(change["restore_target_cover"], max(1, len(refs) - added))
+    if added:
+        refs.pop(matches[-1])
+        target["main_preview_index"] = target_cover
+    if source is not None:
+        name = change["filename"]
+        if _matches(source, name, owned):
+            raise Conflict("Costume preview changed")
+        refs = source.setdefault("previews", [])
+        previous = -1
+        for slot in slots:
+            if _index(slot, len(refs) + 1) <= previous:
+                raise UnprocessableEntity("Expected ascending costume slots")
+            refs.insert(slot, name)
+            previous = slot
+        source["main_preview_index"] = _index(cover, len(refs))
