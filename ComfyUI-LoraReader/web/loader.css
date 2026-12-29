@@ -1,0 +1,252 @@
+.lr-editor,
+.lr-dialog {
+  font:
+    13px/1.35 system-ui,
+    sans-serif;
+  color: #ebeff5;
+  background: #282b32;
+  color-scheme: dark;
+  box-sizing: border-box;
+}
+.lr-editor {
+  container-type: inline-size;
+  padding: 4px 5px;
+  border-radius: 8px;
+  user-select: none;
+}
+.lr-editor *,
+.lr-dialog * {
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+}
+.lr-editor :is(button, input, textarea),
+.lr-dialog :is(button, input, select, textarea) {
+  border: 1px solid transparent;
+  background: #3b404b;
+  border-radius: 6px;
+  padding: 5px;
+  cursor: pointer;
+}
+.lr-editor :is(input, textarea),
+.lr-dialog :is(input, select, textarea) {
+  background: #22262d;
+  cursor: text;
+}
+.lr-editor button:hover,
+.lr-dialog button:hover {
+  background: #505968;
+}
+.lr-editor :focus-visible,
+.lr-dialog :focus-visible {
+  outline: 2px solid #76b6ff;
+}
+.lr-editor button:disabled,
+.lr-editor input:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.lr-editor .lr-line,
+.lr-dialog .lr-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 30px;
+  margin: 4px 0;
+}
+.lr-editor .lr-grow,
+.lr-dialog .lr-grow {
+  flex: 1;
+}
+.lr-editor .lr-action,
+.lr-dialog .lr-action {
+  background: #2875e1;
+  color: white;
+  min-height: 31px;
+}
+.lr-editor .lr-action:hover,
+.lr-dialog .lr-action:hover {
+  background: #318aff;
+}
+.lr-editor :is(.lr-head, .lr-row) {
+  display: grid;
+  grid-template-columns: 12px 24px 40px minmax(0, 1fr) 56px 20px 56px 20px;
+  align-items: center;
+  gap: 5px;
+  background: #343841;
+  border-radius: 7px;
+  padding: 5px 6px;
+  height: 60px;
+  margin: 5px 0;
+}
+.lr-editor .lr-head {
+  height: 30px;
+  background: transparent;
+  text-align: center;
+}
+.lr-head button {
+  grid-column: 1/5;
+}
+.lr-head small:last-child {
+  grid-column: 7;
+}
+.lr-row > button,
+.lr-editor .lr-flat {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.lr-row .lr-drag {
+  cursor: grab;
+  color: #a6b1c0;
+}
+.lr-row .lr-toggle {
+  width: 23px;
+  border-radius: 12px;
+  background: #565e6a;
+  padding: 2px;
+}
+.lr-row .lr-toggle:before {
+  content: "";
+  display: block;
+  width: 11px;
+  height: 11px;
+  border-radius: 100%;
+  background: white;
+}
+.lr-row .lr-toggle[aria-pressed="true"] {
+  background: #3684fa;
+}
+.lr-row .lr-toggle[aria-pressed="true"]:before {
+  margin-left: auto;
+}
+.lr-row .lr-pic {
+  background: #262e3a;
+  color: #a0b6d2;
+  height: 40px;
+  overflow: hidden;
+}
+.lr-row img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.lr-row .lr-name {
+  text-align: left;
+  overflow: hidden;
+}
+.lr-row .lr-name span,
+.lr-editor .lr-cut {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.lr-editor small,
+.lr-dialog small {
+  font-size: 11px;
+  color: #aebdce;
+}
+.lr-row .lr-weight {
+  width: 100%;
+  font: 13px monospace;
+  text-align: center;
+  height: 29px;
+  background: linear-gradient(90deg, #355073 var(--fill), #242830 var(--fill));
+  cursor: text;
+}
+.lr-row .lr-off {
+  filter: grayscale(1);
+  color: #929ba9;
+}
+.lr-row .lr-link {
+  color: #8fc1ff;
+}
+.lr-editor .lr-muted {
+  opacity: 0.52;
+}
+.lr-editor .lr-status {
+  color: #8bdcc5;
+  font-size: 12px;
+}
+.lr-editor .lr-warning,
+.lr-dialog .lr-warning {
+  color: #ffcf91;
+  overflow-wrap: anywhere;
+}
+.lr-dialog {
+  width: 480px;
+  max-height: 78vh;
+  overflow: auto;
+  border: 1px solid #535e70;
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: 0 14px 64px #0008;
+}
+.lr-dialog::backdrop {
+  background: #05081177;
+}
+.lr-dialog h3 {
+  font-size: 16px;
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+.lr-dialog label {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0;
+}
+.lr-dialog :is(textarea, input, select),
+.lr-editor textarea {
+  width: 100%;
+  resize: none;
+}
+.lr-preview {
+  position: fixed;
+  z-index: 100000;
+  background: #222;
+  color: white;
+  padding: 6px;
+  pointer-events: none;
+  border-radius: 8px;
+}
+.lr-preview img {
+  display: block;
+  width: 215px;
+  height: 245px;
+  object-fit: contain;
+}
+@container (min-width:500px) {
+  .lr-editor :is(.lr-head, .lr-row) {
+    height: 74px;
+    margin: 7px 0;
+    grid-template-columns: 14px 24px 54px minmax(0, 1fr) 80px 20px 80px 21px;
+    gap: 7px;
+    padding: 7px 10px;
+  }
+  .lr-editor .lr-head {
+    height: 32px;
+  }
+  .lr-row .lr-pic {
+    height: 54px;
+  }
+  .lr-row .lr-weight {
+    height: 36px;
+  }
+}
+.lr-label button {
+  display: block;
+  width: 100%;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+.lr-label .lr-name {
+  background: none;
+  padding: 0;
+}
+.lr-label .lr-flat {
+  color: #96c5fb;
+  font-size: 11px;
+}
