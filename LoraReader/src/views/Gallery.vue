@@ -503,10 +503,12 @@ watch(
     )
       return
     const original = pinned?.path === path ? pinned.offset : oldTop - anchor.y
-    const offset = Math.min(
-      original,
-      Math.max(0, target.bottom - target.y - 48),
-    )
+    // Insertions can move a barely visible row. Keep its exact offset
+    // unless the card shrank and would disappear behind the toolbar.
+    const offset =
+      target.cover >= anchor.cover && old.size === next.size
+        ? original
+        : Math.min(original, Math.max(0, target.bottom - target.y - 48))
     // Clamp the focused tile before the virtual window can unmount it.
     const y = target.y + offset
     top.value = focused
