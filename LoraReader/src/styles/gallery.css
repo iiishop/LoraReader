@@ -265,6 +265,10 @@ main {
   flex: 1;
   overflow: auto;
 }
+.scroll > .empty > button {
+  background: var(--panel);
+  border-color: var(--line);
+}
 .setup {
   display: grid;
   justify-items: start;
@@ -352,6 +356,19 @@ header.scroll-away {
 }
 .title h1 {
   max-width: 45%;
+}
+@media (min-width: 1200px) {
+  .title {
+    flex-wrap: nowrap;
+  }
+  .title h1 {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .title > :not(h1) {
+    flex: none;
+  }
 }
 .title b {
   display: inline-flex;
@@ -1243,8 +1260,11 @@ aside button:not([aria-current]) {
   float: left;
   width: calc(100% - 48px);
 }
+.model-detail .model-head .row {
+  align-items: baseline;
+}
 .model-detail .model-head summary {
-  padding: 0;
+  padding: 9px 0;
 }
 .model-detail .close-detail + * {
   clear: both;

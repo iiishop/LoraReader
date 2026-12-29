@@ -87,6 +87,15 @@ const visible = computed(() =>
 function toggle(path: string) {
   if (!expanded.value.delete(path)) expanded.value.add(path)
 }
+// Blurring a wrapped path on mousedown can move the next row out from
+// under the pointer before mouseup. Transfer focus only on a completed click.
+function keepPathUntilClick(event: MouseEvent) {
+  if (!document.activeElement?.matches('.folder:focus-visible')) return
+  const button = (event.target as Element).closest('button')
+  if (!button) return
+  if (event.type === 'mousedown') event.preventDefault()
+  else button.focus({ preventScroll: true })
+}
 function key(e: KeyboardEvent, i: number) {
   const n = visible.value[i]
   if (!e.key.startsWith('Arrow')) return
@@ -133,7 +142,13 @@ function key(e: KeyboardEvent, i: number) {
       <component :is="icon" />
       <span class="navlabel">{{ name }}</span>
     </button>
-    <div class="tree" v-if="open" v-folder="[filters.folder, visible]">
+    <div
+      class="tree"
+      v-if="open"
+      v-folder="[filters.folder, visible]"
+      @mousedown.left="keepPathUntilClick"
+      @click.capture="keepPathUntilClick"
+    >
       <span class="plate" />
       <p class="muted">文件夹</p>
       <TransitionGroup

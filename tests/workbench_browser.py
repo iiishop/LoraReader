@@ -366,14 +366,23 @@ def check_compare(page):
         page.mouse.move(x + box["width"] * 0.4, y + box["height"] * 0.4, steps=4)
         page.mouse.up()
 
-    # Force asymmetric control wrapping with one long selected filename.
+    # Only the filename should give up space, never the zoom controls or canvas.
+    original = [frame.bounding_box() for frame in frames.all()]
     page.locator(".compare select").last.evaluate(
         "e=>e.selectedOptions[0].textContent='mist-temple-'.repeat(16)+'.png'"
     )
-    assert page.locator(".compare section").last.evaluate(
-        "e=>e.querySelector('button').offsetTop > e.querySelector('select').offsetTop + 20"
+    for section in page.locator(".compare section").all():
+        select = section.locator("select")
+        expect(section.locator(".line")).to_have_css("color", "rgb(255, 255, 255)")
+        expect(select).to_have_css("color", "rgb(29, 29, 31)")
+        for control in section.locator(".line button").all():
+            assert control.bounding_box()["y"] == select.bounding_box()["y"]
+            assert control.bounding_box()["width"] >= 36
+    expect(page.locator(".compare-tools label")).to_have_css(
+        "color", "rgb(255, 255, 255)"
     )
     left, right = [frame.bounding_box() for frame in frames.all()]
+    assert [left, right] == original
     assert abs(left["y"] - right["y"]) <= 1
     assert left["height"] == right["height"]
     assert right["x"] - left["x"] - left["width"] == 12
