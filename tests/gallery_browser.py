@@ -787,7 +787,7 @@ def detail_edges(browser, url, app, root):
 
 def run():
     from masonry_browser import card_legibility, large_gallery
-    from workbench_browser import workbench
+    from workbench_browser import check_compare_exit, workbench
 
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -819,6 +819,7 @@ def run():
                     browser, url, app, Path(tmp) / "legibility", fixture, settle
                 )
                 large_gallery(browser, url, app, Path(tmp) / "large", fixture, settle)
+                check_compare_exit(browser, url, app, Path(tmp) / "compare-exit")
                 browser.close()
             finally:
                 server.shutdown()
