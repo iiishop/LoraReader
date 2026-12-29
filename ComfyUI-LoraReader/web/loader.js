@@ -180,11 +180,26 @@ function install(node) {
     getMaxHeight: () => height,
     hideOnZoom: false,
   });
+  // The Parameters panel writes its own measured width to this shared widget.
+  // Keep the canvas overlay sized to this node, including after a resize.
+  Object.defineProperty(widget, "width", {
+    configurable: true,
+    get: () => node.size[0],
+    set: () => {}, // Sidebar geometry does not define canvas geometry.
+  });
+  let checking = null,
+    submitted = null;
   // Only queue serialization can consume a trial. Save/export always reads raw.
   widget.beforeQueued = () => {
     queued = null;
-    if (!temporary) return;
+    if (!temporary && !checking && submitted === null) return;
     const doc = read();
+    submitted = checking
+      ? doc.rows
+          .filter((r) => included(r) && active(r))
+          .map(short)
+          .join("、") || "无"
+      : null;
     for (const row of doc.rows) if (!included(row)) row.enabled = false;
     queued = JSON.stringify(doc);
     temporary = null;
@@ -617,12 +632,19 @@ function install(node) {
       "",
       async () => {
         if (r.enabled) return change((d) => (d.rows[i].enabled = false));
+        if (checking) return;
+        checking = r.row_id;
+        submitted = null;
+        render();
         const { draft, apply } = session("enable").detail;
         draft.rows[i].enabled = true;
         try {
           await apply(draft);
         } catch (error) {
           if (error.name !== "AbortError") alert(error.message);
+        } finally {
+          checking = null;
+          if (node.graph) render();
         }
       },
       "lr-toggle",
@@ -659,7 +681,8 @@ function install(node) {
       "lr-link",
       r.linked ? "解除联动" : "联动",
     );
-    toggle.disabled = label.disabled = chain.disabled = r.locked;
+    label.disabled = chain.disabled = r.locked;
+    toggle.disabled = r.locked || (!!checking && !r.enabled);
     row.append(
       grip,
       toggle,
@@ -741,6 +764,17 @@ function install(node) {
     const count = rows.filter((r) => r.enabled).length;
     node.title =
       "LoraReader Loader     " + count + " / " + rows.length + " 已启用";
+    if (checking || submitted !== null) {
+      const message = [
+        checking ? "核对中，运行仍用已应用组合" : "",
+        submitted !== null ? "上次提交使用 " + submitted : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const notice = el("div", "lr-warning lr-cut", message);
+      notice.title = message;
+      root.append(notice);
+    }
     if (temporary) {
       const bar = el("div", "lr-line lr-warning");
       const names =

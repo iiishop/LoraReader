@@ -44,6 +44,25 @@ def exercise(page, port):
         page.get_by_text(label, exact=True).click()
 
     load(workflow)
+    # The host's Parameters view measures the same widget at sidebar width.
+    page.mouse.click(380, 115)
+    panel = page.get_by_role("button", name="Toggle properties panel")
+    panel.click()
+    parameters = page.get_by_text("Parameters", exact=True)
+    expect(parameters).to_be_visible()
+    parameters.click()
+    expect(page.get_by_text("snapshot", exact=True)).to_be_visible()
+    page.wait_for_timeout(600)  # Allow the sidebar resize animation to finish.
+    panel.click()
+    expect(parameters).not_to_be_visible()
+    page.wait_for_timeout(400)
+    for i in range(2):
+        label = page.locator(".lr-name").nth(i)
+        assert label.bounding_box()["width"] > 80
+        assert label.locator("span").inner_text() in original["rows"][i]["name"]
+        expect(label.locator("span")).to_be_visible()
+    assert snapshot() == original
+    expect(page.locator(".lr-name").last).to_be_disabled()
     toggle = page.locator(".lr-toggle").first
     toggle.click()
     page.locator(".lr-name").first.click()
@@ -56,8 +75,19 @@ def exercise(page, port):
     assert not row.get("costume_words") and not row.get("costumes")
     assert snapshot()["scene"] == original["scene"]
     load(page.evaluate("app.graph.serialize()"))
-    toggle.click()
+    # Hold the real file check until the host has serialized a quick submission.
+    checks = []
+    page.route("**/lorareader/v1/bind", lambda route: checks.append(route), times=1)
+    with page.expect_request("**/lorareader/v1/bind"):
+        toggle.click()
+    expect(page.get_by_text("核对中", exact=False)).to_be_visible()
+    with page.expect_request("**/api/prompt") as request:
+        page.evaluate("async()=>await app.queuePrompt(0,1)")
+    sent = request.value.post_data_json["prompt"]["1"]["inputs"]["snapshot"]
+    assert not json.loads(sent)["rows"][0]["enabled"]
+    checks[0].continue_()
     expect(toggle).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_text("上次提交使用 Film Light", exact=True)).to_be_visible()
     prompt = page.evaluate("async()=> (await app.graphToPrompt()).output")
     queued = page.request.post(
         f"http://127.0.0.1:{port}/api/prompt", data={"prompt": prompt}
