@@ -2,6 +2,7 @@
 import {
   ref,
   shallowRef,
+  shallowReactive,
   triggerRef,
   computed,
   reactive,
@@ -99,7 +100,7 @@ function open(a: Asset, i: number, e: Event) {
   }
   const origin = cardOrigin(
     e.currentTarget as HTMLElement,
-    a.covers.length ? src(a) : '',
+    a.covers.length && preview(a)?.url === src(a) ? src(a) : '',
   )
   cancelFlip()
   emit('open', a, pic(a), origin)
@@ -196,16 +197,21 @@ watch(
       masonrySlots = undefined
       return
     }
-    // A same-library rescan invalidates image URLs. Preserve only the slots
-    // when the layout and model order are unchanged, and reload the pixels.
+    // A same-library scan can insert rows above the viewport. Carry
+    // measured slots by path so the existing masonry doesn't collapse.
     if (
-      masonry.value &&
+      mode &&
+      oldMode &&
       version !== oldVersion &&
       inputs === oldInputs &&
-      rows.length === previous?.length &&
-      rows.every((a, i) => a.rel_path === previous[i].rel_path)
-    )
+      previous
+    ) {
+      const heights = new Map(
+        previous.map((a, i) => [a.rel_path, slots.value[i]]),
+      )
+      slots.value = rows.map((a) => heights.get(a.rel_path) ?? 1.25)
       return
+    }
     slots.value = rows.map((a) =>
       masonry.value && a.covers.length ? (ratios.get(src(a)) ?? 1.25) : 1.25,
     )
@@ -228,12 +234,14 @@ const plan = computed(() => {
 function visible(t: Tile) {
   return intersects(t, top.value, top.value + viewport.value)
 }
+const ahead = ref(0)
+let idle = 0
 const cards = computed(() =>
   width.value
     ? windowTiles(
         plan.value.items,
-        top.value,
-        top.value + viewport.value,
+        top.value + Math.min(0, ahead.value),
+        top.value + viewport.value + Math.max(0, ahead.value),
         viewport.value * 0.75,
       ).map((tile) => {
         const a = results.value[tile.i]
@@ -288,18 +296,55 @@ const entry = computed(() => {
   )
 })
 
-// Admit six unfinished sources at once. Keep completed images only while
-// mounted, so a fast scroll back also observes the concurrency budget.
-const loaded = reactive(new Set<string>())
-watch(cards, (list) => {
-  const mounted = new Set(list.map((c) => c.url))
-  for (const url of loaded) if (!mounted.has(url)) loaded.delete(url)
-})
-const admitted = computed(() => {
-  const queue = cards.value.filter(
-    (c) => c.url && !loaded.has(c.url) && !bad.has(c.url),
+// A mounted card can keep its decoded image while a rescan revalidates
+// the same model and cover. Gallery instances are scoped to one library.
+type Preview = { asset: Asset; url: string; cover: string; ratio: number }
+const displayed = shallowReactive(new Map<string, Preview>())
+function preview(a: Asset) {
+  const old = displayed.get(a.rel_path)
+  if (
+    old &&
+    old.asset.mtime_ns === a.mtime_ns &&
+    old.asset.file_size === a.file_size &&
+    old.cover === a.covers[pic(a)]
   )
-  queue.sort((a, b) => Number(visible(b.tile)) - Number(visible(a.tile)))
+    return old
+}
+// Prune after the anchor watcher has moved the virtual window.
+watch(
+  cards,
+  (list) => {
+    const mounted = new Set(
+      list.filter((c) => preview(c.a)).map((c) => c.a.rel_path),
+    )
+    for (const path of displayed.keys())
+      if (!mounted.has(path)) displayed.delete(path)
+  },
+  { flush: 'post' },
+)
+
+// Admit at most six unfinished images, including during revalidation.
+const admitted = computed<Set<string>>((previous) => {
+  const queue = cards.value.filter(
+    (c) => c.url && preview(c.a)?.url !== c.url && !bad.has(c.url),
+  )
+  // During a fling, target the entering rows and finish requests still
+  // headed into view. At rest visible cards always come first.
+  function priority({ tile, url }: (typeof queue)[number]) {
+    if (!ahead.value) return Number(visible(tile))
+    const edge = top.value + ahead.value
+    if (
+      previous?.has(url) &&
+      (ahead.value > 0
+        ? tile.bottom > top.value
+        : tile.y < top.value + viewport.value)
+    )
+      return 3
+    return intersects(tile, edge, edge + viewport.value)
+      ? 2
+      : Number(visible(tile))
+  }
+  queue.sort((a, b) => priority(b) - priority(a))
   return new Set(queue.slice(0, 6).map((c) => c.url))
 })
 let frame = 0
@@ -325,15 +370,32 @@ function packAhead() {
   }
   if (changed) triggerRef(slots)
 }
-function settled(e: Event, url: string) {
+function sources(a: Asset, url: string) {
+  const old = preview(a)?.url
+  const urls = old ? [old] : []
+  if (url !== old && admitted.value.has(url)) urls.push(url)
+  return urls
+}
+function settled(e: Event, a: Asset, url: string) {
   const img = e.currentTarget as HTMLImageElement
-  if (!grid.value?.contains(img) || img.getAttribute('src') !== url) return
+  if (
+    src(a) !== url ||
+    !grid.value?.contains(img) ||
+    img.getAttribute('src') !== url
+  )
+    return
   if (!img.naturalWidth || !img.naturalHeight) {
+    displayed.delete(a.rel_path)
     bad.add(url)
     return
   }
-  loaded.add(url)
   const ratio = img.naturalHeight / img.naturalWidth
+  displayed.set(a.rel_path, {
+    asset: a,
+    url,
+    cover: a.covers[pic(a)],
+    ratio,
+  })
   ratios.set(url, ratio)
   if (masonry.value && !frame) frame = requestAnimationFrame(packAhead)
 }
@@ -345,6 +407,19 @@ function update() {
   if (!s) return
   if (s.scrollTop !== pinned?.scroll) pinned = undefined
   top.value = s.scrollTop - inset.value
+}
+function scroll() {
+  const previous = top.value
+  update()
+  const delta = top.value - previous
+  clearTimeout(idle)
+  // Lead by roughly three scroll events, bounded for scrollbar jumps.
+  const limit = viewport.value * 1.5
+  ahead.value =
+    Math.abs(delta) > 80 && Math.abs(delta) < viewport.value
+      ? Math.min(limit, Math.max(-limit, delta * 3))
+      : 0
+  if (ahead.value) idle = window.setTimeout(() => (ahead.value = 0), 60)
 }
 function measure() {
   const el = grid.value,
@@ -377,75 +452,92 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   cancelFlip()
+  clearTimeout(idle)
   observer.disconnect()
   cancelAnimationFrame(frame)
 })
 
 // Preserve the leading visible card, or the active keyboard target, across
 // repacking. Apply scroll after Vue has committed the new scroll extent.
-watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
-  const s = scroller.value
-  if (!s || !old.size) return
-  if (pinned && results.value[pinned.i]?.rel_path !== pinned.path)
-    pinned = undefined
-  const oldTop = s.scrollTop - oldInset
-  const active = old.items[current.value]
-  const focused =
-    active &&
-    grid.value?.contains(document.activeElement) &&
-    intersects(active, oldTop, oldTop + oldHeight)
-  if (!focused && (!s.scrollTop || oldTop < 0)) return
-  const action =
-    focused &&
-    grid.value?.querySelector<HTMLElement>('.quick button:focus-visible')
-  // Keep the same anchor through successive image batches. A different
-  // column may acquire an earlier visible index after each repack.
-  const anchor = focused
-    ? active
-    : (pinned && old.items[pinned.i]) ||
-      old.items.find((t) => intersects(t, oldTop, oldTop + oldHeight))
-  const target = anchor && next.items[anchor.i]
-  if (!anchor || !target) return
-  // Packing the buffer must not scroll a partially visible focused card.
-  if (
-    oldHeight === viewport.value &&
-    oldInset === inset.value &&
-    old.size === next.size &&
-    anchor.y === target.y &&
-    anchor.bottom === target.bottom
-  )
-    return
-  const original = pinned?.i === anchor.i ? pinned.offset : oldTop - anchor.y
-  const offset = Math.min(original, Math.max(0, target.bottom - target.y - 48))
-  // Clamp the focused tile before the virtual window can unmount it.
-  const y = target.y + offset
-  top.value = focused
-    ? Math.max(
-        0,
-        Math.min(target.y, Math.max(y, target.bottom - viewport.value)),
-      )
-    : Math.max(0, y)
-  nextTick(() => {
-    s.scrollTop = top.value + inset.value
-    // A layout change moves the button without firing focusin.
-    // Recheck ownership after Vue has placed it and restored the card.
-    if (action && action === document.activeElement) revealQuickAction(action)
-    pinned = {
-      path: results.value[anchor.i]?.rel_path,
-      i: anchor.i,
-      offset: original,
-      scroll: s.scrollTop,
-    }
-    update()
-  })
-})
+watch(
+  [plan, viewport, inset, results],
+  ([next, , , rows], [old, oldHeight, oldInset, previous]) => {
+    const s = scroller.value
+    if (!s || !old.size) return
+    if (pinned && previous[pinned.i]?.rel_path !== pinned.path)
+      pinned = undefined
+    // Settings hides the gallery during a forced scan. Hidden elements report zero.
+    const oldTop = s.clientHeight ? s.scrollTop - oldInset : top.value
+    const active = old.items[current.value]
+    const focused =
+      active &&
+      grid.value?.contains(document.activeElement) &&
+      intersects(active, oldTop, oldTop + oldHeight)
+    if (!focused && (oldTop + oldInset <= 0 || oldTop < 0)) return
+    const action =
+      focused &&
+      grid.value?.querySelector<HTMLElement>('.quick button:focus-visible')
+    // Keep the same anchor through successive image batches. A different
+    // column may acquire an earlier visible index after each repack.
+    const anchor = focused
+      ? active
+      : (pinned && old.items[pinned.i]) ||
+        old.items.find((t) => intersects(t, oldTop, oldTop + oldHeight))
+    if (!anchor) return
+    const path = previous[anchor.i]?.rel_path
+    const index =
+      rows[anchor.i]?.rel_path === path
+        ? anchor.i
+        : rows.findIndex((a) => a.rel_path === path)
+    const target = next.items[index]
+    if (!target) return
+    if (current.value === anchor.i) current.value = index
+    if (pinned?.path === path) pinned.i = index
+    // Packing the buffer must not scroll a partially visible focused card.
+    if (
+      oldHeight === viewport.value &&
+      oldInset === inset.value &&
+      old.size === next.size &&
+      anchor.y === target.y &&
+      anchor.bottom === target.bottom
+    )
+      return
+    const original = pinned?.path === path ? pinned.offset : oldTop - anchor.y
+    // Insertions can move a barely visible row. Keep its exact offset
+    // unless the card shrank and would disappear behind the toolbar.
+    const offset =
+      target.cover >= anchor.cover && old.size === next.size
+        ? original
+        : Math.min(original, Math.max(0, target.bottom - target.y - 48))
+    // Clamp the focused tile before the virtual window can unmount it.
+    const y = target.y + offset
+    top.value = focused
+      ? Math.max(
+          0,
+          Math.min(target.y, Math.max(y, target.bottom - viewport.value)),
+        )
+      : Math.max(0, y)
+    nextTick(() => {
+      s.scrollTop = top.value + inset.value
+      // A layout change moves the button without firing focusin.
+      // Recheck ownership after Vue has placed it and restored the card.
+      if (action && action === document.activeElement) revealQuickAction(action)
+      pinned = {
+        path,
+        i: index,
+        offset: original,
+        scroll: s.scrollTop,
+      }
+      update()
+    })
+  },
+)
 watch([width, viewport, inset], cancelFlip)
 watch(revision, () => {
   stopFlight()
   cancelFlip()
   position.clear()
   ratios.clear()
-  loaded.clear()
   bad.clear()
 })
 watch(filters, () => {
@@ -550,7 +642,7 @@ function enterEmpty(el: Element) {
 }
 </script>
 <template>
-  <div class="scroll" ref="scroller" @scroll="update">
+  <div class="scroll" ref="scroller" @scroll="scroll">
     <Toolbar v-model:masonry="masonry" v-model:density="density" />
     <div
       v-if="busy && !scanned"
@@ -611,24 +703,23 @@ function enterEmpty(el: Element) {
         >
           <span
             class="cover"
-            :aria-busy="!!url && !loaded.has(url) && !bad.has(url)"
+            :aria-busy="!!url && preview(a)?.url !== url && !bad.has(url)"
           >
             <img
-              v-if="loaded.has(url) || admitted.has(url)"
-              :key="url"
+              v-for="source in sources(a, url)"
+              :key="source"
               :class="{
-                tall:
-                  loaded.has(url) &&
-                  (ratios.get(url) ?? 0) * plan.size > tile.cover,
+                retained: source !== url,
+                tall: (preview(a)?.ratio ?? 0) * plan.size > tile.cover,
               }"
-              :src="url"
+              :src="source"
               alt=""
               :fetchpriority="visible(tile) ? 'high' : 'low'"
               decoding="async"
-              @load="settled($event, url)"
-              @error="settled($event, url)"
+              @load="settled($event, a, source)"
+              @error="settled($event, a, source)"
             />
-            <span v-else-if="bad.has(url)">预览无法读取</span>
+            <span v-if="bad.has(url)">预览无法读取</span>
             <template v-else-if="!url">
               暂无预览
               <small><ImagePlus /> 添加预览</small>
@@ -709,3 +800,12 @@ function enterEmpty(el: Element) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.cover[aria-busy='true'] img.retained {
+  visibility: visible;
+}
+.cover[aria-busy='true'] img:not(.retained) {
+  position: absolute;
+}
+</style>
