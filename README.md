@@ -19,9 +19,9 @@
 
 在本机浏览 `.safetensors`，按基模型、维度和触发词找到候选，放大检查 PNG / WebP 参数，再把多枚 LoRA 组合成带权重、场景和效果图的配方。无需 PyTorch、GPU 或推理服务。
 
-- **画廊** · 在网格和原比例瀑布流间切换，用「列密度」调整每行数量。目录范围可选「仅当前目录」或「包含子目录」。Illustrious 筛选也包含旧 SDXL-Illustrious 和手动勾选「可用于 Illustrious」的模型。
+- **画廊** · 在网格和原比例瀑布流间切换，用「列密度」调整每行数量。点击目录行选择范围，箭头只展开或折叠。目录范围可选「仅当前目录」或「包含子目录」。Illustrious 筛选也包含旧 SDXL-Illustrious 和手动勾选「可用于 Illustrious」的模型。
 - **原位详情** · 切换布局或密度时，可见卡片跟着重排。点卡片原位展开详情，按 Esc 逐层返回。开启系统减弱动效可跳过过渡。
-- **扇形选装** · 在详情的扇形卡片上滚动选装，点图查看。向左拖至提示松开，复制本体和服装词，向右拖只复制服装词。
+- **扇形选装** · 在详情的扇形卡片上滚动选装，点图在同一详情框查看。按住左拖复制本体和服装词，右拖只复制服装词，按提示松开，回拉可取消。也可点击「复制本体＋服装」或「仅复制服装词」，或用 Tab 聚焦后按 Enter。
 - **服装** · 搜索服装词，进入详情展开或收起原始备注。「管理服装」可增改、排序、选封面。「复制完整词」合并触发词与服装词，保留带权重的写法。
 - **反查** · 大图 → 生成参数 → 已用 LoRA。点击名称跳到库内模型，同名时选路径。识别结果取决于图片保存的标签或节点。
 
@@ -31,15 +31,15 @@
 2. **组合配方 → 新建配方**，搜索并加入成员。拖动滑块或聚焦数值框用滚轮精调，范围 0.10–1.50，步进 0.05。跨系列会提醒，仍可复制。
 3. **复制 WebUI** 会写入正向文本。负向独立复制。切到 **ComfyUI 清单** 可对照填写节点，清单无法直接导入工作流。
 4. **保存后拖入效果图**，选 A / B 联动放大。调权仅更新提示词。效果图单独落盘，删除需要确认，至少保留最后一张。单独使用「删除配方」并确认会连同配方效果图一起删除，模型文件保留。
-5. **库体检** 会列出缺图、缺触发词或备注的模型。疑似重复按大小与头部摘要分组，需自行核对，程序不会自动删除模型。
+5. **库体检** 会列出缺图、缺触发词或备注的模型。点击「补预览」打开对应详情。读取失败可重试，有上次结果时仍可查看。疑似重复按大小与头部摘要分组，需自行核对，程序不会自动删除模型。
 
 ## English
 
 A local desktop gallery and recipe book for `.safetensors`. Search a folder, inspect an image, then keep the exact order, weights and prompts behind a mix. No GPU or inference service required.
 
-- **Browse** · Switch between grid and original-aspect masonry (瀑布流). Adjust column density (列密度) and include subfolders or limit results to the current folder. Illustrious also matches legacy SDXL-Illustrious and models marked compatible in the editor.
+- **Browse** · Switch between grid and original-aspect masonry (瀑布流). Click a folder row to select it. The arrow only toggles its children. Adjust column density (列密度) and include subfolders or limit results to the current folder. Illustrious also matches legacy SDXL-Illustrious and models marked compatible in the editor.
 - **Inspect in place** · Visible cards move into position when you change layout or density. Click a card to expand it in place. Press Esc to go back one layer at a time. System reduced motion skips transitions.
-- **Pick a costume** · Scroll over the fan in model details and click a card to inspect it. Drag until the release hint appears. Drag left to copy model triggers with the costume prompt or right for the costume prompt alone.
+- **Pick a costume** · Scroll over the fan in model details and click a card to inspect it in the same dialog. Drag until the release hint appears. Drag left to copy model triggers with the costume prompt or right for the costume prompt alone. Pull back to cancel, or use the two copy buttons with a click or Tab and Enter.
 - **Manage costumes** · Search costume prompts, expand or collapse the original notes, then add, edit, reorder or choose covers in 管理服装. 复制完整词 merges triggers and costume prompts while preserving weighted tokens.
 - **Trace a preview** · Open 生成参数 → 已用 LoRA and click a detected name to jump to its model. Choose a path for duplicates. Detection depends on embedded tags or workflow nodes.
 
@@ -47,7 +47,7 @@ A local desktop gallery and recipe book for `.safetensors`. Search a folder, ins
 2. **Create a recipe** (组合配方 → 新建配方). Add models in order. Drag a slider or focus the number and scroll to adjust in steps of 0.05 from 0.10 to 1.50.
 3. **Copy WebUI** (复制 WebUI) for positive text. Copy the negative prompt separately. The ComfyUI checklist is plain text for manual node setup. Mixed families show a warning.
 4. **Save and compare** (保存配方 → 添加效果图). Drop existing images and zoom A and B together. Weight changes update text only. Image changes persist independently. The last image is protected. Confirming 删除配方 removes the whole recipe and its images while keeping the models.
-5. **Check library health** (库体检). Jump to missing previews, triggers and notes. Matching size and header digest suggest possible duplicates. Review the files yourself. No automatic model deletion.
+5. **Check library health** (库体检). Jump to missing previews, triggers and notes. Select 补预览 to open the model. If a refresh fails, you can retry while keeping any previous results in view. Matching size and header digest suggest possible duplicates. Review the files yourself. No automatic model deletion.
 
 ### One mix / 一组配方
 
@@ -142,6 +142,10 @@ On Linux, record the 1,200-asset run outside the repository with FFmpeg and libx
 ```bash
 PYTHONPATH=. uv run --locked --with playwright==1.66.1 python tests/motion_baseline.py \
   --label after --record-video --out-dir ../motion-after
+
+# Full UI comparison with path 1 video / 全应用截图与指标，录制选装路径
+PYTHONPATH=. uv run --locked --with playwright==1.66.1 python tests/ui_baseline.py \
+  --label after --scope all --record-video --out-dir ../ui-after
 ```
 
 ### Roadmap & license / 路线与许可
