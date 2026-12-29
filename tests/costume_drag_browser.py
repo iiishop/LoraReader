@@ -65,6 +65,7 @@ def run(page, root, url):
         page.locator(SOURCE).click()
         expect(page.locator(CENTER)).to_be_visible()
         settle(page)
+        expect(page.locator(".detail-plate")).to_have_css("transform", "none")
 
     open_detail()
     hero = page.locator(".hero")
@@ -124,6 +125,11 @@ def run(page, root, url):
         expect(card).to_have_css("background-color", "rgb(29, 29, 31)")
 
     check_target(page.locator(CENTER))
+    x, y = point(hero)
+    first = ghost.bounding_box()["x"]
+    mouse.move(x - 7, y)
+    assert abs(ghost.bounding_box()["x"] - first + 14) <= 2
+    mouse.move(x + 7, y)
     shot("01-drag")
     aim(4)
     expect(hint).to_contain_text("松开归入 4 · 银杏 · 设为封面")

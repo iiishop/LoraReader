@@ -11,7 +11,7 @@ import { FolderOpen, RefreshCw, Menu, Loader } from 'lucide-vue-next'
 import {
   holdReturn,
   leaveDetail,
-  returnDuration,
+  detailReturnDuration,
   type CardOrigin,
   vReflow,
   exitAt,
@@ -263,11 +263,11 @@ async function restore(index: number, shot?: ReturnType<typeof capture>) {
     !scopeUncertain.value &&
     !selection.value &&
     library.value === scope &&
-    target &&
-    shot?.key === target.url
+    target
   ) {
-    flight.fly(shot, target.image, returnDuration, target.fit)
-    return target.image.closest<HTMLElement>('.card') ?? undefined
+    if (shot && target.image && shot.key === target.url)
+      flight.fly(shot, target.image, detailReturnDuration(), target.fit, true)
+    return target.card
   }
 }
 function keys(e: KeyboardEvent) {

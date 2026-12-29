@@ -583,14 +583,17 @@ def keyboard_layout(browser, url, app, root):
     page.keyboard.press("Enter")
     expect(page.locator(".viewer")).to_be_visible()
     settle(page)
+    assert page.evaluate("window.moved") == 0, "Keyboard entry must stay immediate"
     page.keyboard.press("Escape")
     expect(page.locator(".hero")).to_be_focused()
+    expect(page.locator(".image-flight")).to_have_count(0)
+    assert page.evaluate("window.moved") > 0, "Viewer lost its Escape return"
+    page.evaluate("window.moved=0")
     page.keyboard.press("Escape")
     expect(page.locator(".model-detail")).to_have_count(0)
     hit(".card:focus .badge")
-    moved = page.evaluate("window.moved")
-    if moved:
-        errors.append(("keyboard motion", moved))
+    assert page.evaluate("window.moved") > 0, "Detail lost its Escape return"
+    page.evaluate("window.moved=0")
     page.locator(".card").first.click()
     expect(page.locator(".hero img")).to_be_visible()
     settle(page)

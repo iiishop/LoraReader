@@ -230,9 +230,9 @@ let zoom: ReturnType<typeof motion>
 function stopZoom() {
   zoom?.kill()
 }
-function expand(from: DOMRect, to: HTMLElement) {
+function expand(from: DOMRect, to: HTMLElement, returning = false) {
   const dialog = to.closest('dialog')
-  if (!dialog || !canAnimate()) return
+  if (!dialog || !canAnimate(returning)) return
   const b = to.getBoundingClientRect()
   if (!b.width || !from.width) return
   // The side fan is outside the dialog clip used by gallery flights. Keep
@@ -266,6 +266,7 @@ function expand(from: DOMRect, to: HTMLElement) {
     },
     detailDuration,
     {
+      returning,
       onCleanup() {
         dialog.removeEventListener('scroll', scrolled)
         frame.remove()
@@ -311,7 +312,7 @@ async function leaveCostume(manage = false) {
       )
   const card = editor.value?.focusCard(original ?? old.source)
   if (!card) dialog.querySelector<HTMLElement>('.close-detail')?.focus()
-  else if (from && card === old.source) expand(from, card)
+  else if (from && card === old.source) expand(from, card, true)
 }
 watch(costumes, () => {
   if (data.value && data.value === accepted) {
@@ -610,9 +611,16 @@ function returnFromViewer(image?: HTMLImageElement) {
   }
   if (image && hero.value?.clientWidth && image.src === hero.value.src)
     flight.fly(
-      capture(image, outfit.value ? image.src : coverUrl.value || image.src),
+      capture(
+        image,
+        outfit.value ? image.src : coverUrl.value || image.src,
+        'contain',
+        true,
+      ),
       hero.value,
       0.2,
+      'contain',
+      true,
     )
 }
 async function reconcile() {
@@ -707,7 +715,9 @@ function close() {
         picture.value &&
         img.getAttribute('src') === photo(picture.value.url, id)
       ) {
-        shot = currentFlight(coverUrl.value) ?? capture(img, coverUrl.value)
+        shot =
+          currentFlight(coverUrl.value) ??
+          capture(img, coverUrl.value, 'contain', true)
       }
       if (!shot && pendingCover.value && slot.value && origin) {
         shot =
@@ -1109,6 +1119,7 @@ defineExpose({ close, key })
 </script>
 <template>
   <div
+    class="detail-content"
     :class="{ 'viewing-costume': outfit, arranging: active }"
     @pointerdown.capture="stopZoom"
   >
