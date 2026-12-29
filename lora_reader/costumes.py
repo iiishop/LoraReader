@@ -123,6 +123,27 @@ def updates(root, model, pictures, mapping, destination=None):
     return {target.relative_to(root).as_posix(): record}
 
 
+def same_snapshot(current, expected):
+    """JSON numbers compare by value, but booleans are distinct from 0 and 1."""
+    if isinstance(current, dict):
+        return (
+            isinstance(expected, dict)
+            and current.keys() == expected.keys()
+            and all(
+                same_snapshot(value, expected[key]) for key, value in current.items()
+            )
+        )
+    if isinstance(current, list):
+        return (
+            isinstance(expected, list)
+            and len(current) == len(expected)
+            and all(same_snapshot(a, b) for a, b in zip(current, expected, strict=True))
+        )
+    if isinstance(current, bool) or isinstance(expected, bool):
+        return current is expected
+    return current == expected
+
+
 def _index(value, size):
     if type(value) is not int or not 0 <= value < size:
         raise UnprocessableEntity("Invalid costume index or slot")

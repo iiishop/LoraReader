@@ -638,3 +638,38 @@ def test_preview_other_window_and_ownership(library):
     assert stale.status_code == 409 and stale.json["error"] == "Config field changed"
     assert side.read_bytes() == before
     assert scan(c)[0]["config"]["costumes"] == [outfit("fox.png"), outfit("fox.png")]
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_preview_snapshot_json_numbers(library, undo):
+    root, _, c = library
+    (root / "fox.png").touch()
+    rows = [
+        outfit(),
+        dict(outfit("gone.png"), custom=[{"weight": 1.0, "enabled": False}]),
+    ]
+    side = seed(root, rows)
+    snapshot = c.get("/api/previews?name=fox").json["config"]["costumes"]
+    request = drag(c, snapshot)
+    if undo:
+        request = reverse_drag(c.post(PREVIEW, json=request).json)
+
+    # JSON.stringify emits 1 for 1.0. Only equivalent JSON numbers may match.
+    before = side.read_bytes()
+    custom = request["expected_costumes"][1]["custom"]
+    for weight, enabled in [(True, False), (1, 0), (1.01, False), ("1", False)]:
+        custom[0] = {"weight": weight, "enabled": enabled}
+        conflict = c.post(PREVIEW, json=request)
+        assert (
+            conflict.status_code == 409
+            and conflict.json["error"] == "Config field changed"
+        )
+        assert side.read_bytes() == before
+
+    custom[0] = {"weight": 1, "enabled": False}
+    result = c.post(PREVIEW, json=request)
+    assert result.status_code == 200 and result.json["changed"]
+    saved = json.loads(side.read_text())["costumes"]
+    assert saved[0] == (outfit() if undo else outfit("fox.png"))
+    assert saved[1] == rows[1]
+    assert type(saved[1]["custom"][0]["weight"]) is float

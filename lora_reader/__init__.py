@@ -399,10 +399,7 @@ def create_app(state=None):
         rows = record.get("costumes")
         if not isinstance(rows, list):
             raise UnprocessableEntity("Expected a costume array")
-        # Python equality treats False and 0 as equal, unlike JSON.
-        if json.dumps(rows, sort_keys=True) != json.dumps(
-            data["expected_costumes"], sort_keys=True
-        ):
+        if not costumes.same_snapshot(rows, data["expected_costumes"]):
             raise Conflict("Config field changed")
         owned = set(images(safe_names(folder)).get(model.stem, []))
         name = change["filename"]
