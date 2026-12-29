@@ -96,7 +96,7 @@ def test_sidecar(tmp_path):
 def test_browser_projection():
     script = r"""
 import assert from 'node:assert/strict'
-import {toggle, words, resolve, choices, wear, gesture, wheelSteps, costumes, cover, notes} from './web/lib/atelier.mjs'
+import {splitScene, toggle, words, resolve, choices, wear, gesture, wheelSteps, costumes, cover, notes} from './web/lib/atelier.mjs'
 const d=JSON.parse(process.argv[1]), [row,locked]=d.rows
 const old=structuredClone(d)
 assert.deepEqual(words('red scarf，(red scarf:1.2), [a,b], {x,y}\nhi\\,you'),['red scarf','(red scarf:1.2)','[a,b]','{x,y}','hi\\,you'])
@@ -108,6 +108,18 @@ toggle(d,same[1])
 assert.equal(resolve(d).terms.get('silver hair').length,1)
 toggle(d,d.excluded_terms[0])
 assert.equal(resolve(d).terms.get('silver hair').length,2)
+const scene="  mist,  (orchard:1.2)  "
+assert.equal(splitScene("old, hero",scene,new Set()),"old, hero, "+scene)
+assert.equal(splitScene("old, hero",scene,new Set([1])),"old, "+scene)
+assert.equal(splitScene("old, hero","old, hero",new Set()),"old, hero")
+assert.equal(splitScene("old, hero","old, hero",new Set([1])),"old")
+assert.equal(splitScene("hero",scene,new Set([0])),scene)
+const [rain]=costumes([{name:"rain",prompt:"coat, alias, curls, blue eyes, pin",identity_words:["alias"],hair_words:["curls"],eye_words:["blue eyes"],marked:{custom:["pin"]}}])
+wear(d,row,rain,"both")
+const reopened=JSON.parse(JSON.stringify(row.costume))
+for(const card of [rain,reopened]){
+  assert.deepEqual(choices(card,[]).filter(x=>x.selected).map(x=>x.term),["coat"])
+}
 const winter={name:'winter',prompt:'red beanie, (dark green jacket:1.1)'}
 wear(d,row,winter,'both')
 wear(d,locked,winter,'both')
@@ -160,3 +172,114 @@ def test_order_and_cover_identity():
     assert [(c["index"], c["ref"]) for c in cards] == [(2, "ok"), (3, "missing")]
     assert atelier.costume_cards([snow, rain])[0]["prompt"] == "snow"
     assert atelier.costume_cards([{}, {"name": "", "prompt": "hat"}]) == []
+
+
+def test_combined_markings():
+    [card] = atelier.costume_cards(
+        [
+            {
+                "name": "Rain",
+                "prompt": "coat, alias, curls, blue eyes, pin",
+                "identity_words": ["alias"],
+                "hair_words": ["curls"],
+                "eye_words": ["blue eyes"],
+                "marked": {"custom": ["pin"]},
+            }
+        ]
+    )
+    assert [
+        term for term, on in atelier.copy_terms(card, [], card["marked"]) if on
+    ] == ["coat"]
+
+
+def check_dialog(page, case):
+    """Use the real dialog and keyboard with synthetic host events."""
+    mode = "costume" if case == "replace" else case
+    draft = example()
+    row = draft["rows"][0]
+    row["role"] = "character"
+    row["costume"]["name"] = "雨衣"
+    row["costumes"] = [row["costume"], {"name": "冬装", "prompt": "red beanie"}]
+    page.evaluate(
+        """([draft, mode]) => {
+        window.saved = null
+        window.dispatchEvent(new CustomEvent('lorareader:open-atelier', {
+            cancelable: true,
+            detail: {draft, mode, rowId:'b', apply: next => window.saved = next,
+                models:[{name:'Banxia'}, {name:'Mira', words:'mira',
+                    costumeOptions:[{name:'礼服',prompt:'black dress, blue eyes',eye_words:['blue eyes']}]}]}
+        }))
+    }""",
+        [draft, mode],
+    )
+    dialog = page.locator("dialog.lr-atelier").first
+    fan = dialog.locator(".fan button")
+    if case in ("drawer", "costume"):
+        fan.nth(1).hover()
+        page.mouse.wheel(0, 32)
+        dialog.locator(".caption").filter(has_text="冬装").wait_for()
+        assert fan.nth(2).evaluate("b => document.activeElement === b")
+        page.keyboard.press("Enter")
+        assert "冬装" in dialog.locator(".member").first.inner_text()
+        assert "teal raincoat" in dialog.locator(".delta div").first.inner_text()
+        assert "red beanie" in dialog.locator(".delta div").nth(1).inner_text()
+    else:
+        dialog.locator("header select").select_option("Mira")
+        keep = dialog.get_by_text("保留原衣装描述", exact=True)
+        sheet = dialog.locator(".sheet")
+        keep.click()
+        assert "第 1 行由 Banxia 换为 Mira，沿用勾选的雨衣词" in sheet.inner_text()
+        sheet.get_by_text("取消").click()
+        assert "Banxia" in dialog.locator(".member").first.inner_text()
+        assert dialog.locator("footer .primary").is_disabled()
+        fan.nth(1).click()
+        page.keyboard.press("Escape")
+        dialog.get_by_text("复制描述到当前角色", exact=True).click()
+        assert sheet.get_by_text("确认复制").is_visible()
+        assert not sheet.get_by_label("blue eyes", exact=True).is_checked()
+        sheet.get_by_text("取消").click()
+        keep.click()
+        sheet.get_by_text("确认换人").click()
+        assert "Banxia" in dialog.locator(".delta div").first.inner_text()
+        assert "Mira" in dialog.locator(".delta div").nth(1).inner_text()
+    dialog.locator("footer .primary").click()
+    saved = page.evaluate("saved.rows")
+    assert saved[1] == draft["rows"][1]
+    assert saved[0]["row_id"] == "b"
+    if case == "replace":
+        assert saved[0]["name"] == "Mira"
+        assert saved[0]["copied_costume"]["prompt"] == ["teal raincoat"]
+    else:
+        assert saved[0]["costume"]["name"] == "冬装"
+
+
+if __name__ == "__main__":
+    # uv run --with playwright ComfyUI-LoraReader/tests/test_atelier.py
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.set_default_timeout(3000)
+        page.route("**/*", lambda route: route.abort())
+        page.route(
+            "http://atelier.test/",
+            lambda route: route.fulfill(content_type="text/html", body="<body></body>"),
+        )
+        page.route(
+            "**/scripts/api.js",
+            lambda route: route.fulfill(
+                content_type="text/javascript", body="export const api = {}"
+            ),
+        )
+        for file in ("atelier.js", "atelier.css", "lib/atelier.mjs"):
+            page.route(
+                "**/web/" + file,
+                lambda route, *, file=file: route.fulfill(path=root / "web" / file),
+            )
+        page.goto("http://atelier.test/")
+        page.evaluate("async () => {await import('/plugin/web/atelier.js')}")
+        for case in ("drawer", "costume", "replace"):
+            check_dialog(page, case)
+            print(case, "passed")
+        browser.close()

@@ -75,18 +75,18 @@ def costume_cards(rows):
             if isinstance(refs, list) and type(pos) is int and 0 <= pos < len(refs)
             else None
         )
+        marked = row.get("marked")
+        groups = marked.values() if isinstance(marked, dict) else [marked]
+        excluded = [term for group in groups for term in words(group)]
+        for field in ("identity_words", "hair_words", "eye_words"):
+            excluded.extend(words(row.get(field)))
         cards.append(
             {
                 "index": i,
                 "name": row["name"],
                 "prompt": row["prompt"],
                 "ref": ref if isinstance(ref, str) else None,
-                "marked": row.get(
-                    "marked",
-                    words(row.get("identity_words"))
-                    + words(row.get("hair_words"))
-                    + words(row.get("eye_words")),
-                ),
+                "marked": list(dict.fromkeys(excluded)),
             }
         )
     return cards

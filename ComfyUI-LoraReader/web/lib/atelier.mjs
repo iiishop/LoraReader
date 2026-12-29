@@ -18,6 +18,17 @@ export function segments(value) {
   parts.push({ raw: value.slice(start), sep: "" });
   return parts;
 }
+// Legacy imports may mirror the frozen positive in scene, or carry an
+// independent handwritten scene. Only remove confirmed original segments.
+export function splitScene(original, scene, selected) {
+  const kept = segments(original).filter((_, i) => !selected.has(i));
+  const remaining = kept
+    .map((x, i) => x.raw + (i < kept.length - 1 ? x.sep : ""))
+    .join("");
+  if (!scene || scene === original) return remaining;
+  return remaining ? remaining + ", " + scene : scene;
+}
+
 export function words(v) {
   return (
     Array.isArray(v)
@@ -133,11 +144,7 @@ export function costumes(rows) {
         prompt: x.prompt,
         index,
         ref: typeof ref === "string" ? ref : null,
-        marked: x.marked ?? [
-          ...words(x.identity_words),
-          ...words(x.hair_words),
-          ...words(x.eye_words),
-        ],
+        marked: markedTerms(x),
       },
     ];
   });
@@ -210,14 +217,21 @@ export function notes(text) {
   }
   return result;
 }
+export function markedTerms(card) {
+  const marked = card.marked;
+  return [
+    ...new Set([
+      ...(marked && typeof marked === "object" && !Array.isArray(marked)
+        ? Object.values(marked).flatMap(words)
+        : words(marked)),
+      ...words(card.identity_words),
+      ...words(card.hair_words),
+      ...words(card.eye_words),
+    ]),
+  ];
+}
 export function choices(card, core) {
-  const blocked = new Set([
-    ...words(core),
-    ...words(card.marked),
-    ...Object.values(card.marked || {})
-      .filter(Array.isArray)
-      .flat(),
-  ]);
+  const blocked = new Set([...words(core), ...markedTerms(card)]);
   return [...new Set(words(card.prompt))].map((term) => ({
     term,
     selected: !blocked.has(term) && !/_outfit/i.test(term),
@@ -237,6 +251,12 @@ export function wear(d, r, card, mode, from = null, selected = null) {
         index: card.index,
       }
     : null;
+  if (item) {
+    const marked = markedTerms(card).filter(
+      (term) => !selected || selected.includes(term),
+    );
+    if (marked.length) item.marked = marked;
+  }
   r.costume = from
     ? { name: item.name, prompt: [] }
     : item || { name: "本体", prompt: [] };

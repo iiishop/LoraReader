@@ -3,6 +3,8 @@ import {
   words,
   join,
   segments,
+  splitScene,
+  markedTerms,
   resolve,
   layers,
   toggle,
@@ -384,7 +386,7 @@ function atelier(detail) {
       } catch {}
     }
   }
-  function pick(i, keyboard = false, center = true) {
+  function pick(i, moveFocus = false, center = true) {
     if (!cards.length) return;
     focus = Math.min(cards.length - 1, Math.max(i, 0));
     const c = card();
@@ -400,7 +402,7 @@ function atelier(detail) {
     const b = fan.children[focus];
     if (center)
       fan.scrollLeft = b.offsetLeft - (fan.clientWidth - b.offsetWidth) / 2;
-    if (keyboard) b.focus({ preventScroll: true });
+    if (moveFocus) b.focus({ preventScroll: true });
     view.replaceChildren(image(c));
     caption.replaceChildren(
       el("strong", c.name + "　" + (focus + 1) + " / " + cards.length),
@@ -420,13 +422,11 @@ function atelier(detail) {
     if (e.ctrlKey) return;
     e.preventDefault();
     const dy = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    pick(
-      focus +
-        steps(
-          dy * (e.deltaMode === 1 ? 16 : e.deltaMode ? fan.clientWidth : 1),
-          e.timeStamp,
-        ),
+    const step = steps(
+      dy * (e.deltaMode === 1 ? 16 : e.deltaMode ? fan.clientWidth : 1),
+      e.timeStamp,
     );
+    if (step) pick(focus + step, true);
   };
   function drawFan() {
     fan.replaceChildren();
@@ -658,33 +658,49 @@ function atelier(detail) {
       clearMuted(d, r);
       rows.splice(rows.indexOf(r), 1, next);
     }
-    if (keep) copy(outfit(r), { ...r, replacing: true }, next, commit);
+    if (keep) copy({ ...outfit(r) }, r, next, commit);
     else {
       commit();
       changed("已换人 · 使用新本体和建议权重", true);
     }
   }
-  function copy(c, from, r, commit = () => {}) {
+  function copy(c, from, r, replaceRow) {
     if (!r || r.locked || guarded()) return;
     const panel = el("dialog", "", "lr-atelier sheet");
-    panel.setAttribute("aria-label", "复制衣装描述");
-    const selected = new Set();
-    const old = outfit(target());
-    panel.append(
-      el("strong", "复制衣装描述 → " + name(r)),
-      el(
-        "p",
-        "将替换 " +
-          (old?.name || "本体") +
-          " · 保留本体 " +
-          words(r.trigger_words).join(", "),
-      ),
-      el("p", "不会新增 " + from.name + " · 仅借用文字，效果待验证"),
+    panel.setAttribute(
+      "aria-label",
+      replaceRow ? "换人并保留衣装描述" : "复制衣装描述",
     );
-    if (!from.replacing && rows.some((x) => x.name === from.name && x.enabled))
+    const selected = new Set();
+    if (replaceRow) {
       panel.append(
-        el("p", "来源模型已启用，仍可能干扰身份、发型和画风", "warn"),
+        el("strong", "换人并保留衣装描述"),
+        el(
+          "p",
+          `第 ${rows.indexOf(from) + 1} 行由 ${name(from)} 换为 ${name(r)}，沿用勾选的${c.name || "衣装"}词。`,
+        ),
+        el(
+          "p",
+          `新本体 · ${words(r.trigger_words).join(", ") || "无"}　M ${r.strength_model} / C ${r.strength_clip}`,
+        ),
       );
+    } else {
+      panel.append(
+        el("strong", "复制衣装描述 → " + name(r)),
+        el(
+          "p",
+          "将替换 " +
+            (outfit(r)?.name || "本体") +
+            " · 保留本体 " +
+            words(r.trigger_words).join(", "),
+        ),
+        el("p", "不会新增 " + from.name + " · 仅借用文字，效果待验证"),
+      );
+      if (rows.some((x) => x.name === from.name && x.enabled))
+        panel.append(
+          el("p", "来源模型已启用，仍可能干扰身份、发型和画风", "warn"),
+        );
+    }
     panel.append(
       el("small", "未分类词请逐项核对。本体同词、专用符及标注词默认不选。"),
     );
@@ -694,10 +710,10 @@ function atelier(detail) {
       ...words(source.name === from.name ? source.core : []),
     ]);
     const ok = button(
-      "确认复制",
+      replaceRow ? "确认换人" : "确认复制",
       () => {
         if (!selected.size || guarded()) return;
-        commit();
+        replaceRow?.();
         wear(
           d,
           r,
@@ -708,7 +724,12 @@ function atelier(detail) {
         );
         r.role = "character";
         panel.close();
-        changed("仅借用文字，效果待验证", true);
+        changed(
+          replaceRow
+            ? "已换人，沿用勾选的衣装词，效果待验证"
+            : "仅借用文字，效果待验证",
+          true,
+        );
       },
       "primary",
     );
@@ -726,12 +747,7 @@ function atelier(detail) {
       mark.selectedIndex = c.tags?.get(x.term) ?? 0;
       mark.onchange = () => {
         (c.tags ??= new Map()).set(x.term, mark.selectedIndex);
-        const marked = new Set([
-          ...words(c.marked),
-          ...Object.values(c.marked || {})
-            .filter(Array.isArray)
-            .flat(),
-        ]);
+        const marked = new Set(markedTerms(c));
         if (mark.selectedIndex) {
           marked.add(x.term);
           line.querySelector("input:checked")?.click();
@@ -831,6 +847,8 @@ function atelier(detail) {
       }),
     );
     if (!split) return;
+    if (d.scene && d.scene !== original)
+      box.append(el("p", "独立手写场景将原样保留 · " + d.scene));
     const matches = layers(d),
       parts = segments(original),
       selected = new Set();
@@ -843,10 +861,7 @@ function atelier(detail) {
     });
     box.append(
       button("确认拆分", () => {
-        const kept = parts.filter((_, i) => !selected.has(i));
-        d.scene = kept
-          .map((x, i) => x.raw + (i < kept.length - 1 ? x.sep : ""))
-          .join("");
+        d.scene = splitScene(original, d.scene, selected);
         d.preserve_original_prompt = false;
         d.prompt_mode = "separate";
         legacyPending = false;
