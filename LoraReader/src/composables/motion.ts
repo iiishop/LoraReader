@@ -26,14 +26,14 @@ window.addEventListener(
   'keydown',
   (event) => {
     document.documentElement.setAttribute('data-keyboard', '')
-    // Preserve the in-flight geometry until the detail's cancel handler
-    // can reverse it. Keyboard styling still applies immediately.
-    if (
-      event.key === 'Escape' &&
-      surface?.el.open &&
-      (event.target as Element)?.closest?.('dialog') === surface.el
-    )
-      return
+    // Escape reverses a live entrance. Native dialog focus returns to
+    // the source before the exit finishes, so auto-repeat can land there.
+    if (event.key === 'Escape' && surface) {
+      const { el, card } = surface
+      if (el.open && (event.target as Element)?.closest?.('dialog') === el)
+        return
+      if (!el.open && event.target === card) return
+    }
     interrupt()
   },
   true,
@@ -986,13 +986,24 @@ function paint(
     plane.style.transform = `scale(${sx},${sy})`
     plane.style.setProperty('--tilt', String(progress))
   }
-  s.el.style.setProperty('--reveal', String(Math.max(0, progress * 3 - 2)))
+  // Text stays in its resting coordinates. Only reveal it once all four
+  // moving edges are within half the 24px padding, leaving room for tilt.
+  const inset = Math.max(
+    left - base.left,
+    top - base.top,
+    base.left + base.width - left - width,
+    base.top + base.height - top - height,
+  )
+  const reveal = Math.max(0, Math.min(progress * 3 - 2, 1 - inset / 12))
+  s.el.style.setProperty('--reveal', String(reveal))
+  s.el.toggleAttribute('data-content-hidden', reveal === 0)
 }
 function resetSurface(s: Surface, base: Box) {
   s.box = base
   s.progress = 1
   for (const plane of s.planes) plane.removeAttribute('style')
   s.el.style.removeProperty('--reveal')
+  s.el.removeAttribute('data-content-hidden')
   s.shade.style.removeProperty('opacity')
 }
 export const detailDuration = 0.5

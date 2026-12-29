@@ -381,6 +381,12 @@ dialog.model-detail {
   background: transparent;
   box-shadow: none;
 }
+.model-detail[data-content-hidden] > .detail-content {
+  pointer-events: none;
+}
+.model-detail[data-content-hidden] .costume-fan:not(.inline) {
+  pointer-events: auto;
+}
 .model-detail[style*='--reveal'] > .detail-content > :not(.costume-fan) {
   opacity: var(--reveal);
 }

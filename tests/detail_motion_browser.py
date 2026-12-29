@@ -94,6 +94,91 @@ def check(page):
     print("PASS", len(opening), len(closing), "moving frames")
 
 
+def opening_shade(page):
+    card = page.locator(".grid .card").last
+    card.scroll_into_view_if_needed()
+    settle(page)
+    trace(page)
+    card.click()
+    # Pick a point in the resting hero that is still above the moving plate.
+    # The hit target is the result under test, never a precondition.
+    x, y = page.wait_for_function("""()=>{
+      const hero=document.querySelector('.hero')?.getBoundingClientRect()
+      const plate=document.querySelector('.detail-plate')?.getBoundingClientRect()
+      if(hero && plate && plate.top>hero.top+140)
+        return [hero.left+60,hero.top+60]
+    }""").json_value()
+    page.mouse.click(x, y)
+    expect(page.locator(".viewer")).to_have_count(0)
+    expect(page.locator(".model-detail,.image-flight,.detail-shade")).to_have_count(0)
+    expect(card).to_be_focused()
+    frames = page.evaluate("()=>{cancelAnimationFrame(tick);return motionFrames}")
+    closing = [f for f in frames if not f["open"]]
+    assert closing and closing[0]["plate"][2] < 400
+    assert abs(closing[-1]["plate"][2] - card.bounding_box()["width"]) <= 2
+    card.click()
+    # A visible title or close button must already fit on the moving skin.
+    assert page.evaluate("""async ()=>{
+      const plate=document.querySelector('.detail-plate')
+      const controls=document.querySelectorAll('.model-detail .head,.close-detail')
+      do {
+        for(const el of controls){
+          if(+getComputedStyle(el).opacity===0) continue
+          const r=el.getBoundingClientRect()
+          for(const x of [r.left+1,r.right-1])
+            if(!document.elementsFromPoint(x,r.top+1).includes(plate)) return false
+        }
+        await new Promise(requestAnimationFrame)
+      } while(plate.style.transform)
+      return true
+    }""")
+    page.mouse.click(x, y)
+    expect(page.locator(".viewer[open]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".hero")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator(".model-detail")).to_have_count(0)
+    print("PASS early shade reverses, same point opens settled hero")
+
+
+def repeat_escape(page):
+    panel = page.locator(".model-detail")
+    card = page.locator(".grid .card").first
+    for depth, repeat in [(0, False), (2200, False), (2200, True)]:
+        card.click()
+        expect(panel.locator(".detail-plate")).to_have_css("transform", "none")
+        panel.evaluate("(el,top)=>el.scrollTop=top", depth)
+        expect(panel).to_have_js_property("scrollTop", depth)
+        trace(page)
+        page.keyboard.down("Escape")
+        if not repeat:
+            page.keyboard.up("Escape")
+        # Sample a live return after native focus has left the dialog.
+        page.wait_for_function(
+            """threshold=>motionFrames.some(f=>!f.open && f.shade<threshold)""",
+            arg=0.4 if repeat else 0.8,
+        )
+        expect(card).to_be_focused()
+        assert panel.count() == 1
+        page.keyboard.down("Escape")
+        page.keyboard.up("Escape")
+        expect(
+            page.locator(".model-detail,.image-flight,.detail-shade,.detail-source")
+        ).to_have_count(0)
+        frames = page.evaluate("()=>{cancelAnimationFrame(tick);return motionFrames}")
+        leaving = [f for f in frames if not f["open"]]
+        assert abs(leaving[-1]["plate"][2] - card.bounding_box()["width"]) <= 2
+        if not depth:
+            assert (
+                abs(
+                    leaving[-1]["box"][2]
+                    - card.locator(".cover").bounding_box()["width"]
+                )
+                <= 2
+            )
+    print("PASS double and auto-repeat Escape preserve the return")
+
+
 def deep_return(page):
     card = page.locator(".grid .card").first
     panel = page.locator(".model-detail")
@@ -229,6 +314,8 @@ def run(browser, tmp):
         choose(page, root)
         settle(page)
         check(page)
+        opening_shade(page)
+        repeat_escape(page)
         deep_return(page)
         interrupted(page)
         page.get_by_title("瀑布流").click()
