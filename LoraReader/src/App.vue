@@ -27,7 +27,7 @@ import Toast from './components/Toast.vue'
 import {
   assets,
   scopeUncertain,
-  discardResults,
+  protectedDraft,
   settings,
   library,
   busy,
@@ -125,8 +125,11 @@ function resize() {
 spacious.addEventListener('change', snap)
 wide.addEventListener('change', resize)
 mobile.addEventListener('change', resize)
-watch(selection, (current) => {
-  if (!current && scopeUncertain.value) discardResults()
+watch([scopeUncertain, protectedDraft], ([invalid, protectedEdit]) => {
+  if (!invalid) return
+  stopFlight()
+  returning = undefined
+  if (!protectedEdit) selection.value = undefined
 })
 watch(library, () => {
   stopFlight()
@@ -180,7 +183,7 @@ async function pick() {
   }
 }
 function open(a: Asset, i: number, origin: CardOrigin | null) {
-  if (busy.value || selection.value) return
+  if (scopeUncertain.value || busy.value || selection.value) return
   selection.value = { asset: a, initial: i, origin }
   const scope = library.value
   request<{ global_clicks: number }>('lora-click', scope, {
@@ -188,7 +191,7 @@ function open(a: Asset, i: number, origin: CardOrigin | null) {
     search_term: filters.q,
   })
     .then(({ global_clicks }) => {
-      if (scope !== library.value) return
+      if (scopeUncertain.value || scope !== library.value) return
       // Keep the current ordering until the next query. The catalog stores raw rows.
       for (const item of assets.value)
         if (item.name === a.name)
@@ -197,6 +200,7 @@ function open(a: Asset, i: number, origin: CardOrigin | null) {
     .catch(() => {})
 }
 async function lookup(target: Asset | string) {
+  if (scopeUncertain.value) return
   if (typeof target !== 'string') {
     const asset = assets.value.find((a) => a.rel_path === target.rel_path)
     if (!asset || busy.value) {
@@ -222,6 +226,10 @@ const flight = useFlight()
 let returning: Promise<HTMLElement | undefined> | undefined
 function close(index: number, shot?: ReturnType<typeof capture>) {
   if (!selection.value) return
+  if (scopeUncertain.value) {
+    selection.value = undefined
+    return
+  }
   returning = restore(index, shot)
 }
 async function retire(el: Element, done: () => void) {
@@ -231,7 +239,8 @@ async function retire(el: Element, done: () => void) {
   try {
     card = await target
   } finally {
-    leaveDetail(el as HTMLElement, done, card)
+    if (scopeUncertain.value) done()
+    else leaveDetail(el as HTMLElement, done, card)
   }
 }
 async function restore(index: number, shot?: ReturnType<typeof capture>) {
@@ -239,6 +248,7 @@ async function restore(index: number, shot?: ReturnType<typeof capture>) {
   const asset = selection.value!.asset
   selection.value = undefined
   await nextTick()
+  if (scopeUncertain.value) return
   if (diagnostics.value) {
     diagnostics.value.restore()
     return
@@ -246,6 +256,7 @@ async function restore(index: number, shot?: ReturnType<typeof capture>) {
   if (selection.value || library.value !== scope) return
   const target = await gallery.value?.restore(asset, index, shot)
   if (
+    !scopeUncertain.value &&
     !selection.value &&
     library.value === scope &&
     target &&
@@ -297,7 +308,7 @@ scan()
     <div v-if="library && expanded" class="shade" @click="expanded = false" />
     <Sidebar
       v-if="library"
-      v-show="!narrow || expanded"
+      v-show="(!narrow || expanded) && !(scopeUncertain && protectedDraft)"
       :open="expanded"
       @toggle="toggleSidebar"
       @navigate="navigate"
@@ -411,12 +422,15 @@ scan()
         :key="library"
         @repair="
           (asset, repair) =>
+            !scopeUncertain &&
             (selection = { asset, repair, initial: 0, origin: null })
         "
       />
       <Gallery
         v-if="library"
-        v-show="page === '全部 LoRA' || page === '常用热度'"
+        v-show="
+          !scopeUncertain && (page === '全部 LoRA' || page === '常用热度')
+        "
         ref="gallery"
         :key="library"
         :covered="!!selection"

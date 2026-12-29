@@ -1,6 +1,8 @@
-import { computed, ref, shallowRef, reactive, watch } from 'vue'
+import { computed, ref, shallowRef, reactive, watch, onScopeDispose } from 'vue'
 import {
   request,
+  libraryChanged,
+  onLibraryChange,
   Failure,
   message,
   type Settings,
@@ -91,27 +93,45 @@ export type Health = {
   duplicates: string[][]
 }
 
-function libraryChanged(error: unknown) {
-  return (
-    error instanceof Failure &&
-    error.status === 409 &&
-    error.message === 'Library changed'
+const drafts = reactive(new Set<symbol>())
+export const protectedDraft = computed(() => drafts.size > 0)
+
+export function useDraftProtection(active: () => boolean) {
+  const token = Symbol()
+  function release() {
+    if (drafts.delete(token) && scopeUncertain.value && !protectedDraft.value)
+      discardResults()
+  }
+  watch(
+    active,
+    (value) => {
+      if (value) drafts.add(token)
+      else release()
+    },
+    { immediate: true, flush: 'sync' },
   )
+  onScopeDispose(release)
 }
 
-export async function readHealth() {
+function invalidateScope(scope: string, error: Failure, turn: number) {
+  if (scope !== library.value || turn !== generation) return
+  // Retire other pending responses, including an in-flight scan.
+  generation++
+  busy.value = ''
+  scanAction.value = ''
+  scopeUncertain.value = true
+  retryArgs = { force: false }
+  problem.value = message(error)
+  notices.value = []
+  if (!protectedDraft.value) discardResults()
+}
+onLibraryChange((scope) => {
   const turn = generation
-  try {
-    return await request<Health>('health', library.value)
-  } catch (e) {
-    if (!libraryChanged(e)) throw e
-    // A late response from a previous scan must not invalidate its successor.
-    if (turn !== generation) return
-    scopeUncertain.value = true
-    discardResults()
-    retryArgs = { force: false }
-    problem.value = message(e)
-  }
+  return (error) => invalidateScope(scope, error, turn)
+})
+
+export function readHealth() {
+  return request<Health>('health', library.value)
 }
 
 export async function scan(
@@ -120,6 +140,7 @@ export async function scan(
   expected?: string,
   action = path ? 'path' : force ? 'force' : '',
 ) {
+  if (expected && (scopeUncertain.value || expected !== library.value)) return
   scanAction.value = action
   const retrySwitch = action === 'retry' && !!path
   const baseLibrary = retrySwitch
@@ -203,15 +224,10 @@ export async function scan(
     }
   } catch (e) {
     if (turn === generation) {
-      const changed = libraryChanged(e)
-      if (changed) {
-        scopeUncertain.value = true
-        // Preserve an open editor until the user has dealt with its draft.
-        if (!expected) discardResults()
-      }
+      if (e instanceof Failure && libraryChanged(e))
+        return invalidateScope(library.value, e, turn)
       problem.value =
-        message(e) +
-        (!changed && assets.value.length ? ' · 仍显示上次扫描结果' : '')
+        message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
     }
   } finally {
     if (turn === generation) {

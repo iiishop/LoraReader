@@ -3,7 +3,7 @@ import { computed, ref, onMounted, nextTick } from 'vue'
 import { motion, canAnimate, inView } from '../composables/motion'
 import { ArrowUp, ArrowDown, ImagePlus } from 'lucide-vue-next'
 import { photo, type Config, type Picture, type PreviewBinding } from '../api'
-import { library } from '../stores/library'
+import { library, scopeUncertain } from '../stores/library'
 import { words } from '../stores/catalog'
 import {
   costume,
@@ -262,8 +262,15 @@ defineExpose({ dirty, save, showConflict, selected })
           </button>
           <button type="button" class="danger" @click="remove">移除此套</button>
         </div>
-        <label>服装名称<input ref="input" v-model="row.name" /></label>
-        <label>服装词<textarea v-model="row.prompt" /></label>
+        <label
+          >服装名称<input
+            ref="input"
+            :readonly="scopeUncertain"
+            v-model="row.name"
+        /></label>
+        <label
+          >服装词<textarea :readonly="scopeUncertain" v-model="row.prompt" />
+        </label>
         <div ref="bound" :key="identity(row).key">
           <TransitionGroup :css="false" name="draft"
             ><div
@@ -293,7 +300,7 @@ defineExpose({ dirty, save, showConflict, selected })
           </TransitionGroup>
         </div>
         <strong>从模型图集选用</strong>
-        <div class="strip" v-if="pictures.length">
+        <div class="strip" v-if="!scopeUncertain && pictures.length">
           <button
             v-for="p in pictures"
             :key="p.confirmation"
@@ -328,7 +335,7 @@ defineExpose({ dirty, save, showConflict, selected })
         {{ missing + 1 }} 套有缺图或图片已变化，草稿已保留。请解绑后重新选图。
       </p>
       <p
-        v-if="conflict"
+        v-if="conflict && !scopeUncertain"
         class="danger"
         role="alert"
         ref="warning"

@@ -231,6 +231,8 @@ def parity(page, url, app, root):
     with page.expect_response(lambda r: r.request.method == "DELETE") as conflict:
         button(page, "确认删除").click()
     assert conflict.value.status == 409 and recipe.exists()
+    expect(page.locator(".banner.danger")).to_have_count(0)
+    expect(count).to_have_text("7")
     expect(page.locator(".recipe-drawer [role=alert]")).to_contain_text("刷新核对")
     expect(remove).to_be_disabled()
     button(page, "关闭并重新读取").click()
@@ -1092,6 +1094,172 @@ def scan_feedback(page, url, app, root):
     print("PASS scan feedback, recovery, repair focus, narrow report and notices")
 
 
+def cross_scope(browser, url, app, root):
+    fixture(root, "old", 4)
+    empty = root.parent / "new-scope"
+    empty.mkdir()
+    recipe = root / "LoraCombine/old/config.json"
+    recipe.parent.mkdir(parents=True)
+    recipe.write_text(
+        json.dumps(
+            {
+                "name": "Legacy",
+                "loras": [
+                    {
+                        "name": "Mist Temple.safetensors",
+                        "relative_path": "A",
+                        "weight": 0.8,
+                    }
+                ],
+            }
+        )
+    )
+    page, other = [
+        browser.new_page(
+            viewport={"width": 1440, "height": 900},
+            reduced_motion="reduce",
+            permissions=["clipboard-read", "clipboard-write"],
+        )
+        for _ in range(2)
+    ]
+    page.set_default_timeout(4500)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        for scenario in (
+            "detail",
+            "edit",
+            "costume",
+            "save",
+            "list",
+            "drawer",
+            "recipe",
+            "late",
+        ):
+            assert (
+                app.test_client()
+                .post("/config", json={"lora_path": str(root)})
+                .status_code
+                == 200
+            )
+            for window in (page, other):
+                window.goto(url)
+                expect(window.locator(".title b")).to_have_text("4")
+            held = []
+            endpoint = "**/health"
+            if scenario in ("detail", "edit", "costume", "late"):
+                button(page, "库体检").click()
+                expect(page.locator(".report")).to_be_visible()
+                page.route(endpoint, held.append, times=1)
+                with page.expect_request(endpoint):
+                    button(page, "重新扫描").click()
+                button(page, "全部 LoRA").click()
+            if scenario in ("detail", "edit", "costume", "save"):
+                mist(page)
+                expect(button(page, "编辑")).to_be_enabled()
+                if scenario == "costume":
+                    button(page, "添加服装").click()
+                    button(page, "新增服装").click()
+                    field = page.get_by_label("服装词", exact=True)
+                elif scenario != "detail":
+                    button(page, "编辑").click()
+                    field = page.get_by_label("备注", exact=True)
+                    if scenario == "save":
+                        endpoint = "**/update-config"
+            if scenario == "list":
+                endpoint = "**/lora-combinations"
+            if scenario in ("drawer", "recipe"):
+                button(page, "组合配方").click()
+                endpoint = "**/combination-previews/**"
+                page.route(endpoint, held.append, times=1)
+                with page.expect_request(endpoint):
+                    page.locator(".recipe-card").click()
+                field = page.get_by_label("配方名称", exact=True)
+            draft = scenario in ("edit", "costume", "save", "recipe")
+            if draft:
+                field.fill("Keep this draft")
+                if scenario == "recipe":
+                    expect(button(page, "保存配方")).to_be_enabled()
+                    button(page, "加入 LoRA").click()
+                    expect(page.locator(".picker")).to_be_visible()
+            button(other, "设置").click()
+            other.locator(".setup input").fill(str(empty))
+            button(other, "切换目录").click()
+            expect(other.locator(".empty")).to_be_visible()
+            if scenario == "late":
+                button(page, "设置").click()
+                button(page, "强制重扫").click()
+                expect(page.locator(".title b")).to_have_text("0")
+            with page.expect_response(endpoint) as response:
+                if scenario == "list":
+                    button(page, "组合配方").click()
+                elif scenario == "save":
+                    button(page, "保存").click()
+                else:
+                    held.pop().continue_()
+            assert (
+                response.value.status == 409
+                and response.value.json()["error"] == "Library changed"
+            )
+            if scenario == "late":
+                settle(page)
+                expect(page.locator(".title b")).to_have_text("0")
+                expect(page.locator(".banner")).to_have_count(0)
+                continue
+            alert = page.locator(".banner.danger")
+            expect(alert).to_contain_text("其他窗口")
+            if draft:
+                page.bring_to_front()
+                expect(page.locator(".drawer [role=alert]")).to_contain_text("其他窗口")
+                expect(field).to_have_value("Keep this draft")
+                expect(page.locator(".drawer [role=alert]")).to_be_in_viewport()
+                expect(
+                    page.locator(".card:visible,.recipe-card,.report")
+                ).to_have_count(0)
+                if folder := os.getenv("SCOPE_SHOTS"):
+                    page.screenshot(path=Path(folder) / f"draft-{scenario}.png")
+                page.evaluate("navigator.clipboard.writeText('before-copy')")
+                field.select_text()
+                page.keyboard.press("Control+c")
+                page.wait_for_function(
+                    "async()=>await navigator.clipboard.readText()==='Keep this draft'"
+                )
+                expect(page.locator(".drawer .copy,.picker,.effects")).to_have_count(0)
+                action = {"costume": "保存服装", "recipe": "保存配方"}.get(
+                    scenario, "保存"
+                )
+                expect(button(page, action)).to_be_disabled()
+                if scenario == "recipe":
+                    expect(button(page, "删除配方")).to_be_disabled()
+                if scenario == "costume":
+                    expect(button(page, "上传服装图")).to_be_disabled()
+                if scenario in ("save", "recipe"):
+                    page.get_by_title(
+                        "关闭配方" if scenario == "recipe" else "关闭详情"
+                    ).click()
+                    if scenario == "save":
+                        expect(button(page, "保存并继续")).to_be_disabled()
+                    button(page, "放弃修改").click()
+                else:
+                    button(page, "取消修改").click()
+            expect(
+                page.locator(
+                    "dialog[open],.drawer,.image-flight,.card,.recipe-card,.empty,.toast"
+                )
+            ).to_have_count(0)
+            with page.expect_response("**/config") as retry:
+                button(alert, "重试").click()
+            assert retry.value.request.method == "GET"
+            expect(page.locator(".title b")).to_have_text("0")
+            expect(alert).to_have_count(0)
+            print("PASS cross-window library change", scenario)
+        assert not errors, errors
+        print("PASS late 409 after new scan")
+    finally:
+        page.close()
+        other.close()
+
+
 def run():
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
@@ -1131,6 +1299,12 @@ def run():
                     Path(tmp) / "feedback",
                 )
                 assert not errors, errors
+                cross_scope(
+                    browser,
+                    f"http://127.0.0.1:{server.server_port}",
+                    app,
+                    Path(tmp) / "cross",
+                )
                 deep_folder(
                     browser,
                     f"http://127.0.0.1:{server.server_port}",

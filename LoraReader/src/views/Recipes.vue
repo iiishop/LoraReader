@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, nextTick, watch } from 'vue'
 import { Plus, Layers } from 'lucide-vue-next'
-import { assets, library, revision, busy } from '../stores/library'
+import {
+  assets,
+  library,
+  revision,
+  busy,
+  protectedDraft,
+  scopeUncertain,
+} from '../stores/library'
 import { useLatest } from '../composables/latest'
 import { request } from '../api'
 import {
@@ -14,7 +21,7 @@ import {
 import { leave } from '../composables/motion'
 import RecipeDrawer from './RecipeDrawer.vue'
 
-const { data, loading, error, load } = useLatest<Recipe[]>()
+const { data, loading, error, load, clear } = useLatest<Recipe[]>()
 const edit = shallowRef<Recipe | null>(),
   create = ref<HTMLButtonElement>(),
   origin = ref<HTMLButtonElement>()
@@ -32,11 +39,20 @@ const cards = computed(() =>
   }),
 )
 function refresh() {
+  if (scopeUncertain.value) return clear()
   return load(() => request<Recipe[]>('lora-combinations', library.value))
 }
-watch(revision, refresh, { immediate: true })
+watch([revision, scopeUncertain], refresh, { immediate: true })
+watch([scopeUncertain, protectedDraft], ([invalid, protectedEdit]) => {
+  if (invalid && !protectedEdit) edit.value = undefined
+})
+function retire(el: Element, done: () => void) {
+  if (scopeUncertain.value) done()
+  else leave(el, done)
+}
 let session = 0
 function open(recipe: Recipe | null, e: MouseEvent) {
+  if (scopeUncertain.value) return
   session++
   origin.value = e.currentTarget as HTMLButtonElement
   edit.value = recipe
@@ -44,9 +60,16 @@ function open(recipe: Recipe | null, e: MouseEvent) {
 async function close(changed: boolean, id?: string) {
   const closing = session
   edit.value = undefined
+  if (scopeUncertain.value) return
   if (changed) await refresh()
   await nextTick()
-  if (closing !== session || !create.value || edit.value !== undefined) return
+  if (
+    scopeUncertain.value ||
+    closing !== session ||
+    !create.value ||
+    edit.value !== undefined
+  )
+    return
   const card = [
     ...document.querySelectorAll<HTMLButtonElement>('.recipe-card'),
   ].find((el) => el.dataset.id === id)
@@ -62,7 +85,7 @@ async function close(changed: boolean, id?: string) {
       <button
         ref="create"
         class="primary push"
-        :disabled="!!busy || loading"
+        :disabled="scopeUncertain || !!busy || loading"
         @click="open(null, $event)"
       >
         <Plus />
@@ -74,12 +97,12 @@ async function close(changed: boolean, id?: string) {
       {{ error }}
       <button @click="refresh">重试</button>
     </p>
-    <div v-else-if="!cards.length" class="empty">
+    <div v-else-if="data && !cards.length" class="empty">
       <Layers />
       <h2>组合多枚 LoRA，调好权重后复制提示词</h2>
       <span class="muted">支持 WebUI 标签与 ComfyUI 清单</span>
     </div>
-    <div v-else class="recipe-grid">
+    <div v-else-if="data" class="recipe-grid">
       <button
         v-for="{ recipe, summary, risk } in cards"
         :key="recipe.id"
@@ -107,7 +130,7 @@ async function close(changed: boolean, id?: string) {
         <small v-if="!/核对/.test(risk)">{{ risk }}</small>
       </button>
     </div>
-    <Transition :css="false" @leave="leave">
+    <Transition :css="false" @leave="retire">
       <RecipeDrawer v-if="edit !== undefined" :recipe="edit" @close="close" />
     </Transition>
   </section>

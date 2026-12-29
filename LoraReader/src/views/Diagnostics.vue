@@ -4,6 +4,7 @@ import { Loader, RefreshCw, Images, FilePenLine, Files } from 'lucide-vue-next'
 import {
   assets,
   scanned,
+  scopeUncertain,
   problem,
   busy,
   readHealth,
@@ -24,13 +25,7 @@ import { useLatest } from '../composables/latest'
 import Badge, { style } from '../components/Badge.vue'
 
 const emit = defineEmits<{ repair: [asset: Asset, field: string] }>()
-const {
-  data: snapshot,
-  load,
-  clear,
-  error,
-  loading,
-} = useLatest<Health | undefined>()
+const { data: snapshot, load, clear, error, loading } = useLatest<Health>()
 // The parent keys this component by library. Keep the last successful
 // snapshot mounted across same-library refreshes for focus and reflow.
 const data = shallowRef<Health>()
@@ -182,7 +177,7 @@ function filter(name: string) {
       未能读取体检结果 · {{ error }} {{ data ? '· 仍显示上次体检结果' : '' }}
       <button @click="refresh">重试</button>
     </p>
-    <div v-if="data && scanned" class="report">
+    <div v-if="data && scanned && !scopeUncertain" class="report">
       <section class="surface">
         <h2>基模型分布</h2>
         <p v-if="!pending && !total">未找到模型</p>

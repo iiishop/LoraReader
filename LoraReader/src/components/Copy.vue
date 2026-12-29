@@ -6,6 +6,7 @@ let activeReset: (() => void) | undefined
 import { ref, watch, onBeforeUnmount, nextTick } from 'vue'
 import { Copy, Check, Loader } from 'lucide-vue-next'
 import Layer from './Layer.vue'
+import { scopeUncertain } from '../stores/library'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
   value: string
@@ -50,9 +51,10 @@ function close() {
   nextTick(() => button.value?.focus({ preventScroll: true }))
 }
 watch([() => props.value, () => props.label], reset, { flush: 'sync' })
+watch(scopeUncertain, reset)
 onBeforeUnmount(reset)
 async function copy() {
-  if (state.value === 'pending') return
+  if (scopeUncertain.value || state.value === 'pending') return
   if (state.value === 'ok' && performance.now() - lastWrite < 300) {
     clearTimeout(timer)
     timer = window.setTimeout(reset, 1500)
@@ -79,6 +81,7 @@ async function copy() {
 </script>
 <template>
   <button
+    v-if="!scopeUncertain"
     v-bind="$attrs"
     type="button"
     class="copy"

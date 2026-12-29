@@ -1,5 +1,5 @@
 import { ref, shallowRef, onScopeDispose } from 'vue'
-import { message } from '../api'
+import { libraryChanged, message } from '../api'
 export function useLatest<T>() {
   const data = shallowRef<T>(),
     loading = ref(false),
@@ -23,7 +23,7 @@ export function useLatest<T>() {
         return value
       }
     } catch (e) {
-      if (turn === generation) error.value = message(e)
+      if (turn === generation && !libraryChanged(e)) error.value = message(e)
     } finally {
       if (turn === generation) loading.value = false
     }

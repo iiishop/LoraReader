@@ -88,12 +88,27 @@ export class Failure extends Error {
     super(message)
   }
 }
+export function libraryChanged(error: unknown) {
+  return (
+    error instanceof Failure &&
+    error.status === 409 &&
+    error.message === 'Library changed'
+  )
+}
+
+// Capture the scan generation at dispatch, without importing the store here.
+type ScopeObserver = (scope: string) => (error: Failure) => void
+let observeScope: ScopeObserver | undefined
+export function onLibraryChange(observer: ScopeObserver) {
+  observeScope = observer
+}
 export async function request<T>(
   path: string,
   library = '',
   body?: object,
   method = body ? 'POST' : 'GET',
 ): Promise<T> {
+  const invalidate = library ? observeScope?.(library) : undefined
   const headers = new Headers()
   if (library) headers.set('X-Library-Id', library)
   if (body && !(body instanceof FormData))
@@ -104,11 +119,14 @@ export async function request<T>(
     headers,
     body: body instanceof FormData ? body : JSON.stringify(body),
   })
-  if (!res.ok)
-    throw new Failure(
+  if (!res.ok) {
+    const failure = new Failure(
       res.status,
       (await res.json().catch(() => ({}))).error || '',
     )
+    if (libraryChanged(failure)) invalidate?.(failure)
+    throw failure
+  }
   return res.json()
 }
 export function photo(url: string, id: string, version = 0) {
