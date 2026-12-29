@@ -349,7 +349,8 @@ defineExpose({ dirty, save, showConflict, selected })
       >
         其他窗口已修改服装，草稿已保留。请先复制草稿，再取消修改核对最新值。
       </p>
-      <div class="row wrap">
+      <div class="row wrap draft-actions">
+        <small v-if="dirty">未保存</small>
         <button
           class="primary"
           :disabled="!ready || !dirty || conflict || missing >= 0"

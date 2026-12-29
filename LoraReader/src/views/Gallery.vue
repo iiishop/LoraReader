@@ -175,14 +175,27 @@ const ratios = new Map<string, number>()
 const slots = shallowRef<number[]>([])
 const layoutInputs = computed(() => [
   library.value,
-  masonry.value,
   density.value,
   width.value,
   rem.value,
 ])
+// Keep the measured packing on a mode round trip. Covers that decoded
+// while pinned must not move the leading column when masonry returns.
+let masonrySlots: number[] | undefined
 watch(
-  [results, layoutInputs, revision],
-  ([rows, inputs, version], [previous, oldInputs, oldVersion]) => {
+  [results, layoutInputs, revision, masonry],
+  (
+    [rows, inputs, version, mode],
+    [previous, oldInputs, oldVersion, oldMode],
+  ) => {
+    if (rows !== previous || inputs !== oldInputs || version !== oldVersion)
+      masonrySlots = undefined
+    else if (oldMode && !mode) masonrySlots = slots.value
+    else if (mode && masonrySlots) {
+      slots.value = masonrySlots
+      masonrySlots = undefined
+      return
+    }
     // A same-library rescan invalidates image URLs. Preserve only the slots
     // when the layout and model order are unchanged, and reload the pixels.
     if (
@@ -209,7 +222,7 @@ const plan = computed(() => {
     minimum.value * densities[density.value],
     gap.value,
     // Reserve a second metadata line for compact cards and heat counts.
-    3 * rem.value + 20 + (extraLine ? 1.375 * rem.value + 2 : 0),
+    3 * rem.value + 24 + (extraLine ? 1.375 * rem.value + 2 : 0),
   )
 })
 function visible(t: Tile) {

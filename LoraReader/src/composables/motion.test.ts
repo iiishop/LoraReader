@@ -17,6 +17,14 @@ const { motion, rollDigits, usePlate, flipVisible, leave } =
   await import('./motion')
 afterAll(() => vi.unstubAllGlobals())
 
+it('shares the 500ms display curve on entry and return', async () => {
+  const { detailDuration, returnDuration, detailEase } =
+    await import('./motion')
+  expect(detailDuration).toBe(0.5)
+  expect(returnDuration).toBe(detailDuration)
+  // At parameter t=.5 the cubic curve crosses x=.3125, y=.5375.
+  expect(detailEase(0.3125)).toBeCloseTo(0.5375, 2)
+})
 it('separates natural completion, kill, supersession and policy changes', () => {
   const el = { opacity: 1, clearProps: '' } as unknown as HTMLElement
   const onComplete = vi.fn(),

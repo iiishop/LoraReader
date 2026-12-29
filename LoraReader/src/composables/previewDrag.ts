@@ -59,12 +59,16 @@ export function usePreviewDrag(
             box.left + (box.width - tip.offsetWidth) / 2,
           ),
         ) + 'px'
+      const rail = el.closest('.thumbnails')?.getBoundingClientRect()
+      const top = rail
+        ? rail.top - tip.offsetHeight - 8
+        : box.bottom - tip.offsetHeight - 6
       tip.style.top =
         Math.max(
           8,
           Math.min(
             innerHeight - tip.offsetHeight - 8,
-            box.bottom - tip.offsetHeight - 6,
+            rail && top < 8 ? rail.bottom + 8 : top,
           ),
         ) + 'px'
     }

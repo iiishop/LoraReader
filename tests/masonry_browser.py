@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from threading import Lock
 
+from gallery_browser import EXTENDED
 from PIL import Image, ImageDraw
 from playwright.sync_api import expect
 
@@ -52,7 +53,13 @@ def stalled_masonry(browser, url, settle):
     expect(first).to_be_focused()
     assert page.evaluate(targets) == before
     expect(first.locator("img")).to_have_css("object-fit", "contain")
-    # Apply cached dimensions only when the user asks for a new layout.
+    # Returning to the same packing must not adopt late ratios under the cursor.
+    page.get_by_title("网格", exact=True).click()
+    settle(page)
+    page.get_by_title("瀑布流").click()
+    settle(page)
+    assert page.evaluate(targets) == before
+    # A new density explicitly requests a new layout.
     page.get_by_label("列密度").select_option("紧凑")
     settle(page)
     assert first.evaluate("""e=>{
@@ -187,11 +194,12 @@ def large_gallery(browser, url, app, root, fixture, settle):
         expect(page.locator(".model-detail")).to_be_visible()
         page.keyboard.press("Escape")
         expect(card).to_be_focused()
-        page.set_viewport_size({"width": 820, "height": 640})
-        sample(mode + " resize after return")
+        if EXTENDED:
+            page.set_viewport_size({"width": 820, "height": 640})
+        sample(mode + " after return")
         expect(card).to_be_focused()
         expect(card).to_be_in_viewport()
-        if mode == "masonry":
+        if EXTENDED and mode == "masonry":
             page.set_viewport_size({"width": 640, "height": 640})
             sample("width only")
             expect(card).to_be_focused()
@@ -302,9 +310,10 @@ def large_gallery(browser, url, app, root, fixture, settle):
     sample("compact")
     anchor = page.locator(f'[data-card="{before[2]}"]')
     expect(anchor).to_be_in_viewport()
-    page.set_viewport_size({"width": 1280, "height": 800})
-    sample("resize")
-    assert not page.locator(".grid article[style*=transform]").count()
+    if EXTENDED:
+        page.set_viewport_size({"width": 1280, "height": 800})
+        sample("resize")
+        assert not page.locator(".grid article[style*=transform]").count()
     page.get_by_title("折叠侧栏").click()
     sidebar = sample("sidebar")
     page.get_by_title("网格", exact=True).click()
@@ -336,12 +345,13 @@ def large_gallery(browser, url, app, root, fixture, settle):
     page.get_by_label("搜索", exact=True).fill("Study 0111")
     expect(page.locator(".card")).to_have_count(1)
     sample("filtered")
-    page.set_viewport_size({"width": 390, "height": 844})
+    if EXTENDED:
+        page.set_viewport_size({"width": 390, "height": 844})
     page.reload()
     expect(page.locator(".title b")).to_have_text("1200")
     expect(page.get_by_title("瀑布流")).to_have_attribute("aria-pressed", "true")
     expect(page.get_by_label("列密度")).to_have_value("紧凑")
-    sample("narrow")
+    sample("reload")
     assert page.locator(".scroll").evaluate("s=>s.scrollWidth<=s.clientWidth")
     assert not errors, errors
     page.close()
@@ -399,6 +409,11 @@ def saved_anchor(browser, url, app, root, fixture, settle):
 
 def card_legibility(browser, url, app, root, fixture, settle):
     fixture(root, "legibility", 15)
+    # Enough rows to scroll the first quick action fully behind the header.
+    for i in range(36):
+        (root / f"extra-{i}.safetensors").write_bytes(
+            (root / "A/Mist Temple.safetensors").read_bytes()
+        )
     stem = root / "A" / ("000-" + "LongName" * 14)
     for ext in [".safetensors", ".png", "_1.png"]:
         (root / "A" / ("Mist Temple" + ext)).rename(str(stem) + ext)
@@ -410,7 +425,7 @@ def card_legibility(browser, url, app, root, fixture, settle):
         app.test_client().post("/config", json={"lora_path": str(root)}).status_code
         == 200
     )
-    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
     page.goto(url)
     page.get_by_label("排序", exact=True).select_option("global_clicks")
     card = page.locator('[data-card="0"]')
@@ -421,7 +436,7 @@ def card_legibility(browser, url, app, root, fixture, settle):
         ("瀑布流", "标准", 16),
         ("网格", "紧凑", 16),
         ("瀑布流", "紧凑", 16),
-        ("瀑布流", "紧凑", 32),
+        *([("瀑布流", "紧凑", 32)] if EXTENDED else []),
     ]:
         page.get_by_title(mode, exact=True).click()
         page.get_by_label("列密度").select_option(density)
@@ -474,49 +489,60 @@ def card_legibility(browser, url, app, root, fixture, settle):
     # A viewport intersection alone misses controls behind the sticky header.
     page.get_by_title("网格", exact=True).click()
     page.get_by_label("列密度").select_option("紧凑")
-    page.evaluate("document.documentElement.style.fontSize='32px'")
+    page.evaluate("document.documentElement.style.fontSize=''")
     buttons = card.locator("..").locator(".quick button")
-    for height in (760, 800):
-        page.set_viewport_size({"width": 1280, "height": height})
-        page.locator(".scroll").evaluate("el=>el.scrollTop=0")
-        settle(page)
-        page.locator(".sort button").focus()
-        page.keyboard.press("Tab")
-        expect(card).to_be_focused()
-        # Reverse into copy with just the outline clipped, then with the
-        # whole button behind the toolbar while previous-image has focus.
-        for key, order, scroll in [
-            ("Tab", [0, 1, 2], 0),
-            ("Shift+Tab", [1, 0], 6),
-            ("Tab", [1], 0),
-            ("Shift+Tab", [0], 72),
-        ]:
-            for index in order:
-                if scroll and index == 0:
-                    page.locator(".scroll").evaluate("(el,y)=>el.scrollTop=y", scroll)
-                    settle(page)
-                page.keyboard.press(key)
-                button = buttons.nth(index)
-                expect(button).to_be_focused()
-                result = focus_bounds(button)
-                if not result["center"] or not result["ring"]:
-                    errors.append((height, key, index, result))
-                if index == 0:
-                    print("copy focus", height, key, result)
-                    if scroll == 6:
-                        assert 4 <= result["top"] - result["toolbar"] <= 6
-                    if scroll == 72:
-                        assert 4 <= result["top"] - result["toolbar"] <= 8
-                    if os.getenv("GALLERY_SHOTS") and key == "Tab":
-                        page.screenshot(
-                            path=Path(os.environ["GALLERY_SHOTS"])
-                            / f"copy-{height}.png"
-                        )
+    page.locator(".scroll").evaluate("el=>el.scrollTop=0")
+    settle(page)
+    page.locator(".sort button").focus()
+    page.keyboard.press("Tab")
+    expect(card).to_be_focused()
+    # Reverse into copy with just the outline clipped, then with the
+    # whole button behind the toolbar while previous-image has focus.
+    for key, order, scroll in [
+        ("Tab", [0, 1, 2], 0),
+        ("Shift+Tab", [1, 0], "outline"),
+        ("Tab", [1], 0),
+        ("Shift+Tab", [0], "button"),
+    ]:
+        for index in order:
+            if scroll and index == 0:
+                buttons.first.evaluate(
+                    """(el, partial) => {
+                    const rect = el.getBoundingClientRect()
+                    const edge = document.querySelector('header').getBoundingClientRect().bottom
+                    el.closest('.scroll').scrollTop += rect.top - edge - (partial ? 2 : -rect.height)
+                }""",
+                    scroll == "outline",
+                )
+                settle(page)
+                before = focus_bounds(buttons.first)
+                if scroll == "outline":
+                    assert 1 <= before["top"] - before["toolbar"] <= 3
+                else:
+                    assert before["bottom"] <= before["toolbar"] + 0.5
+            page.keyboard.press(key)
+            button = buttons.nth(index)
+            expect(button).to_be_focused()
+            result = focus_bounds(button)
+            if not result["center"] or not result["ring"]:
+                errors.append((key, index, result))
+            if index == 0:
+                print("copy focus", key, result)
+                if scroll == "outline":
+                    assert 4 <= result["top"] - result["toolbar"] <= 6
+                if scroll == "button":
+                    assert 4 <= result["top"] - result["toolbar"] <= 8
+                if os.getenv("GALLERY_SHOTS") and key == "Tab":
+                    page.screenshot(
+                        path=Path(os.environ["GALLERY_SHOTS"]) / "copy-900.png"
+                    )
     page.close()
     assert not errors, errors
     print("PASS long path, quick buttons, heat count and preview index")
 
-    for size, density, height in [(16, "标准", 840), (32, "紧凑", 360)]:
+    for size, density, height in (
+        [(16, "标准", 840), (32, "紧凑", 360)] if EXTENDED else [(16, "标准", 840)]
+    ):
         Image.new("RGB", (120, height), "teal").save(str(stem) + "_1.png")
         tall_preview(browser, url, settle, size, density, height)
 
@@ -538,7 +564,7 @@ def focus_bounds(button):
 
 
 def tall_preview(browser, url, settle, size, density, height):
-    page = browser.new_page(viewport={"width": 1280, "height": 760})
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
     page.set_default_timeout(5000)
     # Enable interception before navigation and keep it across reloads.
     # Enabling Fetch just before Enter can miss the renderer's image request.

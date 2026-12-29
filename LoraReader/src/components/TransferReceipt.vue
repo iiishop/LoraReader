@@ -16,8 +16,27 @@ let detach: (() => void) | undefined
 onMounted(() => {
   const bar = root.value!
   const dialog = bar.closest('dialog')!
-  // Chromium can consider a partially covered button already in view.
-  // Account for the sticky bar even when native focus scrolling did nothing.
+  // Keep the receipt in the modal's top layer but outside its scroll flow.
+  function place() {
+    const box = dialog.getBoundingClientRect()
+    const below = innerHeight - box.bottom
+    const above = box.top > below
+    const gap = Math.max(box.top, below)
+    bar.classList.toggle('detached', gap >= 80)
+    if (gap < 80) {
+      bar.removeAttribute('style')
+      return
+    }
+    bar.style.left = box.left + 'px'
+    bar.style.width = box.width + 'px'
+    bar.style.maxHeight = gap - 24 + 'px'
+    bar.style.top = above ? 'auto' : box.bottom + 8 + 'px'
+    bar.style.bottom = above ? innerHeight - box.top + 8 + 'px' : 'auto'
+  }
+  place()
+  const position = new MutationObserver(place)
+  position.observe(dialog, { attributes: true, attributeFilter: ['style'] })
+  window.addEventListener('resize', place)
   function reveal() {
     const el = document.activeElement
     if (
@@ -29,16 +48,24 @@ onMounted(() => {
     )
       return
     const bottom = el.getBoundingClientRect().bottom
-    const overlap = bottom + 8 - bar.getBoundingClientRect().top
+    const limit = bar.classList.contains('detached')
+      ? dialog.getBoundingClientRect().bottom
+      : bar.getBoundingClientRect().top
+    const overlap = bottom + 8 - limit
     if (overlap > 0) dialog.scrollTop += Math.ceil(overlap)
   }
   const observer = new ResizeObserver(() => {
-    dialog.style.setProperty('--receipt-height', bar.offsetHeight + 'px')
+    dialog.style.setProperty(
+      '--receipt-height',
+      bar.classList.contains('detached') ? '0px' : bar.offsetHeight + 'px',
+    )
     reveal()
   })
   observer.observe(bar)
   dialog.addEventListener('focusin', reveal)
   detach = () => {
+    position.disconnect()
+    window.removeEventListener('resize', place)
     observer.disconnect()
     dialog.removeEventListener('focusin', reveal)
     dialog.style.removeProperty('--receipt-height')

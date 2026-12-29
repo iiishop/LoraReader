@@ -22,7 +22,7 @@ import {
   exitAt,
 } from '../composables/motion'
 import { useLatest } from '../composables/latest'
-import Badge, { style } from '../components/Badge.vue'
+import Badge from '../components/Badge.vue'
 
 const emit = defineEmits<{ repair: [asset: Asset, field: string] }>()
 const { data: snapshot, load, clear, error, loading } = useLatest<Health>()
@@ -197,7 +197,7 @@ function filter(name: string) {
               :style="{
                 transform: 'scaleX(' + (total ? n / total : 0) + ')',
                 transition: !total ? 'none' : undefined,
-                background: style(name).color,
+                background: 'var(--muted)',
               }"
             />
           </i>

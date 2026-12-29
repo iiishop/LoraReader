@@ -117,9 +117,23 @@ def run(page, root, url):
     expect(page.locator(".grab-tip")).to_be_visible()
     page.evaluate("navigator.clipboard.writeText('unchanged')")
     start()
+
+    def check_target(card):
+        expect(card).to_have_css("border-top-style", "dashed")
+        expect(card).to_have_css("border-top-color", "rgb(255, 255, 255)")
+        expect(card).to_have_css("background-color", "rgb(29, 29, 31)")
+
+    check_target(page.locator(CENTER))
     shot("01-drag")
     aim(4)
     expect(hint).to_contain_text("松开归入 4 · 银杏 · 设为封面")
+    target = page.locator(CENTER)
+    expect(target).to_have_css("border-top-color", "rgb(0, 113, 227)")
+    expect(target.locator("strong")).to_have_css("background-color", "rgb(0, 113, 227)")
+    expect(target.locator("strong")).to_have_css("color", "rgb(255, 255, 255)")
+    expect(page.locator(".fan-card.above strong").first).to_have_css("top", "0px")
+    expect(target.locator("strong")).to_have_css("height", "40px")
+    expect(page.locator(".fan-card.hit")).to_have_count(1)
     shot("02-hit")
     held = []
     page.route(API, held.append, times=1)
@@ -136,8 +150,29 @@ def run(page, root, url):
     expect(page.locator(".transfer-receipt")).to_contain_text("已设封面")
     settle(page)
     shot("03-saved")
+
+    def mouse_targets(click=False):
+        for name in ("Cloud Cloud", "cape cape"):
+            control = button(page, name)
+            assert control.evaluate("""el=>{
+                const r=el.getBoundingClientRect()
+                return [4,r.height/2,r.height-4].every(dy=>
+                    el.contains(document.elementFromPoint(r.left+r.width/2,r.top+dy)))
+            }"""), name
+            if click:
+                mouse.click(*point(control))
+                expect(control).to_contain_text("已复制")
+                assert (
+                    page.evaluate("navigator.clipboard.readText()") == name.split()[0]
+                )
+        assert receipt.evaluate("""el=>{
+            const r=el.getBoundingClientRect(), d=el.closest('dialog').getBoundingClientRect()
+            return r.top>=0 && r.bottom<=innerHeight && (r.bottom<=d.top || r.top>=d.bottom)
+        }""")
+
     # Follow the real tab order without letting locator.click() reveal controls.
     receipt = page.locator(".transfer-receipt")
+    mouse_targets()
     assert not receipt.locator(":focus").count()
     visited = set()
     covered = []
@@ -147,12 +182,13 @@ def run(page, root, url):
             const el = document.activeElement
             const receipt = document.querySelector('.transfer-receipt')
             const box = el.getBoundingClientRect()
-            const edge = receipt.getBoundingClientRect().top
+            const bar = receipt.getBoundingClientRect()
             const style = getComputedStyle(el)
-            const bottom = box.bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+            const edge = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+            const overlaps = box.bottom + edge > bar.top && box.top - edge < bar.bottom &&
+                box.left - edge < bar.right && box.right + edge > bar.left
             return [el.getAttribute('aria-label') || el.textContent.trim(),
-                    !el.closest('.costume-fan,.transfer-receipt') && bottom > edge,
-                    bottom, edge]
+                    !receipt.contains(el) && overlaps, box.bottom + edge, bar.top]
         }""")
         name, hidden, *_ = state
         if hidden:
@@ -177,6 +213,34 @@ def run(page, root, url):
     current(main.name)
     settle(page)
     shot("04-undo")
+    # Reproduce the pointer path from the full model rail without Tab scrolling.
+    page.locator(".close-detail").click()
+    open_detail()
+    button(page, "全部").click()
+    thumb = page.get_by_title(shared, exact=True)
+    thumb.hover()
+    tip = page.locator(".grab-tip")
+    expect(tip).to_be_visible()
+    assert tip.evaluate("""el=>el.getBoundingClientRect().bottom <=
+        document.querySelector('.thumbnails').getBoundingClientRect().top""")
+    thumb.click()
+    fan = page.locator(".costume-fan").element_handle()
+    settle(page)
+    start()
+    aim(7)
+    release()
+    expect(button(page, "撤销")).to_be_visible()
+    mouse_targets(click=True)
+    undo()
+    mouse_targets(click=True)
+    page.evaluate("navigator.clipboard.writeText('unchanged')")
+    button(receipt, "关闭提示").click()
+    expect(receipt).to_have_count(0)
+    expect(hero).to_be_visible()
+    page.get_by_title(main.name, exact=True).click()
+    button(page, "未归类").click()
+    current(main.name)
+    print("PASS mouse copy targets after save/undo, dismiss, thumbnail tooltip")
     start()
     aim(4)
     release()
@@ -237,6 +301,7 @@ def run(page, root, url):
     start()
     mouse.move(*point(button(page, "下一套")))
     expect(page.locator(CENTER)).to_have_text("7 · 夜幕 · 0")
+    check_target(page.locator(CENTER))
     aim(7)
     expect(hint).to_contain_text("设为封面")
     release()
@@ -286,6 +351,8 @@ def run(page, root, url):
     page.keyboard.press("Escape")
     mouse.up()
     expect(page.locator(".viewing-costume")).to_be_visible()
+    expect(page.locator(".fan-card.hit, .costume-fan.sorting")).to_have_count(0)
+    expect(page.locator(CENTER)).to_have_css("border-top-style", "solid")
     page.keyboard.press("Escape")
     settle(page)
     start()
@@ -386,13 +453,22 @@ def run(page, root, url):
        e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
     settle(page)
     assert not uploads
-    with page.expect_response("**/upload-preview") as upload:
+    scans = []
+    page.route("**/scan-all-loras", scans.append, times=1)
+    with (
+        page.expect_request("**/scan-all-loras"),
+        page.expect_response("**/upload-preview") as upload,
+    ):
         hero.evaluate("""async e=>{const d=new DataTransfer()
           const blob=await (await fetch(e.querySelector('img').src)).blob()
           d.items.add(new File([blob],'new.png',{type:'image/png'}))
           e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
     assert upload.value.ok and len(uploads) == 1 and not errors, errors
-    print("PASS external Files only")
+    close = page.get_by_title("关闭详情")
+    expect(close).to_be_disabled()
+    scans.pop().continue_()
+    expect(close).to_be_enabled()
+    print("PASS external Files only and close guard during upload readback")
     settle(page)
     for index in [None, 8, 0]:
         page.get_by_title("关闭详情").click()

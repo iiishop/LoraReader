@@ -58,7 +58,7 @@
 .line button[aria-pressed='true'] {
   color: var(--accent);
   border-color: currentColor;
-  background: #382e20;
+  background: var(--panel);
 }
 .findings {
   max-height: calc(100dvh - 240px);
@@ -153,7 +153,7 @@
   object-fit: cover;
 }
 .risk {
-  color: #ffcd7c;
+  color: var(--ink);
 }
 .recipe-drawer {
   width: 1000px;
@@ -304,7 +304,7 @@
   visibility: hidden;
 }
 .output .copy:has(small) {
-  color: #88dcc4;
+  color: var(--ink);
   background: var(--control);
 }
 .output .copy small {
@@ -336,8 +336,8 @@
   right: 4px;
   min-width: 32px;
   min-height: 32px;
-  background: #121416ed;
-  color: #ffa5a5;
+  background: var(--panel);
+  color: var(--ink);
 }
 @media (hover: hover) and (pointer: fine) {
   .effects-grid > div:not(:hover, :focus-within) .tile-delete {
@@ -374,7 +374,7 @@
   top: 3px;
   left: 3px;
   background: var(--accent);
-  color: #121416;
+  color: white;
   padding: 1px 6px;
   border-radius: 4px;
 }
@@ -419,7 +419,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #060709;
+  background: #000;
   touch-action: pan-y;
 }
 .pair.zoomed {
@@ -550,7 +550,7 @@
   border: 0;
 }
 .weight input[aria-invalid='true'] {
-  border-color: #ffa5a5;
+  border-color: var(--alert);
 }
 
 .recipe-card[aria-expanded='true'] {

@@ -593,7 +593,7 @@ def check_motion(browser, root, state):
         )
     )
     with serve(state) as url:
-        page = browser.new_page(viewport={"width": 1280, "height": 760})
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.set_default_timeout(5000)
         page.goto(url)
         choose(page, root)
@@ -636,8 +636,19 @@ def check_motion(browser, root, state):
         moved("swap-move")
         expect(page.locator(".strip .on")).to_contain_text("主图")
         expect(button(page, "管理服装")).to_be_enabled()
+        # The leaving panel still occupies space after the save unlocks.
+        # Establish a visible source ring before measuring a separate motion.
+        expect(
+            page.locator(".model-detail .swap-move, .model-detail .reveal-leave-active")
+        ).to_have_count(0)
+        first = button(page, "服装图 1")
+        expect(first).to_have_attribute("aria-pressed", "true")
+        first.scroll_into_view_if_needed()
+        expect(first).to_be_in_viewport(ratio=1)
         page.evaluate("moves.length=0")
-        button(page, "服装图 2").click()
+        second = button(page, "服装图 2")
+        second.click()
+        expect(second).to_have_attribute("aria-pressed", "true")
         moved("thumbnail-ring")
         button(page, "2 · B").click()
         moved("outfit-plate")
