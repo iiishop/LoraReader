@@ -42,6 +42,8 @@ def identify(meta, keys):
         "notes",
     ):
         value = str(meta.get(field, "")).lower()
+        if not value:
+            continue
         for label, pattern in MODELS.items():
             if re.search(pattern, value):
                 candidate = {

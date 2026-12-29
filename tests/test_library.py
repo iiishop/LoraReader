@@ -1253,3 +1253,83 @@ def test_config_rejects_non_string_preconditions(library, invalid):
         )
         assert result.status_code == 400
     assert client.get("/config").json == before
+
+
+def test_scan_stats_only_models_and_builds_each_cover_once(library, monkeypatch):
+    from pathlib import Path
+
+    from lora_reader import index
+
+    root, _, client = library
+    (root / "unrelated.bin").touch()
+    (root / "fox.png").touch()
+    (root / "fox_1.webp").touch()
+    stat = Path.stat
+    url = index.preview_url
+    calls = []
+
+    def track(path, *args, **kwargs):
+        assert path.name != "unrelated.bin"
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", track)
+    monkeypatch.setattr(
+        index,
+        "preview_url",
+        lambda folder, name: calls.append(name) or url(folder, name),
+    )
+    item = scan(client)[0]
+    assert calls == ["fox.png", "fox_1.webp"]
+    assert item["preview_path"] == item["covers"][0]
+    (root / "fox.png").unlink()
+    assert scan(client)[0]["covers"] == item["covers"][1:]
+
+
+def test_scan_sidecar_same_signature(library):
+    import os
+
+    root, _, client = library
+    side = root / "fox.json"
+    original = side.stat()
+    assert len(scan(client, q="old")) == 1
+    side.write_bytes(side.read_bytes().replace(b"old", b"new"))
+    os.utime(side, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert not scan(client, q="old")
+    assert scan(client, q="new")[0]["config"]["activation_text"] == "new"
+
+
+def test_scan_sidecar_link_swap(library, monkeypatch):
+    from lora_reader import index
+
+    root, state, _ = library
+    original = index.prepare_all
+
+    def swap(jobs):
+        side = root / "fox.json"
+        side.unlink()
+        side.symlink_to(state / "config.json")
+        return original(jobs)
+
+    monkeypatch.setattr(index, "prepare_all", swap)
+    with pytest.raises(OSError):
+        index.scan(root, state, {})
+
+
+def test_scan_resolves_shared_sidecar_directory_once(library, monkeypatch):
+    import os
+    from pathlib import Path
+
+    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        pytest.skip("No directory-relative open")
+    root, _, client = library
+    for i in range(10):
+        model(root / f"{i}.safetensors")
+        (root / f"{i}.json").write_text('{"notes": "sample"}')
+    resolve = Path.resolve
+
+    def check(path, *a, **kw):
+        assert path.suffix != ".json"
+        return resolve(path, *a, **kw)
+
+    monkeypatch.setattr(Path, "resolve", check)
+    assert len(scan(client, q="sample")) == 10

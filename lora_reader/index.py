@@ -7,14 +7,15 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from stat import S_ISREG
 
 from werkzeug.exceptions import BadRequest
 
-from .files import ALIASES, directory, images, load, preview_url
+from .files import ALIASES, IMAGES, decode_object, directory, images, load, preview_url
 from .safetensors_meta import identify, read_header
 
 
@@ -52,9 +53,48 @@ def parse(path):
         return invalid_header()
 
 
-def sidecar(path, meta):
+@contextmanager
+def sidecar_directory(folder):
+    # Pin each component without following links, even if an ancestor was
+    # replaced after discovery. Keep only one directory open per worker.
+    if (
+        not folder.is_absolute()
+        or os.open not in os.supports_dir_fd
+        or not hasattr(os, "O_NOFOLLOW")
+        or not hasattr(os, "O_DIRECTORY")
+    ):
+        yield None
+        return
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
+    fd = os.open(folder.anchor, flags)
     try:
-        config = load(path, {}) if path else {}
+        for part in folder.parts[1:]:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_sidecar(path, directory_fd):
+    if directory_fd is None:
+        if path.resolve() != path:
+            raise OSError("Sidecar path changed during scan")
+        return load(path, {})
+
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+
+    with open(path.name, encoding="utf-8-sig", opener=opener) as stream:
+        if not S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError("Sidecar is no longer a regular file")
+        return decode_object(stream.read())
+
+
+def sidecar(path, meta, directory_fd=None):
+    try:
+        config = read_sidecar(path, directory_fd) if path else {}
         validate_text(config)
     except (ValueError, RecursionError):
         return {"error": "invalid_sidecar"}
@@ -111,7 +151,7 @@ def search_values(value):
         yield str(value)
 
 
-def prepare(job):
+def prepare(job, directory_fd=None):
     path, rel, stat = job.path, job.rel, job.stat
     if job.changed:
         if path.resolve() != path:
@@ -127,9 +167,7 @@ def prepare(job):
         except UnicodeEncodeError:
             meta, digest = invalid_header()
             raw = json.dumps(meta)
-    if job.side and job.side.resolve() != job.side:
-        raise OSError("Sidecar path changed during scan")
-    config = sidecar(job.side, meta)
+    config = sidecar(job.side, meta, directory_fd)
     auto = {key: meta[key] for key in ("base_model", "model_info", "confidence")}
     if isinstance(config.get("base_model"), str) and config["base_model"]:
         meta.update(
@@ -155,6 +193,7 @@ def prepare(job):
     ).casefold()
 
     relative, pics = rel.rpartition("/")[0], job.pics
+    covers = [preview_url(relative, n) for n in pics]
     item = {
         "name": path.name,
         "base_name": path.stem,
@@ -167,15 +206,24 @@ def prepare(job):
         "has_config": job.side is not None,
         "has_preview": bool(pics),
         "automatic": auto,
-        "covers": [preview_url(relative, n) for n in pics],
-        "preview_path": preview_url(relative, pics[0]) if pics else None,
+        "covers": covers,
+        "preview_path": covers[0] if covers else None,
         "header_hash": digest,
     }
     return job, item, raw, body
 
 
 def prepare_batch(jobs):
-    return [prepare(job) for job in jobs]
+    ready = []
+    for folder, group in groupby(
+        jobs, lambda job: job.side.parent if job.side else None
+    ):
+        if folder is None:
+            ready.extend(map(prepare, group))
+        else:
+            with sidecar_directory(folder) as fd:
+                ready.extend(prepare(job, fd) for job in group)
+    return ready
 
 
 def prepare_all(jobs):
@@ -183,7 +231,7 @@ def prepare_all(jobs):
     pending = [job for job in jobs if job.changed]
     pending.extend(job for job in jobs if not job.changed and job.side)
     if len(pending) <= 1:
-        return map(prepare, jobs)
+        return prepare_batch(jobs)
     # Stripe the flattened library across a bounded number of futures.
     workers = min(MAX_WORKERS, len(pending))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -209,38 +257,43 @@ def synchronize(db, root, state, args, folder, directories):
     jobs = []
     results = {}
 
-    def fail(exc):
-        raise exc
-
-    for current, dirs, names in os.walk(root, onerror=fail):
-        here = Path(current)
-        dirs[:] = [
-            d
-            for d in dirs
-            if d.lower() != "loracombine"
-            and not (here / d).is_symlink()
-            and (here / d).resolve() == here / d
-        ]
-        files = {
-            n: info for n in names if S_ISREG((info := (here / n).lstat()).st_mode)
-        }
-        previews = images(files.keys())
-        relative = here.relative_to(root).as_posix() if here != root else ""
+    force = args.get("force") in ("1", "true")
+    pending = [(root, "")]
+    while pending:
+        here, relative = pending.pop()
+        prefix = relative + "/" if relative else ""
         if directories is not None:
             directories.add(relative)
-        for name, stat in files.items():
-            if not name.endswith(".safetensors"):
-                continue
+        files = set()
+        models = {}
+        with os.scandir(here) as entries:
+            for entry in entries:
+                name = entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    child = here / name
+                    if name.lower() != "loracombine" and child.resolve() == child:
+                        pending.append((child, prefix + name))
+                elif entry.is_file(follow_symlinks=False):
+                    if name.endswith(".safetensors"):
+                        info = entry.stat(follow_symlinks=False)
+                        if not S_ISREG(info.st_mode):
+                            continue
+                        models[name] = info
+                    elif (
+                        not name.endswith(".json")
+                        and "." + name.rpartition(".")[2].lower() not in IMAGES
+                    ):
+                        continue
+                    files.add(name)
+        previews = images(files)
+        for name, stat in models.items():
             path = here / name
-            rel = path.relative_to(root).as_posix()
+            rel = prefix + name
             signature = (stat.st_mtime_ns, stat.st_size)
             old = cache.pop(rel, None)
-            changed = (
-                not old or old[2:4] != signature or args.get("force") in ("1", "true")
-            )
-            side = path.with_suffix(".json")
-            if side.name not in files:
-                side = None
+            changed = not old or old[2:4] != signature or force
+            side_name = path.stem + ".json"
+            side = here / side_name if side_name in files else None
             jobs.append(
                 ScanJob(
                     path, rel, stat, side, old, changed, previews.get(path.stem, [])
