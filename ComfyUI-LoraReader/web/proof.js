@@ -20,11 +20,12 @@ function button(text, fn, cls = "") {
   const b = el("button", text, cls);
   b.type = "button";
   b.onclick = async () => {
+    const modal = b.closest("dialog.lr-proof");
     b.disabled = true;
     try {
       await fn();
     } catch (error) {
-      alert(error.message);
+      if (!modal || modal.open) alert(error.message);
     } finally {
       b.disabled = false;
     }
@@ -55,17 +56,15 @@ async function request(route, params = {}, post = false) {
 const post = (route, data) => request(route, data, true);
 const short = (name) => name.replace(/\.safetensors$/i, "");
 const weight = (r) => "M " + r.effective_m + "　C " + r.effective_c;
-// Register before a gallery opens and installs its capture listener. A
-// handler on the child dialog alone would run after the gallery discarded its draft.
+// Register before the gallery installs its window capture listener. Disabling a
+// button or rebuilding the list can move focus to BODY. Leave the native close
+// request to the browser, which knows the topmost modal even without focus.
 window.addEventListener(
   "keydown",
   (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
-    const modal = event.target.closest?.("dialog.lr-proof[open]");
-    if (!modal) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    modal.close();
+    if (document.querySelector("dialog.lr-proof:modal"))
+      event.stopImmediatePropagation();
   },
   true,
 );
@@ -120,13 +119,13 @@ function details(title, value) {
   );
   return fold;
 }
-function remember(record, row) {
+function remember(record, row, dialog) {
   return button("在这个底模上记住", async () => {
     await post("weight-memory", {
       proof_id: record.proof_id,
       lora_sha256: row.sha256,
     });
-    alert("已记住 " + short(row.name) + " · " + weight(row));
+    if (dialog.open) alert("已记住 " + short(row.name) + " · " + weight(row));
   });
 }
 function showResults(message) {
@@ -192,7 +191,7 @@ function showResults(message) {
         for (const row of record.applied_rows) {
           body.append(el("p", short(row.name) + "　" + weight(row)));
           if (card.archived && record.ckpt_sha256 && !row.schedule_active)
-            body.append(remember(record, row));
+            body.append(remember(record, row, d));
         }
         body.append(details("查看执行记录", record), collect);
       })
@@ -477,7 +476,7 @@ function inspect(file, context, { record, level, unknown, workflow, layered }) {
     d.append(fold);
   }
 }
-async function history(context, sha) {
+function history(context, sha) {
   const d = panel(
     "我用它画过　·　" + short(context.name),
     "仅显示已核对支路的本机留片。星标只保存在本机。" + privacy,
@@ -498,6 +497,7 @@ async function history(context, sha) {
   d.append(tools, list);
   let seq = 0;
   async function load(offset = 0) {
+    if (!d.open) return;
     const version = ++seq;
     const data = await request("history", {
       lora_sha256: sha,
@@ -522,7 +522,14 @@ async function history(context, sha) {
       const article = el("article"),
         img = el("img"),
         body = el("div");
-      img.alt = "原图已移动，请重绑";
+      img.alt =
+        short(row.name ?? context.name) +
+        " · " +
+        (item.ckpt_name ?? "底模未知") +
+        " 成片";
+      img.onerror = () => {
+        img.alt = "缩略图不可用，请核对原图或重绑";
+      };
       img.loading = "lazy";
       img.src = api.apiURL(
         prefix + "thumbnail?" + new URLSearchParams({ proof_id }),
@@ -552,7 +559,7 @@ async function history(context, sha) {
         }),
       );
       if (item.ckpt_sha256 && !row.schedule_active)
-        body.append(remember(item, row));
+        body.append(remember(item, row, d));
       if (item.snapshot.rows.some((r) => r.role === "style"))
         body.append(
           button("只恢复画风", () => restore(context, item, "style", d)),
@@ -567,20 +574,25 @@ async function history(context, sha) {
     if (data.items.length === 50)
       list.append(button("下一页", () => load(offset + 50)));
   }
-  select.onchange = toggle.onchange = () =>
-    load().catch((e) => alert(e.message));
+  function refresh() {
+    load().catch((e) => {
+      if (d.open) alert(e.message);
+    });
+  }
+  select.onchange = toggle.onchange = refresh;
   enabled.onchange = async () => {
     enabled.disabled = true;
     try {
       await post("history", { enabled: enabled.checked });
     } catch (e) {
       enabled.checked = !enabled.checked;
-      alert(e.message);
+      if (d.open) alert(e.message);
     } finally {
       enabled.disabled = false;
     }
   };
-  await load();
+  // Release the opener immediately so it can regain focus during a slow read.
+  refresh();
 }
 window.addEventListener("lorareader:gallery-detail", ({ detail }) => {
   const { container, node, name } = detail,
@@ -624,7 +636,7 @@ window.addEventListener("lorareader:gallery-detail", ({ detail }) => {
       const revision = ++selection;
       const sha = await identity(name);
       if (revision === selection && container.isConnected)
-        await history(context, sha);
+        history(context, sha);
     },
     "action",
   );
