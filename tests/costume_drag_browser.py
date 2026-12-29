@@ -1,0 +1,331 @@
+"""Real pointer, sidecar and recovery checks against the production build."""
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from costumes_browser import serve
+from gallery_browser import button, choose, settle
+from playwright.sync_api import expect, sync_playwright
+from ui_baseline import CENTER, DESKTOP, SOURCE, THUMBS, seed
+
+API = "**/costume-preview"
+
+
+def point(locator):
+    box = locator.bounding_box()
+    return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+
+
+def run(page, root, url):
+    seed(root)
+    side = root / "A/Mist Temple.json"
+    main = side.with_suffix(".png")
+    shared = "Mist Temple_1.png"
+    record = json.loads(side.read_text())
+    rows = record["costumes"]
+    for i, row in enumerate(rows):
+        row["previews"] = [
+            [shared],
+            [shared],
+            [shared, "Mist Temple_2.png"],
+            [],
+            [],
+            [],
+            ["gone.png"],
+        ][i]
+        row["main_preview_index"] = 0
+    rows[0]["legacy"] = 42
+    side.write_text(json.dumps(record))
+
+    def read():
+        return json.loads(side.read_text(encoding="utf8"))["costumes"]
+
+    def images():
+        return {p.name: p.read_bytes() for p in main.parent.glob("Mist*.png")}
+
+    originals = images()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on(
+        "console",
+        lambda m: (
+            errors.append(m.text) if m.type == "error" and "Error:" in m.text else None
+        ),
+    )
+    page.set_default_timeout(5000)
+    page.goto(url)
+    choose(page, root)
+
+    def open_detail():
+        page.locator(".scroll").evaluate("el=>el.scrollTop=el.scrollHeight")
+        page.locator(SOURCE).click()
+        expect(page.locator(CENTER)).to_be_visible()
+        settle(page)
+
+    open_detail()
+    hero = page.locator(".hero")
+    fan = page.locator(".costume-fan").element_handle()
+    ghost = page.locator(".preview-ghost")
+    hint = page.locator(".transfer-hint")
+    mouse = page.mouse
+
+    def shot(name):
+        if folder := os.getenv("DRAG_SHOTS"):
+            page.screenshot(path=Path(folder) / (name + ".png"))
+
+    def start(source=hero):
+        source.scroll_into_view_if_needed()
+        x, y = point(source)
+        mouse.move(x, y)
+        mouse.down()
+        mouse.move(x + 6, y)
+        expect(ghost).to_be_hidden()
+        mouse.move(x + 7, y)
+        expect(ghost).to_be_visible()
+
+    def aim(n):
+        center = int(page.locator(CENTER).get_attribute("data-index"))
+        if center != n - 1:
+            mouse.wheel(0, (n - 1 - center) * 32)
+        card = page.locator(f'.fan-card[data-index="{n - 1}"][aria-current=true]')
+        expect(card).to_be_visible()
+        mouse.move(*point(card))
+        expect(card).to_have_class(re.compile(r"\bhit\b"))
+
+    def release(status=200):
+        with page.expect_response(API) as r:
+            mouse.up()
+        assert r.value.status == status, r.value.text()
+        expect(ghost).to_be_hidden()
+        return r.value.json()
+
+    def undo():
+        button(page, "撤销").click()
+        expect(page.locator(".transfer-receipt")).to_contain_text("已撤销")
+        assert read() == rows and fan.evaluate("e=>e.isConnected")
+
+    def current(name):
+        expect(hero.locator("img")).to_have_attribute("alt", name)
+
+    current(main.name)
+    expect(button(page, "未归类")).to_have_attribute("aria-pressed", "true")
+    hero.hover()
+    expect(page.locator(".grab-tip")).to_be_visible()
+    page.evaluate("navigator.clipboard.writeText('unchanged')")
+    start()
+    shot("01-drag")
+    aim(4)
+    expect(hint).to_contain_text("松开归入 4 · 银杏 · 设为封面")
+    shot("02-hit")
+    held = []
+    page.route(API, held.append, times=1)
+    with page.expect_request(API):
+        mouse.up()
+    expect(page.locator(".transfer-receipt")).to_contain_text("正在保存到 4")
+    expect(button(page, "管理服装")).to_be_disabled()
+    current(main.name)
+    assert read() == rows
+    held.pop().continue_()
+    current("Mist Temple_3.png")
+    expect(page.locator(CENTER)).to_have_text("银杏")
+    assert read()[3]["previews"] == [main.name]
+    expect(page.locator(".transfer-receipt")).to_contain_text("已设封面")
+    settle(page)
+    shot("03-saved")
+    undo()
+    current(main.name)
+    settle(page)
+    shot("04-undo")
+    start()
+    aim(4)
+    page.locator(".model-detail").evaluate("d=>d.releasePointerCapture(1)")
+    mouse.move(4, 4)
+    expect(ghost).to_be_hidden()
+    mouse.up()
+    expect(hero).to_be_visible()
+    assert read() == rows
+    for event in ("blur", "resize"):
+        start()
+        aim(4)
+        page.evaluate("name=>window.dispatchEvent(new Event(name))", event)
+        expect(ghost).to_be_hidden()
+        mouse.up()
+        expect(hero).to_be_visible()
+        assert read() == rows
+    assert page.evaluate("navigator.clipboard.readText()") == "unchanged"
+    start()
+    mouse.move(*point(button(page, "下一套")))
+    expect(page.locator(CENTER)).to_have_text("7 · 夜幕 · 0")
+    aim(7)
+    release()
+    assert read()[6]["main_preview_index"] == 1 and read()[6]["previews"] == [
+        "gone.png",
+        main.name,
+    ]
+    undo()
+    start(page.locator(THUMBS).nth(1))
+    aim(3)
+    release()
+    current(main.name)
+    undo()
+    button(page, "全部").click()
+    start(page.get_by_title(shared, exact=True))
+    aim(1)
+    assert not release()["changed"]
+    expect(page.locator(".transfer-receipt")).to_contain_text("归属未变")
+    start(page.get_by_title(shared, exact=True))
+    aim(4)
+    expect(hint).to_contain_text("保留原归属")
+    release()
+    assert read()[:3] == rows[:3]
+    undo()
+    start(page.get_by_alt_text("服装预览"))
+    aim(1)
+    assert not release()["changed"] and read() == rows
+    start(page.get_by_alt_text("服装预览"))
+    aim(2)
+    expect(hint).to_contain_text("仅移出 1 · 晨雾")
+    release()
+    assert not read()[0]["previews"] and read()[1:] == rows[1:]
+    undo()
+    page.locator(CENTER).click()
+    settle(page)
+    start()
+    aim(4)
+    shot("05-move")
+    release()
+    expect(hero).to_have_text("未绑定预览")
+    assert read()[1:3] == rows[1:3] and read()[3]["previews"] == [shared]
+    undo()
+    current(shared)
+    start(button(page, "服装图 1"))
+    aim(7)
+    page.keyboard.press("Escape")
+    mouse.up()
+    expect(page.locator(".viewing-costume")).to_be_visible()
+    page.keyboard.press("Escape")
+    settle(page)
+    start()
+    mouse.move(4, 4)
+    mouse.up()
+    expect(hero).to_be_visible()
+    assert read() == rows
+    x, y = point(page.locator(CENTER))
+    mouse.move(x, y)
+    mouse.down()
+    mouse.move(x + 80, y)
+    mouse.up()
+    settle(page)
+    assert page.evaluate("navigator.clipboard.readText()") == "cape, silk 0"
+    assert read() == rows and images() == originals
+    print("PASS assign, wheel, hover, legacy cover, shared moves, undo, cancel, copy")
+    page.route(
+        API, lambda route: route.fulfill(status=422, json={"error": "invalid"}), times=1
+    )
+    start()
+    aim(4)
+    release(422)
+    expect(page.locator(".transfer-receipt")).to_contain_text("未保存")
+    assert read() == rows
+    button(page, "重试").click()
+    expect(button(page, "撤销")).to_be_visible()
+    undo()
+    page.route(API, lambda route: route.abort(), times=1)
+    start()
+    aim(4)
+    mouse.up()
+    expect(button(page, "撤销")).to_have_count(0)
+    button(page, "刷新核对").click()
+    expect(button(page, "管理服装")).to_be_enabled()
+    assert read() == rows
+    print("PASS held response, simulated 422 retry and offline reconciliation")
+    start()
+    aim(4)
+    rows[3]["name"] = "新名字"
+    side.write_text(json.dumps(record))
+    release(409)
+    expect(button(page, "撤销")).to_have_count(0)
+    button(page, "刷新核对").click()
+    expect(button(page, "管理服装")).to_be_enabled()
+    start()
+    aim(4)
+    main.write_bytes((root / "Frost.png").read_bytes())
+    release(409)
+    assert read() == rows
+    main.write_bytes(originals[main.name])
+    button(page, "刷新核对").click()
+    expect(button(page, "管理服装")).to_be_enabled()
+    start()
+    aim(4)
+    release()
+    page.get_by_title("关闭详情").click()
+    settle(page)
+    page.get_by_title("设置", exact=True).click()
+    button(page, "强制重扫").click()
+    settle(page)
+    page.get_by_title("全部 LoRA", exact=True).click()
+    open_detail()
+    expect(button(page, "全部")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".preview-range")).to_contain_text("新名字")
+    button(page, "4 · 新名字").click()
+    expect(page.get_by_alt_text("服装预览")).to_have_attribute(
+        "src", hero.locator("img").get_attribute("src")
+    )
+    assert images() == originals
+    print("PASS stale sidecar, replaced image, reopen after force scan")
+    button(page, "未归类").click()
+    assert not page.locator(THUMBS).filter(has_text="主图").count()
+    expect(button(page, "设为主图")).to_be_enabled()
+    for _ in range(page.locator(THUMBS).count()):
+        start()
+        aim(4)
+        assert release()["changed"]
+        expect(button(page, "撤销")).to_be_visible()
+    expect(hero).to_have_text("已全部归类")
+    button(page, "全部").click()
+    expect(page.locator(THUMBS)).to_have_count(len(originals))
+    assert images() == originals
+    changed = read()
+    changed[4]["prompt"] = "other window"
+    side.write_text(json.dumps({**record, "costumes": changed}))
+    with page.expect_response(API) as conflict:
+        button(page, "撤销").click()
+    assert conflict.value.status == 409 and read() == changed
+    button(page, "刷新核对").click()
+    expect(button(page, "管理服装")).to_be_enabled()
+    print("PASS full gallery, empty unassigned, stale undo")
+    uploads = []
+    page.on(
+        "request",
+        lambda r: uploads.append(r.url) if "upload-preview" in r.url else None,
+    )
+    hero.evaluate("""e=>{const d=new DataTransfer();d.setData('text/plain','a')
+       e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
+    settle(page)
+    assert not uploads
+    with page.expect_response("**/upload-preview") as upload:
+        hero.evaluate("""async e=>{const d=new DataTransfer()
+          const blob=await (await fetch(e.querySelector('img').src)).blob()
+          d.items.add(new File([blob],'new.png',{type:'image/png'}))
+          e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
+    assert upload.value.ok and len(uploads) == 1 and not errors, errors
+    print("PASS external Files only")
+
+
+if __name__ == "__main__":
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    with (
+        TemporaryDirectory() as temp,
+        sync_playwright() as pw,
+        serve(Path(temp) / "state") as url,
+    ):
+        browser = pw.chromium.launch()
+        page = browser.new_page(
+            viewport=DESKTOP, permissions=["clipboard-read", "clipboard-write"]
+        )
+        run(page, Path(temp) / "library", url)
+        browser.close()

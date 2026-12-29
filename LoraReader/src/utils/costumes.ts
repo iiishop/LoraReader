@@ -32,6 +32,7 @@ function filename(ref: unknown, owned: Set<string>) {
 export function readCostumes(
   raw: unknown,
   pictures: Pick<Picture, 'filename'>[],
+  showInvalidCover = false,
 ): Costume[] | null {
   if (raw == null) return []
   if (!Array.isArray(raw)) return null
@@ -54,7 +55,9 @@ export function readCostumes(
       main_preview_index:
         Number.isInteger(cover) && cover >= 0 && cover < previews.length
           ? cover
-          : 0,
+          : showInvalidCover && cover !== undefined && previews.length
+            ? -1
+            : 0,
     })
   }
   return rows

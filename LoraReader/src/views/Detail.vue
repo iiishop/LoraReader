@@ -58,6 +58,8 @@ import {
   stopFlight,
 } from '../composables/motion'
 import { useThumbnailRing } from '../components/CostumePanel.vue'
+import TransferReceipt from '../components/TransferReceipt.vue'
+import { usePreviewDrag, type Transfer } from '../composables/previewDrag'
 import Layer from '../components/Layer.vue'
 import Badge from '../components/Badge.vue'
 import { readCostumes } from '../utils/costumes'
@@ -87,7 +89,7 @@ const current = computed(() =>
 const swapping = shallowRef<Picture[]>()
 const items = computed(() => swapping.value ?? data.value?.items ?? []),
   index = ref(props.initial),
-  picture = computed(() => items.value[index.value])
+  picture = computed((): Picture | undefined => visible.value[ordinal.value])
 const writing = ref(false),
   locked = computed(() => writing.value || loading.value),
   issue = ref(''),
@@ -98,10 +100,6 @@ const readError = ref<HTMLElement>()
 const editor = ref<InstanceType<typeof Editor>>(),
   slot = ref<HTMLButtonElement>(),
   hero = ref<HTMLImageElement>(),
-  strip = useThumbnailRing(
-    () => items.value,
-    () => index.value,
-  ),
   addPreview = ref<HTMLButtonElement>(),
   file = ref<HTMLInputElement>()
 const deletion = ref<Picture>(),
@@ -109,11 +107,12 @@ const deletion = ref<Picture>(),
   destination = ref(model.relative_path),
   confirm = ref(false)
 const thumbnails = computed(() => {
+  const positions = new Map(items.value.map((p, i) => [p, i]))
   const counts = new Map<string, number>()
-  return items.value.map((p) => {
+  return visible.value.map((p) => {
     const n = counts.get(p.image_id) ?? 0
     counts.set(p.image_id, n + 1)
-    return { p, key: p.image_id + ':' + n }
+    return { p, full: positions.get(p)!, key: p.image_id + ':' + n }
   })
 })
 const training = ref(false)
@@ -186,7 +185,7 @@ const vPendingCover = {
   },
 }
 const costumes = computed(() =>
-  readCostumes(current.value.config.costumes, items.value),
+  readCostumes(data.value?.config.costumes, items.value, true),
 )
 const choice = shallowRef<{
   index: number
@@ -299,16 +298,266 @@ async function leaveCostume(manage = false) {
   const dialog = slot.value?.closest('dialog')
   if (!dialog || choice.value) return
   dialog.scrollTop = old.top
-  const card = editor.value?.focusCard(old.source)
+  const original = old.source.isConnected
+    ? old.source
+    : dialog.querySelector<HTMLElement>(
+        '.fan-card[data-index="' + old.index + '"]',
+      )
+  const card = editor.value?.focusCard(original ?? old.source)
   if (!card) dialog.querySelector<HTMLElement>('.close-detail')?.focus()
   else if (from && card === old.source) expand(from, card, false)
 }
-watch(costumes, () => leaveCostume())
+watch(costumes, () => {
+  if (data.value && data.value === accepted) {
+    accepted = undefined
+    return
+  }
+  leaveCostume()
+})
 watch(preview, () => {
   failedPreview.value = undefined
   stopZoom()
 })
 const uncertain = ref(false)
+const all = ref(false)
+const assigned = computed(
+  () => new Set(costumes.value?.flatMap((row) => row.previews)),
+)
+const visible = computed(() =>
+  all.value || !costumes.value?.length
+    ? items.value
+    : items.value.filter((p) => !assigned.value.has(p.filename)),
+)
+const ordinal = computed(() => visible.value.indexOf(items.value[index.value]))
+const strip = useThumbnailRing(
+  () => visible.value,
+  () => ordinal.value,
+)
+function range(showAll: boolean) {
+  all.value = showAll
+  if (ordinal.value < 0)
+    index.value = Math.max(0, items.value.indexOf(visible.value[0]))
+}
+const owners = computed(() =>
+  costumes.value
+    ?.filter(
+      (row) => picture.value && row.previews.includes(picture.value.filename),
+    )
+    .map((row) => row.name || '未命名')
+    .join('、'),
+)
+const browsing = computed(
+  () =>
+    !!data.value &&
+    !scopeUncertain.value &&
+    !current.value.config.error &&
+    !editor.value?.editing &&
+    editor.value?.managing === undefined &&
+    !viewer.value &&
+    !moving.value &&
+    !confirm.value &&
+    !deletion.value,
+)
+const { active, tooltip, ghost, down, hint, canDrag, label, cancel } =
+  usePreviewDrag(
+    () => costumes.value ?? [],
+    () =>
+      browsing.value &&
+      !!costumes.value?.length &&
+      !locked.value &&
+      !uncertain.value,
+    () => choice.value?.index ?? editor.value?.selected ?? 0,
+    assign,
+  )
+type Notice = InstanceType<typeof TransferReceipt>['$props']['notice']
+const notice = shallowRef<Notice>()
+const saving = ref(false)
+let accepted: Snapshot | undefined
+watch(
+  [data, scopeUncertain],
+  () => {
+    if (!saving.value) notice.value = undefined
+  },
+  { flush: 'sync' },
+)
+watch(
+  () => editor.value?.editing || editor.value?.managing !== undefined,
+  (editing) => {
+    if (editing) notice.value = undefined
+  },
+)
+
+function bookmark() {
+  return {
+    all: all.value,
+    index: index.value,
+    ordinal: ordinal.value,
+    preview: preview.value,
+    selected: editor.value!.selected,
+    local: editor.value!.panel?.local,
+    choice: choice.value,
+    focus: document.activeElement as HTMLElement | null,
+    top: slot.value!.closest('dialog')!.scrollTop,
+    left: strip.value?.scrollLeft,
+  }
+}
+type Place = ReturnType<typeof bookmark>
+function assign(item: Transfer, to: number) {
+  transfer(item, to, bookmark())
+}
+type Result = {
+  status: string
+  changed: boolean
+  costumes: unknown[]
+  has_config: boolean
+  undo?: object
+}
+async function transfer(
+  item: Transfer,
+  to: number,
+  place: Place,
+  undo?: object,
+) {
+  const snapshot = data.value
+  if (!snapshot || !canDrag.value || !editor.value || active.value) return
+  const { filename, image_id } = item.picture
+  const destination = label(to)
+  const before = costumes.value!
+  const previous = notice.value
+  saving.value = writing.value = true
+  issue.value = ''
+  notice.value = {
+    text: undo ? '正在撤销…' : '正在保存到 ' + destination + '…',
+    pending: true,
+  }
+  const valid = () =>
+    snapshot === data.value && library.value === id && !scopeUncertain.value
+  try {
+    const result = await request<Result>('costume-preview', id, {
+      ...target,
+      expected_costumes: snapshot.config.costumes,
+      ...(undo
+        ? { action: 'undo', undo }
+        : { filename, image_id, target_index: to, source_index: item.source }),
+    })
+    if (!valid()) return
+    const rows = readCostumes(result.costumes, snapshot.items, true)
+    if (
+      result.status !== 'success' ||
+      typeof result.changed !== 'boolean' ||
+      !rows ||
+      rows.length !== before.length ||
+      (result.changed && !undo && !result.undo)
+    )
+      throw new Error()
+    if (!result.changed) {
+      notice.value = {
+        text: '已在此套 · 归属未变',
+        ...(previous?.action === '撤销'
+          ? { action: previous.action, run: previous.run }
+          : {}),
+      }
+      return
+    }
+    function updated<T extends Snapshot | Asset>(old: T) {
+      return {
+        ...old,
+        has_config: result.has_config,
+        config: { ...old.config, costumes: result.costumes },
+      }
+    }
+    data.value = accepted = updated(snapshot)
+    assets.value = assets.value.map((a) =>
+      a.rel_path === model.rel_path ? updated(a) : a,
+    )
+    if (undo) {
+      all.value = place.all
+      index.value = place.index
+      editor.value.selected = place.selected
+      choice.value = place.choice
+      preview.value = place.preview
+      notice.value = { text: '已撤销 · 归属已恢复' }
+    } else {
+      if (ordinal.value < 0 && visible.value.length && place.ordinal >= 0)
+        index.value = items.value.indexOf(
+          visible.value[Math.min(place.ordinal, visible.value.length - 1)],
+        )
+      editor.value.selected = to
+      if (
+        choice.value &&
+        item.source !== null &&
+        choice.value.index === item.source
+      ) {
+        const source = rows[item.source]
+        const old = before[item.source].previews
+        const next =
+          place.preview -
+          old.slice(0, place.preview).filter((n) => n === filename).length
+        const available = source.previews.flatMap((n, i) => (n ? [i] : []))
+        preview.value =
+          available.find((i) => i >= next) ?? available.at(-1) ?? 0
+      }
+      const cover =
+        rows[to].previews[rows[to].main_preview_index] === filename &&
+        !before[to].previews.includes(filename)
+      notice.value = {
+        text:
+          (item.source === null ? '已归入 ' : '已移到 ') +
+          destination +
+          (cover ? ' · 已设封面' : ''),
+        action: '撤销',
+        run: () => transfer(item, to, place, result.undo),
+      }
+    }
+    await nextTick()
+    if (undo && place.local !== undefined)
+      editor.value?.panel?.setLocal(place.local)
+    await nextTick()
+    if (undo && slot.value) {
+      slot.value.closest('dialog')!.scrollTop = place.top
+      if (strip.value && place.left !== undefined)
+        strip.value.scrollLeft = place.left
+    }
+    if (undo || document.activeElement === document.body) {
+      writing.value = false
+      await nextTick()
+      if (slot.value) {
+        const focus =
+          place.focus?.isConnected &&
+          place.focus.offsetWidth &&
+          !place.focus.matches(':disabled')
+            ? place.focus
+            : shown.value
+              ? slot.value
+              : (back.value ?? addPreview.value)
+        focus?.focus({ preventScroll: true })
+      }
+    }
+  } catch (e) {
+    if (!valid()) return
+    if (
+      !(e instanceof Failure) ||
+      e.status >= 500 ||
+      [404, 409].includes(e.status)
+    ) {
+      uncertain.value = true
+      notice.value = undefined
+      issue.value = '保存结果待核对'
+      nextTick(() => alertBox.value?.focus())
+    } else {
+      notice.value = {
+        error: true,
+        text: undo ? '撤销失败，已保存的归属未变' : '未保存，原归属未变',
+        action: '重试',
+        run: () => transfer(item, to, undo ? place : bookmark(), undo),
+      }
+    }
+  } finally {
+    saving.value = writing.value = false
+    if (scopeUncertain.value) notice.value = undefined
+  }
+}
+
 useDraftProtection(() => !!editor.value?.dirty || writing.value)
 watch(scopeUncertain, (invalid) => {
   if (!invalid) return
@@ -374,6 +623,7 @@ async function verifySnapshot() {
         const found = items.value.findIndex((p) => p.image_id === hash)
         if (found >= 0) {
           index.value = found
+          if (ordinal.value < 0) all.value = true
           lost.bind?.(items.value[found])
           lost.phase = 'done'
           lost.status = '已核对 · 图集中已有相同内容'
@@ -411,6 +661,8 @@ function lookup(target: Asset | string) {
   })
 }
 function close() {
+  if (active.value) return cancel()
+  if (saving.value) return
   if (choice.value) return leaveCostume()
   stopZoom()
   guard(() => {
@@ -465,6 +717,7 @@ function proceed(save = false) {
 }
 async function refresh(identity?: string, filename?: string) {
   if (scopeUncertain.value) return
+  const first = !data.value && !swapping.value
   const snap = await load(async () => {
     const s = await request<Snapshot>(
       'previews?' +
@@ -473,6 +726,15 @@ async function refresh(identity?: string, filename?: string) {
     )
     if (s.library_id !== id || s.rel_path !== model.rel_path)
       throw new Failure(409, 'Library changed')
+    // Resolve the initial range before publishing the first frame of the hero.
+    if (first) {
+      const name = s.items[index.value]?.filename
+      all.value =
+        !!name &&
+        !!readCostumes(s.config.costumes, s.items)?.some((row) =>
+          row.previews.includes(name),
+        )
+    }
     return s
   })
   if (!snap) return
@@ -481,9 +743,11 @@ async function refresh(identity?: string, filename?: string) {
   )
   index.value =
     i >= 0 ? i : Math.max(0, Math.min(snap.items.length - 1, index.value))
+  if (ordinal.value < 0 && snap.items.length) all.value = true
 }
 async function write(action: () => Promise<void>) {
   if (scopeUncertain.value || locked.value || uncertain.value) return
+  notice.value = undefined
   writing.value = true
   issue.value = ''
   try {
@@ -542,7 +806,7 @@ function remove() {
   })
 }
 function swap() {
-  const p = picture.value
+  const p = picture.value!
   write(async () => {
     await request('swap-preview', id, {
       ...target,
@@ -554,6 +818,7 @@ function swap() {
       await refresh(p.image_id)
     } finally {
       swapping.value = undefined
+      if (ordinal.value < 0 && items.value.length) all.value = true
     }
     await scan(false, undefined, id)
     if (problem.value) issue.value = problem.value
@@ -658,6 +923,7 @@ function move() {
   })
 }
 function step(d: number) {
+  if (saving.value) return
   if (outfit.value) {
     const list = available.value
     if (list.length)
@@ -665,10 +931,15 @@ function step(d: number) {
         list[(list.indexOf(preview.value) + d + list.length) % list.length]
     return
   }
-  if (!locked.value && items.value.length)
-    index.value = (index.value + d + items.value.length) % items.value.length
+  if (!locked.value && visible.value.length)
+    index.value = items.value.indexOf(
+      visible.value[
+        (ordinal.value + d + visible.value.length) % visible.value.length
+      ],
+    )
 }
 function key(e: KeyboardEvent) {
+  if (saving.value || active.value) return
   if (
     scopeUncertain.value ||
     viewer.value ||
@@ -760,7 +1031,10 @@ onBeforeUnmount(() => {
 defineExpose({ close, key })
 </script>
 <template>
-  <div :class="{ 'viewing-costume': outfit }" @pointerdown.capture="stopZoom">
+  <div
+    :class="{ 'viewing-costume': outfit, arranging: active }"
+    @pointerdown.capture="stopZoom"
+  >
     <div class="head" :class="{ 'model-head': !outfit }">
       <div class="row">
         <button
@@ -849,19 +1123,40 @@ defineExpose({ close, key })
         v-if="!scopeUncertain"
         v-show="!managing"
         :class="{ drop: dragging, 'edit-previews': editing }"
-        @dragover.prevent="dragging = !outfit && !locked && !uncertain"
+        @dragover.prevent="
+          dragging =
+            !!$event.dataTransfer?.types.includes('Files') &&
+            !active &&
+            !outfit &&
+            !locked &&
+            !uncertain
+        "
         @dragleave="
           !($event.currentTarget as HTMLElement).contains(
             $event.relatedTarget as Node | null,
           ) && (dragging = false)
         "
-        @drop.prevent="!outfit && upload($event.dataTransfer?.files)"
+        @drop.prevent="
+          !active &&
+          !outfit &&
+          $event.dataTransfer?.types.includes('Files') &&
+          upload($event.dataTransfer.files)
+        "
       >
         <button
           ref="slot"
           class="hero"
+          :data-grab="
+            canDrag && shown ? '点击看大图 · 拖到服装封面' : undefined
+          "
+          @pointerdown="down($event, shown, choice?.index ?? null)"
           :data-pending-hero="pendingCover ? true : undefined"
-          :disabled="locked || uncertain || !data || (!!outfit && !shown)"
+          :disabled="
+            locked ||
+            uncertain ||
+            !data ||
+            ((!!outfit || !!items.length) && !shown)
+          "
           :title="shown ? '查看大图' : !outfit && data ? '添加预览' : undefined"
           @click="shown ? (stopZoom(), (viewer = true)) : file?.click()"
         >
@@ -870,6 +1165,7 @@ defineExpose({ close, key })
             v-if="shown"
             :key="shown.url"
             ref="hero"
+            draggable="false"
             :src="photo(shown.url, id)"
             :alt="shown.filename"
             @error="imageFailed"
@@ -880,6 +1176,7 @@ defineExpose({ close, key })
               ? '预览缺失 · 请在管理服装中解绑'
               : '未绑定预览'
           }}</template>
+          <template v-else-if="items.length">已全部归类</template>
           <template v-else>
             {{
               loading
@@ -901,24 +1198,31 @@ defineExpose({ close, key })
               <ChevronLeft />
             </button>
             <div ref="strip" class="strip thumbnails">
-              <TransitionGroup :css="false" name="swap">
+              <TransitionGroup :key="Number(all)" :css="false" name="swap">
                 <button
-                  v-for="({ p, key }, i) in thumbnails"
+                  v-for="{ p, key, full } in thumbnails"
                   :key="key"
-                  :aria-pressed="index === i"
+                  :aria-pressed="index === full"
                   :disabled="locked || uncertain"
-                  :class="{ on: index === i }"
+                  :class="{ on: index === full }"
                   :title="p.filename"
-                  @click="index = i"
+                  @click="index = full"
+                  :data-grab="
+                    canDrag
+                      ? p.filename + ' · 点击切图 · 拖到服装封面'
+                      : undefined
+                  "
+                  @pointerdown="down($event, p, null)"
                 >
                   <img
                     :src="photo(p.url, id)"
                     :alt="p.filename"
                     loading="lazy"
+                    draggable="false"
                   />
-                  <small v-if="!i">主图</small
+                  <small v-if="!full">主图</small
                   ><span
-                    v-if="index === i"
+                    v-if="index === full"
                     class="thumbnail-ring"
                     aria-hidden="true"
                   /></button
@@ -931,6 +1235,26 @@ defineExpose({ close, key })
             >
               <ChevronRight />
             </button>
+          </div>
+          <div
+            v-if="costumes?.length && items.length && !editing"
+            class="row preview-range"
+          >
+            <button
+              :disabled="locked"
+              :aria-pressed="!all"
+              @click="range(false)"
+            >
+              未归类
+            </button>
+            <button :disabled="locked" :aria-pressed="all" @click="range(true)">
+              全部
+            </button>
+            <span v-if="picture">{{ ordinal + 1 }} / {{ visible.length }}</span>
+            <small v-if="all && owners" :title="owners">{{ owners }}</small>
+            <div v-if="active?.source === null" class="transfer-hint">
+              {{ hint }}
+            </div>
           </div>
           <div class="row wrap">
             <button
@@ -951,10 +1275,11 @@ defineExpose({ close, key })
             />
             <template v-if="picture">
               <span
+                v-if="!costumes?.length || editing"
                 :style="{
                   minWidth: String(items.length).length * 2 + 3 + 'ch',
                 }"
-                >{{ index + 1 }} / {{ items.length }}</span
+                >{{ ordinal + 1 }} / {{ visible.length }}</span
               >
               <span class="main-action">
                 <button
@@ -1041,6 +1366,22 @@ defineExpose({ close, key })
         </div></Transition
       >
     </details>
+    <div ref="tooltip" class="grab-tip" aria-hidden="true" />
+    <img
+      ref="ghost"
+      class="preview-ghost"
+      :src="active ? photo(active.picture.url, id) : undefined"
+      alt=""
+      draggable="false"
+    />
+    <div v-if="active && active.source !== null" class="transfer-hint">
+      {{ hint }}
+    </div>
+    <TransferReceipt
+      v-else-if="!active && notice && !scopeUncertain"
+      :notice="notice"
+      @dismiss="notice = undefined"
+    />
     <Layer v-if="deletion" label="确认删除" @close="deletion = undefined">
       <h2>删除这张本地预览图？</h2>
       <img class="sample" :src="photo(deletion.url, id)" alt="待删除" />
@@ -1089,8 +1430,8 @@ defineExpose({ close, key })
       :picture="selectedPicture"
       :origin="hero || null"
       :flight-key="(!outfit && coverUrl) || hero?.src || selectedPicture.url"
-      :index="outfit ? available.indexOf(preview) : index"
-      :total="outfit ? available.length : items.length"
+      :index="outfit ? available.indexOf(preview) : ordinal"
+      :total="outfit ? available.length : visible.length"
       @lookup="lookup"
       @step="step"
       @pointerdown.capture="protectRetry"
