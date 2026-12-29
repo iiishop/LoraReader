@@ -833,6 +833,51 @@ def check_compare_exit(browser, url, app, recipes):
     page.goto(url)
     compare_exit(page)
     page.close()
+    for save in (False, True):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(url)
+        compare_back(page, save)
+        page.close()
+
+
+def compare_back(page, save):
+    start = page.url
+    button(page, "组合配方").click()
+    card = page.locator(".recipe-card")
+    card.click()
+    name = page.get_by_label("配方名称")
+    original = name.input_value()
+    draft = original + " Back"
+    name.fill(draft)
+    drawer = page.evaluate("history.state.layer")
+    compare = button(page, "对比 A / B")
+    compare.click()
+    expect(button(page, "返回配方")).to_be_focused()
+    page.go_back()
+    expect(compare).to_be_focused()
+    page.go_back()
+    resume = button(page, "继续编辑")
+    expect(resume).to_be_focused()
+    resume.click()
+    expect(compare).to_be_focused()
+    expect(name).to_have_value(draft)
+    # Closing the confirmation rewinds its history entry asynchronously.
+    page.wait_for_function(
+        "id => history.state?.layer === id", arg=drawer, timeout=3000
+    )
+    if save:
+        button(page, "保存配方").click()
+        expect(page.locator(".recipe-title small")).to_have_text("已保存")
+    page.go_back()
+    assert page.url == start
+    if not save:
+        expect(resume).to_be_focused()
+        button(page, "放弃修改").click()
+    expect(page.locator("dialog:modal")).to_have_count(0)
+    expect(card).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(name).to_have_value(draft if save else original)
+    print("PASS browser Back after resume", "saved" if save else "discarded")
 
 
 def compare_exit(page):
