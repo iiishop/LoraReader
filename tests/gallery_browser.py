@@ -661,9 +661,11 @@ def keyboard_layout(browser, url, app, root):
     check_plate(item)
     # Expanding the preceding path moves the selection without resizing it.
     next_folder = page.locator('.folder[title="Zone0"]')
-    item.press("ArrowDown")
+    # A pointer press must not collapse the path before the click lands.
+    next_folder.click()
     expect(next_folder).to_be_focused()
-    next_folder.press("Enter")
+    expect(next_folder).to_have_attribute("aria-current", "page")
+    expect(page.locator(".tree > .plate")).to_have_css("transform", "none")
     check_plate(next_folder)
     next_folder.press("ArrowUp")
     expect(item.locator(".folder-path")).to_be_visible()
