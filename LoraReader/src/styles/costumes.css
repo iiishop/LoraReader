@@ -422,3 +422,152 @@ dialog.model-detail {
   height: 100%;
   object-fit: contain;
 }
+
+[data-grab] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.preview-range button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.preview-range small {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.preview-ghost {
+  position: fixed;
+  inset: 0 auto auto 0;
+  margin: 0;
+  padding: 0;
+  width: 56px;
+  height: 68px;
+  object-fit: cover;
+  border: 2px solid white;
+  border-radius: 9px;
+  box-shadow: 0 4px 16px #0009;
+  pointer-events: none;
+}
+.arranging,
+.arranging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+.sorting .fan-nav,
+.sorting .fan-slot,
+.sorting .fan-card {
+  transition: none;
+}
+.sorting .fan-nav {
+  transform: none !important;
+}
+.sorting .fan-slot:not([inert]) {
+  opacity: 1 !important;
+}
+.sorting .fan-card {
+  border: 2px dashed white;
+}
+.sorting .fan-card[aria-current='true'] {
+  box-shadow:
+    0 0 0 2px #111,
+    0 0 0 4px white;
+}
+.sorting button.fan-card strong {
+  position: absolute;
+  height: 40px;
+  line-height: 40px;
+  padding: 0 8px;
+  color: #14171d;
+  background: white;
+  text-align: left;
+}
+.sorting .fan-card.above strong {
+  top: 0;
+  bottom: auto;
+}
+.sorting .fan-card.included {
+  opacity: 0.65;
+}
+.sorting button.fan-card.hit {
+  border: 2px solid #0769d7;
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 5px #0769d7;
+}
+.sorting button.fan-card.hit strong {
+  background: #0769d7;
+  color: white;
+}
+.transfer-receipt,
+.transfer-hint {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--control);
+  box-shadow: 0 4px 16px #0008;
+  z-index: 6;
+  font-size: 0.875rem;
+}
+.transfer-receipt {
+  margin-top: 8px;
+}
+.transfer-receipt span {
+  flex: 1;
+}
+.transfer-receipt button {
+  color: var(--accent);
+  flex: none;
+  max-width: 60%;
+  overflow-wrap: anywhere;
+}
+.transfer-hint {
+  pointer-events: none;
+  justify-content: center;
+}
+.preview-ghost:not(:popover-open) {
+  display: none;
+}
+.grab-tip {
+  margin: 0;
+  inset: auto;
+  pointer-events: none;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: white;
+  background: #111e;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+}
+.model-detail .preview-range {
+  font-variant-numeric: tabular-nums;
+}
+.model-detail .preview-range span {
+  white-space: nowrap;
+}
+.grab-tip:not(:popover-open) {
+  display: none;
+}
+
+.preview-range:has(.transfer-hint) {
+  position: relative;
+}
+.preview-range:has(.transfer-hint) > :not(.transfer-hint) {
+  visibility: hidden;
+}
+.preview-range .transfer-hint {
+  position: absolute;
+  width: 100%;
+  top: 0;
+  bottom: auto;
+  min-height: 100%;
+}

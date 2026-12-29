@@ -116,3 +116,14 @@ it('resolves raw and encoded plus only against an unambiguous owned filename', (
   expect(read('..%2FMist+Temple.png', plus)).toBe('')
   expect(read('A%2BB+C.png', 'A+B C.png')).toBe('A+B C.png')
 })
+
+it('distinguishes a broken explicit cover from the legacy first-slot default', () => {
+  const pictures = [{ filename: 'a.png' }]
+  const row = { name: 'A', prompt: '', previews: ['a.png'] }
+  expect(readCostumes([row], pictures, true)![0].main_preview_index).toBe(0)
+  const invalid = { ...row, main_preview_index: 9 }
+  expect(readCostumes([invalid], pictures, true)![0].main_preview_index).toBe(
+    -1,
+  )
+  expect(readCostumes([invalid], pictures)![0].main_preview_index).toBe(0)
+})

@@ -1,5 +1,5 @@
 <script lang="ts">
-import { computed, ref, watch } from 'vue'
+import { inject, computed, ref, watch } from 'vue'
 import { motion, canAnimate, usePlate, inView } from '../composables/motion'
 
 // Both strips move only the ring. Never interpolate a change of collection.
@@ -39,6 +39,7 @@ export function useThumbnailRing(
 }
 </script>
 <script setup lang="ts">
+import { previewDrag } from '../composables/previewDrag'
 import CostumeFan from './CostumeFan.vue'
 
 import { Shirt, Check } from 'lucide-vue-next'
@@ -48,6 +49,7 @@ import { mergePrompt, type Costume } from '../utils/costumes'
 import Copy from './Copy.vue'
 import '../styles/costumes.css'
 
+const { active, down, canDrag } = inject(previewDrag)!
 const props = defineProps<{
   rows: Costume[]
   pictures: Picture[]
@@ -62,6 +64,12 @@ const emit = defineEmits<{
 }>()
 const manage = ref<HTMLButtonElement>()
 defineExpose({
+  get local() {
+    return localIndex.value
+  },
+  setLocal(i: number) {
+    localIndex.value = i
+  },
   focusCard: (source: HTMLElement) => fan.value?.focusCard(source),
   focusManage: () => manage.value?.focus(),
 })
@@ -147,8 +155,8 @@ const fan = ref<InstanceType<typeof CostumeFan>>()
   <CostumeFan
     ref="fan"
     v-if="ready && rows.length"
-    v-show="!single"
-    :inert="single"
+    v-show="!single || !!active"
+    :inert="single && !active"
     :rows="rows"
     :pictures="pictures"
     :trigger="trigger"
@@ -186,6 +194,9 @@ const fan = ref<InstanceType<typeof CostumeFan>>()
           :key="current.url"
           :src="photo(current.url, library)"
           alt="服装预览"
+          draggable="false"
+          :data-grab="canDrag ? '拖到服装封面' : undefined"
+          @pointerdown="down($event, current, selected)"
           @error="failed = current?.url"
         />
         <small v-else>{{
@@ -203,11 +214,24 @@ const fan = ref<InstanceType<typeof CostumeFan>>()
           v-for="(p, i) in images"
           :key="i"
           :class="{ missing: !p }"
+          :data-preview-key="
+            p
+              ? JSON.stringify([choice ?? selected, p.filename, p.image_id])
+              : undefined
+          "
+          :data-grab="canDrag && p ? p.filename + ' · 拖到服装封面' : undefined"
+          @pointerdown="down($event, p, choice ?? selected)"
           :aria-pressed="index === i"
           :aria-label="'服装图 ' + (i + 1)"
           @click="index = i"
         >
-          <img v-if="p" :src="photo(p.url, library)" alt="" loading="lazy" />
+          <img
+            draggable="false"
+            v-if="p"
+            :src="photo(p.url, library)"
+            alt=""
+            loading="lazy"
+          />
           <span v-else>缺图</span>
           <small v-if="i === row.main_preview_index">封面</small>
           <span

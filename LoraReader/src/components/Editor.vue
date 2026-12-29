@@ -141,6 +141,8 @@ function saved() {
   cancel()
 }
 defineExpose({
+  selected,
+  panel,
   focusCard: (source: HTMLElement) => panel.value?.focusCard(source),
   editing,
   managing,

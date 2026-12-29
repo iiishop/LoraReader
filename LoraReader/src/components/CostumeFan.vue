@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  inject,
   computed,
   nextTick,
   onBeforeUnmount,
@@ -16,6 +17,8 @@ import { mergePrompt, type Costume } from '../utils/costumes'
 import Copy from './Copy.vue'
 import { settleFan, spreadFan } from '../composables/motion'
 
+import { previewDrag } from '../composables/previewDrag'
+const { active, position, hit, badge } = inject(previewDrag)!
 const props = defineProps<{
   rows: Costume[]
   pictures: Picture[]
@@ -23,7 +26,13 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ open: [index: number, source: HTMLElement] }>()
 const selected = defineModel<number>('selected', { required: true })
-const center = computed(() => (props.rows[selected.value] ? selected.value : 0))
+const center = computed(() =>
+  active.value
+    ? position.value
+    : props.rows[selected.value]
+      ? selected.value
+      : 0,
+)
 
 const root = ref<HTMLElement>()
 const side = ref(1)
@@ -396,7 +405,7 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="costume-fan"
-    :class="{ inline }"
+    :class="{ inline, sorting: active }"
     aria-label="滚动挑选服装"
     :style="{
       left: left + 'px',
@@ -420,6 +429,7 @@ onBeforeUnmount(() => {
       }"
     >
       <button
+        data-step="-1"
         aria-label="上一套"
         :disabled="center === 0"
         @click="move(center - 1)"
@@ -428,6 +438,7 @@ onBeforeUnmount(() => {
       </button>
       <span>{{ center + 1 }} / {{ rows.length }}</span>
       <button
+        data-step="1"
         aria-label="下一套"
         :disabled="center === rows.length - 1"
         @click="move(center + 1)"
@@ -446,6 +457,12 @@ onBeforeUnmount(() => {
       <div class="fan-face">
         <button
           class="fan-card"
+          :data-index="c.i"
+          :class="{
+            above: c.d < 0,
+            hit: hit === c.i,
+            included: badge(c.i) === '已包含',
+          }"
           :aria-label="'查看服装 ' + (c.i + 1) + ' ' + c.row.name"
           :aria-current="c.d === 0"
           :tabindex="c.d === 0 ? 0 : -1"
@@ -474,7 +491,14 @@ onBeforeUnmount(() => {
             aria-label="暂无封面"
             role="img"
           />
-          <strong>{{ c.row.name || '未命名' }}</strong>
+          <strong
+            ><template v-if="active">{{ c.i + 1 }} · </template
+            >{{ c.row.name || '未命名'
+            }}<template v-if="active">
+              · {{ c.row.previews.filter(Boolean).length }}
+              {{ badge(c.i) }}</template
+            ></strong
+          >
         </button>
       </div>
     </div>

@@ -330,6 +330,7 @@ def check_swap_slots(browser, root, state):
         choose(a, root)
         mist(a)
         expect(a.locator(".costumes")).to_contain_text("预览缺失")
+        button(a, "全部").click()
         a.locator(".drawer").get_by_title("下一张").click()
         with a.expect_response("**/swap-preview") as response:
             button(a, "设为主图").click()
@@ -368,6 +369,7 @@ def check_detail_snapshot(browser, root, state):
         assert stale.ok
         b.goto(url)
         mist(b)
+        button(b, "全部").click()
         b.locator(".drawer").get_by_title("下一张").click()
         button(b, "设为主图").click()
         expect(b.locator(".strip .on[title]")).to_contain_text("主图")
@@ -615,7 +617,9 @@ def check_motion(browser, root, state):
             )
 
         hero = page.locator(".hero")
-        hero.dispatch_event("dragover")
+        files = page.evaluate_handle("""() => { const d = new DataTransfer()
+          d.items.add(new File(["x"], "preview.png", {type:"image/png"})); return d }""")
+        hero.dispatch_event("dragover", {"dataTransfer": files})
         expect(page.locator(".drop")).to_have_count(1)
         hero.dispatch_event("dragleave")
         expect(page.locator(".drop")).to_have_count(0)
