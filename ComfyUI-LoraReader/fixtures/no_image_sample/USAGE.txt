@@ -1,0 +1,28 @@
+LoraReader Loader · ComfyUI · Python 3.11+
+
+Copy ComfyUI-LoraReader into custom_nodes, restart ComfyUI and refresh the
+browser. To uninstall, remove that directory and restart. No Reader or Naiba
+service is needed. The plugin uses the Python packages supplied by ComfyUI.
+
+Open workflows/native_minimal.json, select your own compatible checkpoint,
+then use + 添加 LoRA. The MODEL output feeds the sampler and CLIP feeds both
+existing text encoders. Use the empty stack as a baseline. The text widgets
+remain independent. To automate prompts, expand 提示词与其他端口 and wire
+positive/negative to text inputs. Do not add trigger_words a second time.
+
+Offline smoke test without a checkpoint, previews or a model download
+1. Use a clean ComfyUI checkout with no extra model paths and a new empty
+   test directory. From this fixture directory, use the host environment.
+   python generate.py <ComfyUI-source> <isolated-base>
+2. Copy the plugin under <isolated-base>/custom_nodes/ComfyUI-LoraReader.
+   python <ComfyUI-source>/main.py --cpu --base-directory <isolated-base> --listen 127.0.0.1 --disable-all-custom-nodes --whitelist-custom-nodes ComfyUI-LoraReader
+3. Open words_only.json and run. PreviewAny receives
+   Detail, Film Light, Watercolor
+   Try Solo on Detail. The locked Film Light stays on. Only the next queued
+   prompt uses this pair. A second run uses all three again.
+
+The generated rank-one tensors only target the tiny test modules in generate.py.
+They are not image models. The script compares real ComfyUI native patch tensors,
+not rendered images. Single-branch tests can warn about unused opposite keys.
+If the host serializes different bytes, reselect each generated file by name
+and confirm its identity. The example snapshot uses Linux registered names.

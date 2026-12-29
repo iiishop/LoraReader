@@ -1,0 +1,173 @@
+{
+  "id": "9b3d2dae-0d22-42f3-b3ed-055abdf389dc",
+  "revision": 0,
+  "last_node_id": 4,
+  "last_link_id": 4,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoraReaderLoader",
+      "pos": [
+        260,
+        130
+      ],
+      "size": [
+        420,
+        472
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "showAdvanced": null,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null
+        },
+        {
+          "name": "scene_in",
+          "type": "STRING",
+          "link": null
+        },
+        {
+          "name": "negative_in",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "slot_index": null,
+          "links": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "slot_index": null,
+          "links": []
+        },
+        {
+          "name": "lora_names",
+          "type": "STRING",
+          "slot_index": null,
+          "links": null
+        },
+        {
+          "name": "preset_json",
+          "type": "STRING",
+          "slot_index": null,
+          "links": null
+        },
+        {
+          "name": "lora_info",
+          "type": "STRING",
+          "slot_index": null,
+          "links": null
+        },
+        {
+          "name": "trigger_words",
+          "type": "STRING",
+          "slot_index": null,
+          "links": null
+        },
+        {
+          "name": "positive",
+          "type": "STRING",
+          "slot_index": null,
+          "links": [
+            4
+          ]
+        },
+        {
+          "name": "negative",
+          "type": "STRING",
+          "slot_index": null,
+          "links": null
+        },
+        {
+          "name": "take",
+          "type": "LR_TAKE",
+          "slot_index": null,
+          "links": null
+        }
+      ],
+      "title": "LoraReader Loader     3 / 3 已启用",
+      "properties": {
+        "Node name for S&R": "LoraReaderLoader"
+      },
+      "widgets_values": [
+        "{\"schema_version\":1,\"snapshot_id\":\"554752c8-b0e2-454b-adca-5cde653fe9a4\",\"name\":\"\",\"engine_capabilities\":{},\"preserve_original_prompt\":false,\"original_positive\":\"\",\"source_recipe\":null,\"library_ref\":null,\"excluded_terms\":[],\"engine\":\"native\",\"rows\":[{\"reader_rel_path\":null,\"sha256\":\"220f2ab6db4df85a4db7cb5b948c648f225fde797bd76fd4c52b994a43d5341c\",\"trigger_source\":\"manual\",\"extra_triggers\":[],\"costume\":null,\"copied_costume\":null,\"preferred_weight_hint\":null,\"strength_schedule\":null,\"row_id\":\"36222bd3-a2ef-4a8a-b44a-bc0fd7fb8ed2\",\"name\":\"LR-synthetic/Detail.safetensors\",\"enabled\":true,\"locked\":false,\"linked\":true,\"strength_model\":0.8,\"strength_clip\":0.8,\"trigger_words\":\"Detail\",\"trigger_mode\":\"both\",\"role\":\"unclassified\"},{\"reader_rel_path\":null,\"sha256\":\"770c1b8bc7f21b6e7bddb11b0c63f6353db4d27787e4e63ec8be06f72b03eb9e\",\"trigger_source\":\"manual\",\"extra_triggers\":[],\"costume\":null,\"copied_costume\":null,\"preferred_weight_hint\":null,\"strength_schedule\":null,\"row_id\":\"7996228d-1ce2-48e4-ae6c-803fefa18b28\",\"name\":\"LR-synthetic/Film Light.safetensors\",\"enabled\":true,\"locked\":true,\"linked\":true,\"strength_model\":0.8,\"strength_clip\":0.8,\"trigger_words\":\"Film Light\",\"trigger_mode\":\"both\",\"role\":\"unclassified\"},{\"reader_rel_path\":null,\"sha256\":\"2532aad4686dbf5ea35656a57e7ecbf76b8084e4808a14b7123a6f6a28087b8e\",\"trigger_source\":\"manual\",\"extra_triggers\":[],\"costume\":null,\"copied_costume\":null,\"preferred_weight_hint\":null,\"strength_schedule\":null,\"row_id\":\"51cf68dd-014f-4eb7-aa32-2f9e23d4cb70\",\"name\":\"LR-synthetic/Watercolor.safetensors\",\"enabled\":true,\"locked\":false,\"linked\":false,\"strength_model\":0.45,\"strength_clip\":0.8,\"trigger_words\":\"Watercolor\",\"trigger_mode\":\"both\",\"role\":\"unclassified\"}],\"scene\":\"\",\"negative\":\"\",\"words_only\":true}"
+      ],
+      "color": "#274e7c",
+      "bgcolor": "#282b32"
+    },
+    {
+      "id": 4,
+      "type": "PreviewAny",
+      "pos": [
+        780,
+        180
+      ],
+      "size": [
+        210,
+        122
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "showAdvanced": null,
+      "inputs": [
+        {
+          "name": "source",
+          "type": "*",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "slot_index": null,
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
+    }
+  ],
+  "links": [
+    [
+      4,
+      1,
+      6,
+      4,
+      0,
+      "STRING"
+    ]
+  ],
+  "floatingLinks": null,
+  "groups": [],
+  "definitions": null,
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1,
+      "offset": [
+        0,
+        0
+      ]
+    },
+    "reroutes": null
+  },
+  "version": 0.4
+}
