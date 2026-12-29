@@ -92,6 +92,7 @@ function unbind(entry: Costume, i: number) {
 }
 let guide: ReturnType<typeof motion>
 function bind(entry: Costume, p: PreviewBinding, source?: HTMLElement) {
+  if (scopeUncertain.value) return
   if (!rows.value.includes(entry) || entry.previews.includes(p.filename)) return
   versions(entry).set(p.filename, p.image_id)
   identity(entry).slots.push(Symbol())
@@ -201,7 +202,7 @@ defineExpose({ dirty, save, showConflict, selected })
   <form class="costumes" @submit.prevent="save">
     <fieldset :disabled="locked">
       <strong>管理服装 · {{ rows.length }}</strong>
-      <div class="row wrap">
+      <div v-if="!scopeUncertain" class="row wrap">
         <button ref="addButton" type="button" @click="append([costume()])">
           新增服装
         </button>
@@ -249,7 +250,7 @@ defineExpose({ dirty, save, showConflict, selected })
         </TransitionGroup>
       </div>
       <template v-if="row">
-        <div class="row wrap">
+        <div v-if="!scopeUncertain" class="row wrap">
           <button type="button" :disabled="!selected" @click="move(-1)">
             <ArrowUp />上移
           </button>
@@ -321,6 +322,7 @@ defineExpose({ dirty, save, showConflict, selected })
           </button>
           <input
             type="file"
+            :disabled="!ready"
             hidden
             multiple
             ref="files"

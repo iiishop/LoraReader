@@ -1094,6 +1094,53 @@ def scan_feedback(page, url, app, root):
     print("PASS scan feedback, recovery, repair focus, narrow report and notices")
 
 
+def prepare_costume_drafts(page):
+    prompt = page.get_by_label("服装词", exact=True)
+    name = page.get_by_label("服装名称", exact=True)
+    button(page, "添加服装").click()
+    button(page, "从触发词生成默认项").click()
+    expect(prompt).to_have_value("old_scope_token")
+    button(page, "从备注追加 1 套").click()
+    expect(prompt).to_have_value("old_scope_note")
+    button(page, "取消修改").click()
+
+    # Start fresh so both import actions would be available without the scope guard.
+    button(page, "添加服装").click()
+    for title in ("First", "Second"):
+        button(page, "新增服装").click()
+        name.fill(title)
+        prompt.fill(f"{title} draft")
+    expect(button(page, "从触发词生成默认项")).to_be_enabled()
+    expect(button(page, "从备注追加 1 套")).to_be_enabled()
+    return prompt
+
+
+def check_costume_drafts(page, prompt):
+    for action in (
+        "新增服装",
+        "从触发词生成默认项",
+        "从备注追加 1 套",
+        "上移",
+        "下移",
+        "移除此套",
+    ):
+        expect(button(page, action)).to_have_count(0)
+    name = page.get_by_label("服装名称", exact=True)
+    expect(name).not_to_be_editable()
+    expect(prompt).not_to_be_editable()
+    for i, title in enumerate(("First", "Second"), 1):
+        button(page, f"{i} · {title}").click()
+        expect(name).to_have_value(title)
+        expect(prompt).to_have_value(f"{title} draft")
+        prompt.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.press("Control+c")
+        page.wait_for_function(
+            "async value => await navigator.clipboard.readText() === value",
+            arg=f"{title} draft",
+        )
+
+
 def cross_scope(browser, url, app, root):
     fixture(root, "old", 4)
     empty = root.parent / "new-scope"
@@ -1140,8 +1187,21 @@ def cross_scope(browser, url, app, root):
             "drawer",
             "recipe",
             "weight",
+            "costume-save",
             "late",
         ):
+            costume_draft = scenario in ("costume", "costume-save")
+            if scenario == "costume-save":
+                side = root / "A/Mist Temple.json"
+                side.write_text(
+                    json.dumps(
+                        {
+                            "activation text": "old_scope_token",
+                            "notes": "Rain: old_scope_note",
+                        }
+                    )
+                )
+                original = side.read_bytes()
             assert (
                 app.test_client()
                 .post("/config", json={"lora_path": str(root)})
@@ -1160,10 +1220,13 @@ def cross_scope(browser, url, app, root):
                 with page.expect_request(endpoint):
                     button(page, "重新扫描").click()
                 button(page, "全部 LoRA").click()
-            if scenario in ("detail", "edit", "costume", "save"):
+            if costume_draft or scenario in ("detail", "edit", "save"):
                 mist(page)
                 expect(button(page, "编辑")).to_be_enabled()
-                if scenario == "costume":
+                if scenario == "costume-save":
+                    field = prepare_costume_drafts(page)
+                    endpoint = "**/update-config"
+                elif scenario == "costume":
                     button(page, "添加服装").click()
                     button(page, "新增服装").click()
                     field = page.get_by_label("服装词", exact=True)
@@ -1188,10 +1251,13 @@ def cross_scope(browser, url, app, root):
                 field = page.get_by_label("Mist Temple 精调", exact=True)
                 endpoint = "**/lora-combinations/*"
             recipe_draft = scenario in ("recipe", "weight")
-            draft = recipe_draft or scenario in ("edit", "costume", "save")
+            draft = recipe_draft or costume_draft or scenario in ("edit", "save")
             if draft:
                 expected = "1.25" if scenario == "weight" else "Keep this draft"
-                field.fill(expected)
+                if scenario == "costume-save":
+                    expected = "Second draft"
+                else:
+                    field.fill(expected)
                 if recipe_draft:
                     expect(button(page, "保存配方")).to_be_enabled()
                 if scenario == "recipe":
@@ -1210,6 +1276,8 @@ def cross_scope(browser, url, app, root):
                     button(page, "组合配方").click()
                 elif scenario == "save":
                     button(page, "保存").click()
+                elif scenario == "costume-save":
+                    button(page, "保存服装").click()
                 elif scenario == "weight":
                     button(page, "保存配方").click()
                 else:
@@ -1260,12 +1328,15 @@ def cross_scope(browser, url, app, root):
                 action = (
                     "保存配方"
                     if recipe_draft
-                    else ("保存服装" if scenario == "costume" else "保存")
+                    else ("保存服装" if costume_draft else "保存")
                 )
                 expect(button(page, action)).to_be_disabled()
                 if recipe_draft:
                     expect(button(page, "删除配方")).to_be_disabled()
-                if scenario == "costume":
+                if scenario == "costume-save":
+                    check_costume_drafts(page, field)
+                    assert side.read_bytes() == original
+                if costume_draft:
                     expect(button(page, "上传服装图")).to_be_disabled()
                 if scenario == "save" or recipe_draft:
                     page.get_by_title(
