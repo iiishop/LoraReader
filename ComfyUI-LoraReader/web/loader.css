@@ -69,7 +69,7 @@
 .lr-dialog .lr-action:hover {
   background: #318aff;
 }
-.lr-editor .lr-row {
+.lr-editor :is(.lr-head, .lr-row) {
   display: grid;
   grid-template-columns: 12px 24px 40px minmax(0, 1fr) 56px 20px 56px 20px;
   align-items: center;
@@ -79,6 +79,17 @@
   padding: 5px 6px;
   height: 60px;
   margin: 5px 0;
+}
+.lr-editor .lr-head {
+  height: 30px;
+  background: transparent;
+  text-align: center;
+}
+.lr-head button {
+  grid-column: 1/5;
+}
+.lr-head small:last-child {
+  grid-column: 7;
 }
 .lr-row > button,
 .lr-editor .lr-flat {
@@ -207,12 +218,15 @@
   object-fit: contain;
 }
 @container (min-width:500px) {
-  .lr-editor .lr-row {
+  .lr-editor :is(.lr-head, .lr-row) {
     height: 74px;
     margin: 7px 0;
     grid-template-columns: 14px 24px 54px minmax(0, 1fr) 80px 20px 80px 21px;
     gap: 7px;
     padding: 7px 10px;
+  }
+  .lr-editor .lr-head {
+    height: 32px;
   }
   .lr-row .lr-pic {
     height: 54px;

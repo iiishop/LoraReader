@@ -222,21 +222,50 @@ function install(node) {
   }
   function session(mode, rowId) {
     const base = raw;
+    const previous = new Map(read().rows.map((row) => [row.row_id, row]));
     const draft = read();
+    function ensureCurrent(dialog) {
+      if (dialog && !dialog.open) throw Error("草稿已关闭");
+      if (raw !== base || !node.graph)
+        throw Error("节点已变化，请重新打开草稿");
+    }
     async function apply(value, dialog) {
       const next = clone(value);
       for (const r of next.rows) {
         r.row_id ||= id();
-        if (r.enabled) {
-          const actual = await hash(r.name);
-          if (r.sha256 && r.sha256 !== actual)
-            throw Error("文件已变化，请明确替换 · " + r.name);
-          r.sha256 = actual;
-        }
+        const old = previous.get(r.row_id);
+        const selected =
+          (mode === "add" || mode === "replace") &&
+          (!old ||
+            old.name !== r.name ||
+            (mode === "replace" && rowId === r.row_id));
+        // A newly selected file has an identity even while switched off.
+        // Unrelated edits must not require resolving disabled missing files.
+        if (!r.enabled && !selected) continue;
+        const actual = await hash(r.name);
+        ensureCurrent(dialog);
+        const sameName = old?.name === r.name;
+        if (
+          (r.sha256 && r.sha256 !== actual) ||
+          (sameName && old.sha256 && old.sha256 !== actual && !selected)
+        )
+          throw Error("文件已变化，请明确替换 · " + r.name);
+        const needsConfirmation = sameName
+          ? old.sha256 !== actual
+          : !selected && !r.sha256;
+        if (
+          needsConfirmation &&
+          !confirm(
+            "无法验证原文件。确认绑定当前文件？\n" +
+              r.name +
+              "\nSHA256 " +
+              actual,
+          )
+        )
+          throw new DOMException("已取消绑定", "AbortError");
+        r.sha256 = actual;
       }
-      if (dialog && !dialog.open) throw Error("草稿已关闭");
-      if (raw !== base || !node.graph)
-        throw Error("节点已变化，请重新打开草稿");
+      ensureCurrent(dialog);
       commit(next);
     }
     const detail = { node, mode, rowId, draft, apply, graph: node.graph };
@@ -291,6 +320,9 @@ function install(node) {
           trigger_mode: "both",
           role: "unclassified",
         };
+        // Legacy flat words are also consumed when no structured costume exists.
+        delete row.costume_words;
+        delete row.costumes;
         if (keep?.value === "keep")
           for (const k of ["strength_model", "strength_clip", "linked"])
             row[k] = old[k];
@@ -428,8 +460,12 @@ function install(node) {
       set({ linked: true, strength_model: n, strength_clip: n });
     if (r.strength_model === r.strength_clip) return both(r.strength_model);
     const box = popup("联动 M 与 C · 选择基准");
-    box.action("以 M 为准", () => both(r.strength_model));
-    box.action("以 C 为准", () => both(r.strength_clip));
+    box.action("以 M " + r.strength_model + " 为准", () =>
+      both(r.strength_model),
+    );
+    box.action("以 C " + r.strength_clip + " 为准", () =>
+      both(r.strength_clip),
+    );
     box.finish();
   }
   function weight(i, r, side) {
@@ -586,7 +622,7 @@ function install(node) {
         try {
           await apply(draft);
         } catch (error) {
-          alert(error.message);
+          if (error.name !== "AbortError") alert(error.message);
         }
       },
       "lr-toggle",
@@ -724,7 +760,7 @@ function install(node) {
       root.append(bar);
     }
     if (rows.length) {
-      const head = el("div", "lr-line");
+      const head = el("div", "lr-head");
       head.append(
         button(
           (folded ? "▸ " : "▾ ") +
@@ -736,7 +772,8 @@ function install(node) {
           },
           "lr-flat lr-grow lr-cut",
         ),
-        el("small", "", "MODEL　　 CLIP　　　 "),
+        el("small", "", "MODEL"),
+        el("small", "", "CLIP"),
       );
       root.append(head, ...rows.slice(0, folded ? 3 : undefined).map(line));
     }
@@ -747,6 +784,15 @@ function install(node) {
     );
     if (rows.length) bottom.append(button("对照测试", comparison));
     const status = el("div", "lr-line");
+    const connected = node.inputs.some(
+      (s) => ["model", "clip"].includes(s.name) && s.link != null,
+    );
+    const warning =
+      connected === !!doc.words_only
+        ? connected
+          ? "只取词需断开 MODEL 和 CLIP"
+          : "请接 MODEL 或 CLIP，或开启只取词"
+        : "";
     status.append(
       button(
         (expanded ? "▾" : "▸") + " 提示词与其他端口",
@@ -756,7 +802,11 @@ function install(node) {
         },
         "lr-flat lr-grow",
       ),
-      el("span", "lr-status", doc.words_only ? "● 只取词" : "● 已应用"),
+      el(
+        "span",
+        warning ? "lr-warning" : "lr-status",
+        warning || (doc.words_only ? "● 只取词" : "● 已应用"),
+      ),
     );
     root.append(bottom, status);
     if (expanded) {
