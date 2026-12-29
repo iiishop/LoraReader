@@ -271,6 +271,22 @@ function close() {
   if (dirty.value) discard.value = true
   else finish()
 }
+// After a nested dialog consumes user activation, Chromium may send a
+// non-cancelable cancel. Keep the drawer open while asking about edits.
+function drawerEscape(e: KeyboardEvent) {
+  const target = e.target as HTMLElement
+  if (
+    e.defaultPrevented ||
+    e.isComposing ||
+    target.closest('dialog') !== e.currentTarget ||
+    (target instanceof HTMLInputElement &&
+      target.type === 'search' &&
+      target.value)
+  )
+    return
+  e.preventDefault()
+  if (!e.repeat) close()
+}
 function unload(e: BeforeUnloadEvent) {
   if (dirty.value || locked.value) {
     e.preventDefault()
@@ -358,7 +374,13 @@ const top = ref<HTMLElement>(),
   bottom = ref<HTMLElement>()
 </script>
 <template>
-  <Layer kind="drawer" class="recipe-drawer" label="配方工作台" @close="close">
+  <Layer
+    kind="drawer"
+    class="recipe-drawer"
+    label="配方工作台"
+    @keydown.esc="drawerEscape"
+    @close="close"
+  >
     <div class="line recipe-title">
       <input
         autofocus

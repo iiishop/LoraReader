@@ -819,3 +819,88 @@ def workbench(browser, url, app, root):
     assert not errors, errors
     page.close()
     print("PASS diagnostics distribution, duplicates, focused edits, upload and return")
+
+
+def check_compare_exit(browser, url, app, recipes):
+    from legacy_integration_browser import legacy
+
+    _, config = legacy(recipes)
+    for i, image in enumerate(["A/Mist Temple.png", "Night Street.png"]):
+        (config.parent / f"{i}.png").write_bytes((recipes / image).read_bytes())
+    response = app.test_client().post("/config", json={"lora_path": str(recipes)})
+    assert response.status_code == 200
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto(url)
+    compare_exit(page)
+    page.close()
+
+
+def compare_exit(page):
+    button(page, "组合配方").click()
+    card = page.locator(".recipe-card")
+    card.click()
+    name = page.get_by_label("配方名称")
+    compare = button(page, "对比 A / B")
+    resume = button(page, "继续编辑")
+    modals = page.locator("dialog:modal")
+
+    def escape():
+        page.keyboard.press("Escape")
+
+    for delay in (430, 0):
+        name.fill("Moonrise Draft")
+        compare.click()
+        expect(button(page, "返回配方")).to_be_focused()
+        escape()
+        # Evaluating the page between presses can grant user activation and
+        # mask Chromium's non-cancelable second dialog cancel.
+        if delay:
+            page.wait_for_timeout(delay)
+        escape()
+        expect(resume).to_be_visible()
+        expect(resume).to_be_focused()
+        expect(modals).to_have_count(2)
+        if delay:
+            button(page, "放弃修改").click()
+            expect(modals).to_have_count(0)
+            expect(card).to_be_focused()
+            page.keyboard.press("Enter")
+            expect(name).to_have_value("Moonrise")
+        else:
+            resume.click()
+            expect(compare).to_be_focused()
+            expect(name).to_have_value("Moonrise Draft")
+            button(page, "保存配方").click()
+            expect(page.locator(".recipe-title small")).to_have_text("已保存")
+
+    compare.click()
+    escape()
+    escape()
+    expect(modals).to_have_count(0)
+    expect(card).to_be_focused()
+    card.click()
+    expect(name).to_have_value("Moonrise Draft")
+    name.fill("Another edit")
+    compare.click()
+    button(page, "返回配方").click()
+    expect(compare).to_be_focused()
+    expect(name).to_have_value("Another edit")
+    page.get_by_title("关闭配方").click()
+    expect(resume).to_be_focused()
+    escape()
+    expect(name).to_have_value("Another edit")
+    escape()
+    button(page, "放弃修改").click()
+    expect(modals).to_have_count(0)
+    card.click()
+    name.fill("Direct edit")
+    escape()
+    expect(resume).to_be_focused()
+    resume.click()
+    expect(name).to_have_value("Direct edit")
+    page.mouse.click(10, 450)  # Drawer backdrop
+    button(page, "放弃修改").click()
+    expect(modals).to_have_count(0)
+    button(page, "全部 LoRA").click()
+    expect(page.locator(".card").first).to_be_visible()
+    print("PASS compare exit, discard, resume, save and sidebar")
