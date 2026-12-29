@@ -13,6 +13,9 @@ def exercise(page, port):
     page.wait_for_function(
         "!!window.LiteGraph?.registered_node_types?.LoraReaderLoader && !!window.app?.graph"
     )
+    page.get_by_role("button", name="Toggle properties panel").wait_for(
+        state="attached"
+    )
     page.keyboard.press("Escape")
     sample = Path(__file__).parents[1] / "fixtures/no_image_sample/words_only.json"
     workflow = json.loads(sample.read_text())
@@ -130,6 +133,44 @@ def exercise(page, port):
     }""")
     expect(warning).to_have_count(0)
     assert snapshot() == before
+
+    # Simulate a saved binding for older bytes at the same registered name.
+    current_digest = first["sha256"]
+    first.update(
+        sha256=replacement["sha256"],
+        strength_model=0.31,
+        strength_clip=0.73,
+        linked=False,
+    )
+    widgets[0] = json.dumps(original)
+    load(workflow)
+    click("配方 ▾")
+    candidate = json.loads(json.dumps(original))
+    candidate["rows"][0]["sha256"] = current_digest
+    page.locator(".lr-dialog textarea").fill(json.dumps(candidate))
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    click("应用到节点")
+    expect(page.locator(".lr-dialog .lr-warning")).to_have_text("已取消绑定")
+    assert snapshot() == original
+
+    # A different digest on the post-confirmation read invalidates this choice.
+    def changed(route):
+        if route.request.post_data_json["force"]:
+            route.fulfill(json={"sha256": "f" * 64})
+        else:
+            route.continue_()
+
+    page.route("**/lorareader/v1/bind", changed)
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("应用到节点")
+    expect(page.locator(".lr-dialog .lr-warning")).to_contain_text("文件已变化")
+    assert snapshot() == original
+    page.unroute("**/lorareader/v1/bind", changed)
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("应用到节点")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    load(page.evaluate("app.graph.serialize()"))
+    assert snapshot()["rows"] == candidate["rows"]
 
     first.update(enabled=False, sha256=None)
     widgets[0] = json.dumps(original)

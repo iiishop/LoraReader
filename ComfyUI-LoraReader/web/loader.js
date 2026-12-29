@@ -238,6 +238,9 @@ function install(node) {
   function session(mode, rowId) {
     const base = raw;
     const previous = new Map(read().rows.map((row) => [row.row_id, row]));
+    const byName = new Map(
+      [...previous.values()].map((row) => [row.name, row]),
+    );
     const draft = read();
     function ensureCurrent(dialog) {
       if (dialog && !dialog.open) throw Error("草稿已关闭");
@@ -246,6 +249,7 @@ function install(node) {
     }
     async function apply(value, dialog) {
       const next = clone(value);
+      const confirmed = [];
       for (const r of next.rows) {
         r.row_id ||= id();
         const old = previous.get(r.row_id);
@@ -256,29 +260,49 @@ function install(node) {
             (mode === "replace" && rowId === r.row_id));
         // A newly selected file has an identity even while switched off.
         // Unrelated edits must not require resolving disabled missing files.
-        if (!r.enabled && !selected) continue;
+        const prior = byName.get(r.name);
+        const proposed =
+          mode === "recipe" && prior && r.sha256 && r.sha256 !== prior.sha256;
+        if (!r.enabled && !selected && !proposed) {
+          if (prior?.sha256 && r.sha256 !== prior.sha256)
+            throw Error("停用行须保留原绑定 · " + r.name);
+          continue;
+        }
         const actual = await hash(r.name);
         ensureCurrent(dialog);
-        const sameName = old?.name === r.name;
         if (
           (r.sha256 && r.sha256 !== actual) ||
-          (sameName && old.sha256 && old.sha256 !== actual && !selected)
+          (prior?.sha256 && prior.sha256 !== actual && !selected && !proposed)
         )
           throw Error("文件已变化，请明确替换 · " + r.name);
-        const needsConfirmation = sameName
-          ? old.sha256 !== actual
+
+        // The recipe event carries a draft, not proof of user consent.
+        const needsConfirmation = prior
+          ? prior.sha256 !== actual
           : !selected && !r.sha256;
-        if (
-          needsConfirmation &&
-          !confirm(
-            "无法验证原文件。确认绑定当前文件？\n" +
+        if (needsConfirmation) {
+          const message = prior?.sha256
+            ? "确认同名文件重绑？\n" +
+              r.name +
+              "\n原 SHA256 " +
+              prior.sha256 +
+              "\n新 SHA256 " +
+              actual
+            : "无法验证原文件。确认绑定当前文件？\n" +
               r.name +
               "\nSHA256 " +
-              actual,
-          )
-        )
-          throw new DOMException("已取消绑定", "AbortError");
+              actual;
+          if (!confirm(message))
+            throw new DOMException("已取消绑定", "AbortError");
+          confirmed.push(r);
+        }
         r.sha256 = actual;
+      }
+      // A file may have changed while the user reviewed this or another row.
+      for (const row of confirmed) {
+        ensureCurrent(dialog);
+        if ((await hash(row.name, true)) !== row.sha256)
+          throw Error("确认后文件已变化，请重新核对 · " + row.name);
       }
       ensureCurrent(dialog);
       commit(next);
