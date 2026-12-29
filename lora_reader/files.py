@@ -55,7 +55,11 @@ def directory(root, rel):
 def load(path, default=None):
     if not path.exists() and default is not None:
         return default
-    record = json.loads(path.read_text(encoding="utf-8-sig"))
+    return decode_object(path.read_text(encoding="utf-8-sig"))
+
+
+def decode_object(text):
+    record = json.loads(text)
     if not isinstance(record, dict):
         raise json.JSONDecodeError("Expected an object", "", 0)
     return record

@@ -1253,3 +1253,137 @@ def test_config_rejects_non_string_preconditions(library, invalid):
         )
         assert result.status_code == 400
     assert client.get("/config").json == before
+
+
+def test_scan_stats_only_models_and_builds_each_cover_once(library, monkeypatch):
+    from pathlib import Path
+
+    from lora_reader import index
+
+    root, _, client = library
+    (root / "unrelated.bin").touch()
+    (root / "fox.png").touch()
+    (root / "fox_1.webp").touch()
+    stat = Path.stat
+    url = index.preview_url
+    calls = []
+
+    def track(path, *args, **kwargs):
+        assert path.name != "unrelated.bin"
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", track)
+    monkeypatch.setattr(
+        index,
+        "preview_url",
+        lambda folder, name: calls.append(name) or url(folder, name),
+    )
+    item = scan(client)[0]
+    assert calls == ["fox.png", "fox_1.webp"]
+    assert item["preview_path"] == item["covers"][0]
+    (root / "fox.png").unlink()
+    assert scan(client)[0]["covers"] == item["covers"][1:]
+
+
+def test_scan_sidecar_same_signature(library):
+    import os
+
+    root, _, client = library
+    side = root / "fox.json"
+    original = side.stat()
+    assert len(scan(client, q="old")) == 1
+    side.write_bytes(side.read_bytes().replace(b"old", b"new"))
+    os.utime(side, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert not scan(client, q="old")
+    assert scan(client, q="new")[0]["config"]["activation_text"] == "new"
+
+
+def test_scan_sidecar_link_swap(library, monkeypatch):
+    from lora_reader import index
+
+    root, state, _ = library
+    original = index.prepare_all
+
+    def swap(jobs):
+        side = root / "fox.json"
+        side.unlink()
+        side.symlink_to(state / "config.json")
+        return original(jobs)
+
+    monkeypatch.setattr(index, "prepare_all", swap)
+    with pytest.raises(OSError):
+        index.scan(root, state, {})
+
+
+def test_scan_resolves_shared_sidecar_directory_once(library, monkeypatch):
+    import os
+    from pathlib import Path
+
+    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        pytest.skip("No directory-relative open")
+    root, _, client = library
+    for i in range(10):
+        model(root / f"{i}.safetensors")
+        (root / f"{i}.json").write_text('{"notes": "sample"}')
+    resolve = Path.resolve
+
+    def check(path, *a, **kw):
+        assert path.suffix != ".json"
+        return resolve(path, *a, **kw)
+
+    monkeypatch.setattr(Path, "resolve", check)
+    assert len(scan(client, q="sample")) == 10
+
+
+@pytest.mark.parametrize(
+    "route", ["/scan-all-loras", "/lora-files", "/health", "/lora-combinations"]
+)
+@pytest.mark.parametrize("portable", [False, True])
+def test_sidecar_removed_during_scan(library, monkeypatch, route, portable):
+    import os
+    import sqlite3
+    from contextlib import closing
+
+    from lora_reader import index
+
+    root, state, client = library
+    model(root / "fox.safetensors", {"ss_trigger_words": "headerword"})
+    model(root / "other.safetensors")
+    assert len(scan(client, q="old")) == 1
+    original = index.prepare_all
+
+    def remove_sidecar(jobs):
+        (root / "fox.json").unlink()
+        return original(jobs)
+
+    if portable:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(index, "prepare_all", remove_sidecar)
+    response = client.get(route)
+    assert response.status_code == 200
+    if route in ("/scan-all-loras", "/lora-files"):
+        fox, other = response.json["lora_files"]
+        assert not fox["has_config"]
+        assert fox["config"] == {"activation_text": "headerword"}
+        assert other["base_name"] == "other"
+    # Inspect this transaction before a later scan could repair stale terms.
+    with closing(sqlite3.connect(next(state.glob("*.sqlite")))) as db:
+        assert db.execute(
+            "SELECT count(*) FROM search WHERE search MATCH 'old'"
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT path FROM assets JOIN search ON assets.rowid=search.rowid WHERE search MATCH 'headerword'"
+        ).fetchall() == [("fox.safetensors",)]
+
+
+def test_sidecar_permission_error_propagates(library, monkeypatch):
+    from lora_reader import index
+
+    root, state, _ = library
+
+    def denied(*args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(index, "read_sidecar", denied)
+    with pytest.raises(PermissionError):
+        index.scan(root, state, {})
