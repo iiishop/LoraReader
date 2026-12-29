@@ -329,6 +329,130 @@ describe('latest request owns data, errors and loading', () => {
     })
   })
 
+  it('never broadcasts a superseded POST /config 200 or overwrites a newer sibling window', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const heldPost = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'initial-160' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'initial-160',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockReturnValueOnce(heldPost.promise)
+      .mockResolvedValueOnce(
+        Response.json({ library_id: 'winner-12', lora_path: '/lib/c' }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+
+    const staleSwitch = scan(false, '/lib/b')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    // Sibling window B commits a newer switch while A's earlier POST 200 is still held.
+    const newerNotice = {
+      sender: 'window-b',
+      token: 'window-b:1',
+      libraryId: 'winner-12',
+    }
+    storage.set('lorareader.library_switch', JSON.stringify(newerNotice))
+    applyExternalLibrarySwitch(newerNotice)
+
+    heldPost.resolve(Response.json({ library_id: 'older-8' }))
+    await staleSwitch
+    expect(posted).toEqual([])
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toEqual(newerNotice)
+    expect(notices.value).toEqual([])
+    expect(scopeUncertain.value).toBe(true)
+    expect(problem.value).toContain('其他窗口')
+    expect(assets.value).toEqual([])
+  })
+
+  it('publishes a winning POST /config 200 after GET /config confirms it superseded an earlier sibling switch', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const heldPost = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'start-win' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'start-win',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockReturnValueOnce(heldPost.promise)
+      .mockResolvedValueOnce(
+        Response.json({ library_id: 'server-winner', lora_path: '/lib/b' }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'server-winner',
+          directories: ['A'],
+          lora_files: [b],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+
+    const winningSwitch = scan(false, '/lib/b')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    // Sibling window committed earlier on server and published first.
+    const earlierNotice = {
+      sender: 'window-b',
+      token: 'window-b:2',
+      libraryId: 'earlier-loser',
+    }
+    storage.set('lorareader.library_switch', JSON.stringify(earlierNotice))
+    applyExternalLibrarySwitch(earlierNotice)
+
+    heldPost.resolve(Response.json({ library_id: 'server-winner' }))
+    await winningSwitch
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ libraryId: 'server-winner' })
+    expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+    expect(assets.value).toEqual([b])
+    expect(scopeUncertain.value).toBe(false)
+  })
+
   it.each(['completed', 'failed', 'cancelled'])(
     'retires only the previous completion before a second scan ends as %s',
     async (status) => {

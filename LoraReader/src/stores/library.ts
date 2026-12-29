@@ -653,6 +653,9 @@ export async function scan(
   problem.value = ''
 
   const run = (async () => {
+    let savedLibraryId = ''
+    let supersededDuringPost = false
+    let postReturnedBaseline: SwitchBaseline | undefined
     try {
       // Every POST creates a new library ID, even for the same directory.
       // After a lost response, only replay if the original library is still
@@ -689,18 +692,26 @@ export async function scan(
             controller.signal,
           )
           if (turn !== generation) return
-          switchBaseline = publishLibrarySwitch({
-            libraryId: saved.library_id,
-          })
-          // The switch is committed even if the following config GET fails.
-          adopt({
-            ...settings.value,
-            library_id: saved.library_id,
-            lora_path: path,
-          })
-          // Navigate into the new library immediately upon switch commit,
-          // never asynchronously on scan completion.
-          page.value = '全部 LoRA'
+          savedLibraryId = saved.library_id
+          supersededDuringPost = hasExternalSwitchSince(
+            switchBaseline,
+            saved.library_id,
+          )
+          postReturnedBaseline = captureSwitchBaseline()
+          // Do not broadcast saved.library_id until GET /config confirms it is
+          // still the live server selection; an out-of-order older POST 200 must
+          // never invalidate a sibling window that already committed a newer ID.
+          if (!supersededDuringPost) {
+            // The switch is committed even if the following config GET fails.
+            adopt({
+              ...settings.value,
+              library_id: saved.library_id,
+              lora_path: path,
+            })
+            // Navigate into the new library immediately upon switch commit,
+            // never asynchronously on scan completion.
+            page.value = '全部 LoRA'
+          }
         } catch (error) {
           if (turn !== generation || isAbortError(error)) return
           // A lost POST response can hide a committed switch. Keep the retry
@@ -710,10 +721,12 @@ export async function scan(
             error.status >= 500 ||
             libraryChanged(error)
           ) {
-            switchBaseline = publishLibrarySwitch({
-              invalidatedLibraryId: baseLibrary || undefined,
-              uncertain: true,
-            })
+            if (baseLibrary && !hasExternalSwitchSince(switchBaseline, '')) {
+              switchBaseline = publishLibrarySwitch({
+                invalidatedLibraryId: baseLibrary,
+                uncertain: true,
+              })
+            }
             scopeUncertain.value = true
             discardResults()
             page.value = '设置'
@@ -733,7 +746,16 @@ export async function scan(
         controller.signal,
       )
       if (turn !== generation) return
-      assertNoExternalSwitch(switchBaseline, config.library_id || '')
+      const activeBaseline = postReturnedBaseline ?? switchBaseline
+      assertNoExternalSwitch(activeBaseline, config.library_id || '')
+      if (savedLibraryId) {
+        if (config.library_id !== savedLibraryId) {
+          throw externalSwitchFailure()
+        }
+        switchBaseline = publishLibrarySwitch({
+          libraryId: savedLibraryId,
+        })
+      }
       if (expected && config.library_id !== expected)
         throw new Failure(409, 'Library changed')
       adopt(config)
@@ -923,6 +945,17 @@ export async function scan(
           turn,
           externalSwitchErrors.has(e),
         )
+      if (
+        savedLibraryId &&
+        !supersededDuringPost &&
+        baseLibrary &&
+        !hasExternalSwitchSince(switchBaseline, savedLibraryId)
+      ) {
+        publishLibrarySwitch({
+          invalidatedLibraryId: baseLibrary,
+          uncertain: true,
+        })
+      }
       problem.value =
         message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
     } finally {
