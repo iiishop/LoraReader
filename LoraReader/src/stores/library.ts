@@ -428,6 +428,10 @@ function isStrictlyNewerEpoch(
   return undefined
 }
 
+function noticePhase(notice: LibrarySwitchNotice): number {
+  return notice.uncertain && !notice.libraryId ? 1 : 0
+}
+
 function shouldPreserveStoredNotice(
   stored: LibrarySwitchNotice | undefined,
   incoming: LibrarySwitchNotice,
@@ -441,10 +445,13 @@ function shouldPreserveStoredNotice(
     typeof incoming.librarySeq === 'number'
   ) {
     if (stored.librarySeq > incoming.librarySeq) return true
+    // Within the same library_seq, an invalidation tombstone (phase 1) strictly
+    // outranks the earlier alive record (phase 0), so a tombstone replaces an
+    // alive record at the same seq, while a stale alive record cannot resurrect
+    // a tombstoned seq.
     if (
       stored.librarySeq === incoming.librarySeq &&
-      stored.libraryId &&
-      !incoming.libraryId
+      noticePhase(stored) > noticePhase(incoming)
     ) {
       return true
     }
@@ -919,6 +926,23 @@ export async function scan(
             stateId: config.state_id,
           })
           publishedSavedSwitch = true
+        }
+      } else if (
+        config.library_id &&
+        config.state_id &&
+        typeof config.library_seq === 'number'
+      ) {
+        const stored = readSwitchNotice()
+        if (
+          (stored && isStrictlyNewerEpoch(configEpoch, stored) === true) ||
+          (latestExternalSwitch &&
+            isStrictlyNewerEpoch(configEpoch, latestExternalSwitch) === true)
+        ) {
+          switchBaseline = publishLibrarySwitch({
+            libraryId: config.library_id,
+            librarySeq: config.library_seq,
+            stateId: config.state_id,
+          })
         }
       }
       if (expected && config.library_id !== expected)

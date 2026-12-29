@@ -582,6 +582,135 @@ describe('latest request owns data, errors and loading', () => {
     expect(notices.value).toEqual([])
   })
 
+  it('publishes same-seq invalidation tombstones over alive records while protecting higher library_seq windows', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    // Seed shared storage with an alive record at seq=2 (as after a prior UI switch).
+    storage.set(
+      'lorareader.library_switch',
+      JSON.stringify({
+        sender: 'seed-tab',
+        token: 'seed-tab:1',
+        libraryId: 'lib-seq-2',
+        librarySeq: 2,
+        stateId: 'state-tomb',
+      }),
+    )
+    // Load seq=2, then observe a real server 409 on seq=2 -> must publish (seq=2, uncertain) tombstone!
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-2',
+          library_seq: 2,
+          state_id: 'state-tomb',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-2',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-2',
+          library_seq: 2,
+          state_id: 'state-tomb',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: 'Library changed' }, { status: 409 }),
+      )
+      // Subsequent retry GET /config observes strictly newer seq=3 -> must advance shared storage to seq=3!
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-3',
+          library_seq: 3,
+          state_id: 'state-tomb',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-3',
+          directories: ['A'],
+          lora_files: [b],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+    await scan(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({
+      invalidatedLibraryId: 'lib-seq-2',
+      librarySeq: 2,
+      stateId: 'state-tomb',
+      uncertain: true,
+    })
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toMatchObject({
+      invalidatedLibraryId: 'lib-seq-2',
+      librarySeq: 2,
+      stateId: 'state-tomb',
+      uncertain: true,
+    })
+
+    // Retrying adopts seq=3 and upgrades shared storage from (seq=2, tombstone) to (seq=3, alive).
+    await scan(false, undefined, undefined, 'retry')
+    expect(scopeUncertain.value).toBe(false)
+    expect(assets.value).toEqual([b])
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toMatchObject({
+      libraryId: 'lib-seq-3',
+      librarySeq: 3,
+      stateId: 'state-tomb',
+    })
+
+    // A late tombstone for seq=2 must NOT invalidate this window already on seq=3.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'slow-tab',
+        token: 'slow-tab:1',
+        invalidatedLibraryId: 'lib-seq-2',
+        librarySeq: 2,
+        stateId: 'state-tomb',
+        uncertain: true,
+      }),
+    ).toBe(false)
+    expect(scopeUncertain.value).toBe(false)
+    // A same-seq tombstone for seq=3 DOES invalidate this window on seq=3.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'other-tab',
+        token: 'other-tab:2',
+        invalidatedLibraryId: 'lib-seq-3',
+        librarySeq: 3,
+        stateId: 'state-tomb',
+        uncertain: true,
+      }),
+    ).toBe(true)
+    expect(scopeUncertain.value).toBe(true)
+  })
+
   it.each(['completed', 'failed', 'cancelled'])(
     'retires only the previous completion before a second scan ends as %s',
     async (status) => {
