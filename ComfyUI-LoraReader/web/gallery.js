@@ -304,6 +304,7 @@ function openLibrary({
       e.key === "Escape" &&
       !e.isComposing &&
       dialog.matches(":modal") &&
+      !document.querySelector("dialog.lr-atelier[open]") &&
       !shadow.activeElement
     ) {
       e.preventDefault();
@@ -811,27 +812,6 @@ function openLibrary({
       ),
     );
     pane.append(button("编辑本机标记", () => edit(item), "edit"));
-    if (existing?.costume || (item.costumeOptions?.length && existing)) {
-      pane.append(
-        button("试衣间", () => {
-          const event = new CustomEvent("lorareader:open-atelier", {
-            cancelable: true,
-            detail: {
-              node,
-              rowId: existing.row_id,
-              mode: "drawer",
-              readerStatus,
-              draft: structuredClone(draft),
-              apply: async (next) => {
-                Object.assign(draft, structuredClone(next));
-                refresh();
-              },
-            },
-          });
-          if (window.dispatchEvent(event)) note("试衣间未加载");
-        }),
-      );
-    }
     const mount = element("div", "layer-drop");
     pane.append(mount);
     window.dispatchEvent(
@@ -839,6 +819,31 @@ function openLibrary({
         detail: {
           node,
           name: item.name,
+          item,
+          existing,
+          openAtelier(source) {
+            const base = JSON.stringify(draft);
+            window.dispatchEvent(
+              new CustomEvent("lorareader:open-atelier", {
+                cancelable: true,
+                detail: {
+                  node,
+                  rowId: existing?.row_id,
+                  mode: "drawer",
+                  source,
+                  models,
+                  readerStatus,
+                  draft: structuredClone(draft),
+                  apply: async (next) => {
+                    if (!dialog.open || busy || JSON.stringify(draft) !== base)
+                      throw Error("图库草稿已变化，请重新打开试衣间");
+                    Object.assign(draft, structuredClone(next));
+                    refresh();
+                  },
+                },
+              }),
+            );
+          },
           container: mount,
           signal: request.signal,
         },

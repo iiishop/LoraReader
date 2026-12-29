@@ -1,0 +1,340 @@
+dialog.lr-atelier {
+  color-scheme: light;
+  position: fixed;
+  width: min(1160px, 96vw);
+  height: min(800px, 94vh);
+  max-width: none;
+  max-height: none;
+  border: none;
+  padding: 0;
+  margin: auto;
+  overflow: hidden;
+  color: #1d1d1f;
+  background: #f5f5f7;
+  border-radius: 24px;
+  box-shadow: 0 22px 84px #11182742;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.lr-atelier[open] {
+  display: flex;
+  flex-direction: column;
+}
+.lr-atelier::backdrop {
+  background: #13233866;
+  backdrop-filter: blur(4px);
+}
+.lr-atelier.compact {
+  width: min(920px, 96vw);
+  height: min(680px, 94vh);
+  margin: 0;
+}
+.lr-atelier * {
+  box-sizing: border-box;
+}
+.lr-atelier :is(header, footer, .line, .actions) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lr-atelier :is(header, footer) {
+  background: white;
+  padding: 12px 20px;
+  flex: none;
+}
+.lr-atelier strong {
+  font-size: 18px;
+  font-weight: 650;
+}
+.lr-atelier :is(output, header strong, .line label) {
+  flex: 1;
+}
+.lr-atelier :is(button, select) {
+  background: #edeff3;
+  color: #202127;
+  font: inherit;
+  border: 0;
+  padding: 7px 12px;
+  min-height: 34px;
+  border-radius: 12px;
+  cursor: pointer;
+  max-width: 100%;
+  margin: 2px 0;
+}
+.lr-atelier select {
+  max-width: 48%;
+}
+.lr-atelier button:hover {
+  background: #e1eafa;
+}
+.lr-atelier button:active {
+  opacity: 0.75;
+}
+.lr-atelier button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.lr-atelier button.primary {
+  background: #0071e3;
+  color: white;
+  font-weight: 600;
+}
+.lr-atelier button.selected {
+  background: #eaf4ff;
+  color: #005dbf;
+  font-weight: 600;
+}
+.lr-atelier button.selected:before {
+  content: "✓  ";
+}
+.lr-atelier :focus-visible {
+  outline: 2px solid #0071e3;
+  outline-offset: 2px;
+}
+.lr-atelier main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34%;
+  min-height: 0;
+  padding: 14px;
+  gap: 14px;
+}
+.lr-atelier :is(section, aside) {
+  background: white;
+  border-radius: 18px;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+.lr-atelier section {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+}
+.lr-atelier aside button {
+  margin-right: 4px;
+}
+.lr-atelier .member {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.lr-atelier :is(p, h3) {
+  white-space: pre-wrap;
+  margin: 6px 0;
+}
+.lr-atelier h3 {
+  font-size: 14px;
+  margin-top: 14px;
+}
+.lr-atelier :is(small, summary, .hint, output) {
+  color: #596576;
+  font-size: 13px;
+}
+.lr-atelier small {
+  display: block;
+  margin: 8px 0;
+}
+.lr-atelier details {
+  margin: 10px 0;
+  border-block: 1px solid #e8e9ed;
+  padding: 9px 0;
+}
+.lr-atelier summary {
+  cursor: pointer;
+  color: #0066c7;
+}
+.lr-atelier .warn {
+  color: #945600;
+}
+.lr-atelier .hero {
+  flex: 1;
+  min-height: 90px;
+  cursor: zoom-in;
+}
+.lr-atelier .photo {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  background: linear-gradient(145deg, #f5f7fa, #e9edf4);
+  color: #617086;
+  border-radius: 12px;
+  overflow: hidden;
+  font-size: 13px;
+}
+.lr-atelier .photo img {
+  height: 100%;
+  width: 100%;
+  object-fit: contain;
+}
+.lr-atelier .caption {
+  padding: 8px;
+  flex: none;
+}
+.lr-atelier .caption p {
+  max-height: 44px;
+  overflow: auto;
+}
+.lr-atelier .fan {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: 8px;
+  overflow: auto hidden;
+  min-height: 205px;
+  flex: none;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+  padding-inline: calc(50% - 66px);
+}
+.lr-atelier .fan button {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 6px;
+  height: 168px;
+  flex: 0 0 132px;
+  min-width: 0;
+  padding: 6px;
+  box-shadow: 0 4px 14px #172d4621;
+  background: white;
+  user-select: none;
+  transform: rotate(var(--turn));
+  transition: transform 140ms ease-out;
+}
+.lr-atelier .fan button span:last-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lr-atelier .fan button.chosen {
+  outline: 2px solid #0071e3;
+  transform: translateY(-8px);
+  font-weight: 600;
+  color: #0066c7;
+}
+.lr-atelier .fan .chosen span:last-child:before {
+  content: "✓ ";
+}
+.lr-atelier .fan button:focus-visible {
+  box-shadow: 0 0 0 5px #0071e338;
+}
+.lr-atelier .hint {
+  min-height: 20px;
+  color: #0066c7;
+}
+.lr-atelier .actions {
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.lr-atelier .delta {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  max-height: 110px;
+  overflow: auto;
+  padding: 0 22px 8px;
+  font-size: 13px;
+}
+.lr-atelier .delta b {
+  color: #596576;
+}
+.lr-atelier .delta div:nth-child(2) b {
+  color: #0066c7;
+}
+.lr-atelier.sheet {
+  display: block;
+  width: min(500px, 90vw);
+  height: fit-content;
+  max-height: 80vh;
+  padding: 24px;
+  overflow: auto;
+  background: white;
+}
+.lr-atelier.sheet:not([open]),
+.lr-atelier .tab {
+  display: none;
+}
+.lr-atelier label {
+  display: block;
+  padding: 7px 0;
+}
+.lr-atelier input {
+  accent-color: #0071e3;
+  margin-right: 8px;
+}
+.lr-atelier.large .hero {
+  position: relative;
+  z-index: 1;
+  cursor: zoom-out;
+  background: white;
+}
+.lr-atelier.large .hero:after {
+  content: "Esc 收起";
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  background: #182538c9;
+  color: white;
+  padding: 6px 10px;
+  border-radius: 12px;
+}
+.lr-atelier.stable .fan button {
+  transition: none;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lr-atelier .fan button {
+    transition: none;
+    transform: none;
+  }
+}
+@media (max-width: 819px) {
+  .lr-atelier main {
+    grid-template-columns: 1fr;
+  }
+  .lr-atelier:not(.stack) aside,
+  .lr-atelier.stack section {
+    display: none;
+  }
+  .lr-atelier .tab {
+    display: block;
+  }
+}
+.lr-atelier.plain :is(.hero, .fan, .hint, .actions) {
+  display: none;
+}
+.lr-atelier.plain main {
+  grid-template-columns: 1fr 2fr;
+}
+.lr-atelier.plain .caption {
+  margin: auto;
+}
+
+.lr-atelier.large .hero .photo {
+  position: absolute;
+  top: -10px;
+  left: 0;
+  height: calc(100% + 82px);
+  box-shadow: 0 8px 30px #141c3026;
+}
+.lr-atelier .caption {
+  height: 78px;
+}
+.lr-atelier .fan {
+  flex-shrink: 0;
+}
+.lr-atelier.compact .fan {
+  min-height: 175px;
+}
+.lr-atelier.compact .fan button {
+  height: 140px;
+}
+.lr-atelier.compact .hero {
+  min-height: 114px;
+}
