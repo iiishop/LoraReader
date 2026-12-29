@@ -344,3 +344,242 @@ def test_copy_checks_actual_widgets(tmp_path, index, slot, value, field, named):
     out = read_png(tmp_path, **fields)
     assert out["level"] == "restorable_combo" and "workflow" not in out
     assert field in str(out["unknown"])
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["Style (XL)/", "[SDXL]/", "styles-v2-/", "0/中文 +#%/", "[SDXL]\\", "1.2.3.4/"],
+)
+def test_portable_path_round_trip(tmp_path, monkeypatch, folder):
+    fields = proof_graph()
+    take = fields["lr_atelier"]
+    name = folder + "Amber.safetensors"
+    ckpt = folder + "base.safetensors"
+    rel = name.replace("\\", "/")
+    words = r"banxia \(series\)\, hi"
+    take.update(
+        engine_version="1.2.3.4",
+        warnings=[name + ": disabled"],
+        word_sources={words: []},
+        resolved_trigger_words=words,
+    )
+    costume = {"source_name": name, "prompt": [words], "source_sha256": C}
+    row = take["snapshot"]["rows"][0]
+    actual = take["applied_rows"][0]
+    row.update(
+        name=name,
+        reader_rel_path=rel,
+        trigger_words=[words],
+        copied_costume=costume,
+        costume=costume,
+    )
+    actual.update(
+        name=name, reader_rel_path=rel, costume_source=costume, emits_words=[words]
+    )
+    prompt = fields["prompt"]
+    for key, field, value in [
+        ("1", "snapshot", json.dumps(take["snapshot"])),
+        ("2", "ckpt_name", ckpt),
+    ]:
+        prompt[key]["inputs"][field] = value
+        fields["workflow"]["nodes"][int(key) - 1]["widgets_values"][0] = value
+    monkeypatch.setattr(proof, "checkpoint_sha", lambda _: B)
+    frozen = proof.freeze(take, prompt, "8")
+    assert frozen["scope"] == "verified"
+    assert frozen["ckpt_name"] == ckpt
+    assert frozen["engine_version"] == "1.2.3.4"
+    assert frozen["word_sources"] == {words: []}
+    assert frozen["warnings"] == take["warnings"]
+    assert frozen["snapshot"]["rows"][0] == row
+    assert frozen["applied_rows"][0]["name"] == name
+    assert frozen["applied_rows"][0]["reader_rel_path"] == rel
+    assert frozen["applied_rows"][0]["costume_source"]["source_name"] == name
+    assert frozen["applied_rows"][0]["emits_words"] == [words]
+    fields["lr_atelier"] = frozen
+    parsed = read_png(tmp_path, **fields)
+    assert parsed["level"] == "recoverable_workflow", parsed["unknown"]
+    db = store.Archive(tmp_path)
+    db.add(frozen, "result.png", B)
+    assert db.history(A)[0]["applied_rows"][0]["name"] == name
+    assert (
+        proof.flat_rows(
+            {
+                "1": {
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "lora_name": name,
+                        "strength_model": 1,
+                        "strength_clip": 1,
+                    },
+                }
+            },
+            None,
+        )[0]["name"]
+        == name
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "/private/x",
+        "D:/private/x",
+        r"\\host\share\x",
+        "../x",
+        "a//x",
+        "CON/x",
+        "https://host/x",
+        "a\x00x",
+        None,
+        "",
+    ],
+)
+def test_invalid_paths_never_leave_half_rows(tmp_path, monkeypatch, name):
+    f = proof_graph()
+    take = f["lr_atelier"]
+    take["snapshot"].update(
+        scene="clouds", rows=[dict(take["snapshot"]["rows"][0], name=name)]
+    )
+    take["applied_rows"][0]["name"] = name
+    take["ckpt_name"] = name
+    f["prompt"]["2"]["inputs"]["ckpt_name"] = name
+    monkeypatch.setattr(
+        proof, "checkpoint_sha", lambda _: pytest.fail("unsafe path lookup")
+    )
+    frozen = proof.freeze(take, f["prompt"], "8")
+    assert frozen["scope"] == "partial"
+    assert not frozen["snapshot"]["rows"] and not frozen["applied_rows"]
+    assert "ckpt_name" not in frozen
+    assert {"snapshot_rows", "applied_rows", "ckpt_name"} <= set(
+        frozen["incomplete_fields"]
+    )
+    for source in (take, frozen):
+        out = read_png(tmp_path, lr_atelier=source)
+        assert out["level"] == "reference_only" and "路径" in str(out["unknown"])
+
+
+def test_incomplete_rows_and_text(tmp_path, monkeypatch):
+    f = proof_graph()
+    take = f["lr_atelier"]
+    take["snapshot"]["rows"][1]["row_id"] = " "
+    take["snapshot"]["scene"] = "sky,/private/test"
+    take["applied_rows"].append({"row_id": "broken"})
+    take["applied_rows"][0]["reader_rel_path"] = r"bad\path"
+    take["warnings"] = ["[SDXL]/a: token=private"]
+    f["prompt"]["3"]["inputs"]["text"] = r"sky,\Users\private"
+    monkeypatch.setattr(proof, "checkpoint_sha", lambda _: B)
+    frozen = proof.freeze(take, f["prompt"], "8")
+    assert frozen["scope"] == "partial" and "private" not in str(frozen)
+    assert {
+        "snapshot_rows",
+        "applied_rows",
+        "scene",
+        "resolved_positive",
+        "reader_rel_path",
+    } <= set(frozen["incomplete_fields"])
+    assert len(frozen["applied_rows"]) == len(frozen["snapshot"]["rows"]) == 1
+    out = read_png(tmp_path, lr_atelier=frozen)
+    assert out["level"] == "restorable_combo" and "snapshot_rows" in out["unknown"]
+    db = store.Archive(tmp_path)
+    db.add(frozen, "test.png", C)
+    assert not db.history(A)
+
+
+def test_flat_invalid_paths_reported(tmp_path):
+    out = read_png(
+        tmp_path,
+        prompt={
+            "1": {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "lora_name": "../bad.safetensors",
+                    "strength_model": 1,
+                    "strength_clip": 1,
+                },
+            }
+        },
+    )
+    assert out["level"] == "reference_only" and "路径" in str(out["unknown"])
+
+
+def test_structured_fields_are_typed():
+    take = record("one", B, 0.5)
+    take.update(
+        ckpt_sha256="short",
+        engine_version="1.2.3.4",
+        sampling={"seed": "18446744073709551615", "cfg": float("inf")},
+    )
+    row = take["snapshot"]["rows"][0]
+    row.update(sha256="short", locked="false", strength_model=float("nan"))
+    projected = proof.project(take)
+    assert projected["engine_version"] == "1.2.3.4"
+    assert projected["sampling"] == {"seed": "18446744073709551615"}
+    assert "ckpt_sha256" not in projected
+    assert (
+        not {"sha256", "locked", "strength_model"}
+        & projected["snapshot"]["rows"][0].keys()
+    )
+
+
+def test_legacy_empty_projection_with_prompt_rows_is_not_a_combo(tmp_path):
+    fields = proof_graph()
+    fields["lr_atelier"]["snapshot"].update(rows=[], scene="clouds")
+    fields["lr_atelier"]["applied_rows"] = []
+    out = read_png(tmp_path, **fields)
+    assert out["level"] == "reference_only" and "路径" in str(out["unknown"])
+
+
+def test_missing_digest_survives_second_projection():
+    take = record("one", B, 0.5)
+    take["applied_rows"][0]["sha256"] = "short"
+    result = proof.project(proof.project(take))
+    assert "sha256" in result["incomplete_fields"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"view,\\net\share",
+        r"view,\Users\demo",
+        r"view,C:\data",
+        "https://example.org",
+        "localhost",
+        "127.0.0.1",
+        "token=secret",
+        "Bearer secret",
+    ],
+)
+def test_sensitive_prose_is_not_a_registered_path(text):
+    take = record("one", B, 0.5)
+    take.update(external_scene_in=text, resolved_negative=text, word_sources={text: []})
+    take["snapshot"]["rows"][0].update(
+        copied_costume={"name": text, "prompt": [text]}, extra_triggers=[text]
+    )
+    result = proof.project(take)
+    assert text not in json.dumps(result, ensure_ascii=False)
+    assert {
+        "external_scene_in",
+        "resolved_negative",
+        "word_sources",
+        "extra_triggers",
+        "name",
+        "prompt",
+    } <= set(result["incomplete_fields"])
+
+
+def test_warning_path_exception_is_for_registered_rows_only():
+    take = record("one", B, 0.6)
+    take["warnings"] = ["landscape,/private/x: failed", "token=private/dir: disabled"]
+    assert "private" not in str(proof.project(take))
+
+
+def test_missing_execution_digest_is_not_indexed(monkeypatch, tmp_path):
+    f = proof_graph()
+    take = f["lr_atelier"]
+    del take["applied_rows"][0]["sha256"]
+    monkeypatch.setattr(proof, "checkpoint_sha", lambda _: B)
+    frozen = proof.freeze(take, f["prompt"], "8")
+    assert frozen["scope"] == "partial"
+    db = store.Archive(tmp_path)
+    db.add(frozen, "result.png", C)
+    assert not db.history(A)

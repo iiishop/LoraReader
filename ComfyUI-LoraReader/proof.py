@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import math
 import re
 import sqlite3
 import uuid
@@ -22,81 +23,221 @@ resolve_proof = store.resolve_proof
 # Only selected, typed data crosses into the portable namespace. Comfy's
 # own prompt/workflow chunks are deliberately independent of this projection.
 PRIVATE = re.compile(
-    r"(?i)(?:[a-z]:[\\/]|(?<!\w)[/\\]|://|localhost|\b(?:\d{1,3}\.){3}\d{1,3}\b|bearer\s|(?:token|password|api[_-]?key)\s*[:=]|\b(?:sk-|ghp_|github_pat_))"
+    r"(?i)(?:[a-z]:[\\/]|(?<!\w)(?:/|\\\\|\\(?=\w))|://|localhost|\b(?:\d{1,3}\.){3}\d{1,3}\b|bearer\s|(?:token|password|api[_-]?key)\s*[:=]|\b(?:sk-|ghp_|github_pat_))"
 )
-TAKE = "take_version take_id created_at workflow_id node_id engine engine_version compare_group_id candidate_id resolved_positive resolved_negative resolved_trigger_words external_scene_in external_negative_in"
+TAKE = "take_version take_id created_at workflow_id node_id engine engine_version compare_group_id candidate_id"
 OUTPUT = "schema_version proof_id saved_at output_node_id batch_index scope ckpt_name ckpt_sha256"
-SNAP = "schema_version snapshot_id engine scene negative words_only preserve_original_prompt original_positive"
+SNAP = "schema_version snapshot_id engine words_only preserve_original_prompt"
 ROW = "row_id name sha256 reader_rel_path role enabled locked strength_model strength_clip linked trigger_mode trigger_source"
-ACTUAL = "row_id name sha256 reader_rel_path role configured_m configured_c effective_m effective_c schedule_active emits_words"
+ACTUAL = "row_id name sha256 reader_rel_path role configured_m configured_c effective_m effective_c schedule_active"
 SAMPLING = "seed steps cfg sampler_name scheduler denoise width height batch_size"
+BOOL = {
+    "enabled",
+    "locked",
+    "linked",
+    "schedule_active",
+    "words_only",
+    "preserve_original_prompt",
+    "model",
+    "clip",
+    "scene_in",
+    "negative_in",
+}
+INTEGER = {
+    "take_version",
+    "schema_version",
+    "batch_index",
+    "seed",
+    "steps",
+    "width",
+    "height",
+    "batch_size",
+}
+NUMBER = {
+    "strength_model",
+    "strength_clip",
+    "configured_m",
+    "configured_c",
+    "effective_m",
+    "effective_c",
+    "cfg",
+    "denoise",
+}
+IDENTIFIER = re.compile(r"[\w.:+@-]+")
+DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 
 
 def public(value):
+    """Only for prose. Backslash-escaped punctuation is valid prompt syntax."""
+    return isinstance(value, str) and not PRIVATE.search(value)
+
+
+def relative_name(value, *, reader=False):
+    if not isinstance(value, str):
+        return False
+    try:
+        # Validate in wire format, but keep the exact host registration spelling.
+        store.relative(value if reader else value.replace("\\", "/"))
+    except ValueError:
+        return False
+    return True
+
+
+def scalar(key, value):
+    if key in ("name", "source_name", "ckpt_name", "reader_rel_path"):
+        return relative_name(value, reader=key == "reader_rel_path")
+    if key.endswith("sha256"):
+        return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+    if key in BOOL:
+        return type(value) is bool
+    if key == "seed" and isinstance(value, str):
+        return re.fullmatch(r"[0-9]+", value) is not None
+    if key in INTEGER:
+        return type(value) is int and value >= 0
+    if key in NUMBER:
+        return type(value) is int or type(value) is float and math.isfinite(value)
+    if (
+        key in ("node_id", "output_node_id", "candidate_id", "id")
+        and type(value) is int
+    ):
+        return True
     return (
-        isinstance(value, (int, float, bool))
-        or isinstance(value, str)
-        and not PRIVATE.search(value)
+        isinstance(value, str)
+        and IDENTIFIER.fullmatch(value) is not None
+        and not re.match(
+            r"(?i)(?:sk-|ghp_|github_pat_|token:|password:|api[_-]?key:)", value
+        )
     )
 
 
-def select(obj, keys):
-    return {k: obj[k] for k in keys.split() if k in obj and public(obj[k])}
-
-
-def lines(obj, result, keys):
+def select(obj, keys, missing=None):
+    result = {}
     for key in keys.split():
         value = obj.get(key)
-        if isinstance(value, str) and public(value):
+        if value is None:
+            continue
+        if scalar(key, value):
             result[key] = value
-        elif isinstance(value, list):
-            result[key] = [s for s in value if isinstance(s, str) and public(s)]
+        elif missing is not None:
+            missing.add(key)
+    return result
+
+
+def warning(value, names):
+    if not isinstance(value, str):
+        return False
+    prefix, sep, message = value.partition(": ")
+    if not sep or not ("/" in prefix or "\\" in prefix):
+        return public(value)
+    return prefix in names and public(message)
+
+
+def texts(obj, result, keys, missing, *, multiple=False, valid=public):
+    for key in keys.split():
+        value = obj.get(key)
+        if value is None:
+            continue
+        if multiple and isinstance(value, list):
+            result[key] = [part for part in value if valid(part)]
+            if len(result[key]) != len(value):
+                missing.add(key)
+        elif valid(value):
+            result[key] = value
+        else:
+            missing.add(key)
+
+
+def project_rows(items, *, applied, missing):
+    rows = []
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or not scalar("row_id", item.get("row_id"))
+            or not relative_name(item.get("name"))
+        ):
+            missing.add("applied_rows" if applied else "snapshot_rows")
+            continue
+        row = select(item, ACTUAL if applied else ROW, missing)
+        if applied:
+            if type(item.get("emits_words")) is bool:
+                row["emits_words"] = item["emits_words"]
+            else:
+                texts(item, row, "emits_words", missing, multiple=True)
+            if not isinstance(item.get("costume_source"), dict):
+                row.update(select(item, "costume_source", missing))
+        else:
+            texts(
+                item,
+                row,
+                "trigger_words extra_triggers costume_words",
+                missing,
+                multiple=True,
+            )
+        for key in ("costume_source",) if applied else ("costume", "copied_costume"):
+            costume = item.get(key)
+            if isinstance(costume, dict):
+                detail = select(
+                    costume,
+                    "id row_id source_row_id source_name source_sha256",
+                    missing,
+                )
+                texts(costume, detail, "name", missing)
+                texts(costume, detail, "prompt", missing, multiple=True)
+                row[key] = detail
+        rows.append(row)
+    return rows
 
 
 def project(data):
-    result = select(data, TAKE + " " + OUTPUT)
-    snap = data["snapshot"]
-    doc = select(snap, SNAP)
-    doc["rows"] = []
-    for item in snap["rows"]:
-        row = select(item, ROW)
-        lines(item, row, "trigger_words extra_triggers costume_words")
-        for key in ("costume", "copied_costume"):
-            if isinstance(item.get(key), dict):
-                row[key] = select(
-                    item[key],
-                    "id name prompt row_id source_row_id source_name source_sha256",
-                )
-                lines(item[key], row[key], "prompt")
-        if "name" not in row or "row_id" not in row:
-            continue
-        doc["rows"].append(row)
-    result["snapshot"] = doc
-    result["word_sources"] = {
-        word: [
-            select(entry, "row_id layer")
-            for entry in entries
-            if isinstance(entry, dict)
-        ]
-        for word, entries in data.get("word_sources", {}).items()
-        if public(word) and isinstance(entries, list)
+    missing = {
+        k
+        for k in data.get("incomplete_fields", [])
+        if isinstance(k, str) and re.fullmatch(r"[a-z_][a-z0-9_]*", k)
     }
-    result["applied_rows"] = []
-    for item in data.get("applied_rows", []):
-        actual = select(item, ACTUAL)
-        lines(item, actual, "emits_words")
-        if isinstance(item.get("costume_source"), dict):
-            actual["costume_source"] = select(
-                item["costume_source"], "id name row_id source_row_id source_sha256"
-            )
-        elif public(item.get("costume_source")):
-            actual["costume_source"] = item["costume_source"]
-        result["applied_rows"].append(actual)
-    result["effective_ports"] = select(
-        data.get("effective_ports", {}), "model clip scene_in negative_in"
+    result = select(data, TAKE + " " + OUTPUT, missing)
+    texts(
+        data,
+        result,
+        "resolved_positive resolved_negative resolved_trigger_words external_scene_in external_negative_in",
+        missing,
     )
-    result["sampling"] = select(data.get("sampling", {}), SAMPLING)
-    lines(data, result, "incomplete_fields warnings")
+    snap = data["snapshot"]
+    doc = select(snap, SNAP, missing)
+    texts(snap, doc, "scene negative original_positive", missing)
+    doc["rows"] = project_rows(snap["rows"], applied=False, missing=missing)
+    result["snapshot"] = doc
+    result["applied_rows"] = project_rows(
+        data.get("applied_rows", []), applied=True, missing=missing
+    )
+    # Only a known row name can introduce a structured Loader warning.
+    # Arbitrary prose before a colon must not gain path privileges.
+    names = {r["name"] for r in doc["rows"] + result["applied_rows"]}
+    texts(
+        data,
+        result,
+        "warnings",
+        missing,
+        multiple=True,
+        valid=lambda value: warning(value, names),
+    )
+    sources = {}
+    for word, entries in data.get("word_sources", {}).items():
+        if public(word) and isinstance(entries, list):
+            sources[word] = [
+                select(entry, "row_id layer", missing)
+                for entry in entries
+                if isinstance(entry, dict)
+            ]
+        else:
+            missing.add("word_sources")
+    result["word_sources"] = sources
+    result["effective_ports"] = select(
+        data.get("effective_ports", {}), "model clip scene_in negative_in", missing
+    )
+    result["sampling"] = select(data.get("sampling", {}), SAMPLING, missing)
+    result["incomplete_fields"] = sorted(missing)
+    if missing and result.get("scope") == "verified":
+        result["scope"] = "partial"
     return result
 
 
@@ -164,29 +305,39 @@ INVALID = (ValueError, TypeError, KeyError, IndexError, AttributeError)
 
 def freeze(take, prompt, output):
     data = project(take)
-    data.update(schema_version=1, scope="partial", output_node_id=str(output))
-    missing = data.setdefault("incomplete_fields", [])
+    data.update(schema_version=1, scope="partial")
+    missing = set(data["incomplete_fields"])
+    for row in data["applied_rows"]:
+        missing.update({"effective_m", "effective_c", "sha256"} - row.keys())
+    data.update(select({"output_node_id": str(output)}, "output_node_id", missing))
     try:
         name, settings = provenance(prompt, output, take["node_id"])
     except INVALID:
-        missing.append("image_origin")
+        data["incomplete_fields"] = sorted(missing | {"image_origin"})
         return data
-    data["scope"] = "verified"
     for key in ("positive", "negative"):
         if key in settings:
-            data.pop("resolved_" + key, None)
-            data.update(
-                select({"resolved_" + key: settings.pop(key)}, "resolved_" + key)
-            )
+            field = "resolved_" + key
+            data.pop(field, None)
+            texts({field: settings.pop(key)}, data, field, missing)
     data["sampling"] = settings
-    if set(SAMPLING.split()) <= settings.keys() and "sampling" in missing:
-        missing.remove("sampling")
-    if public(name):
+    if set(SAMPLING.split()) <= settings.keys():
+        missing.discard("sampling")
+    else:
+        missing.add("sampling")
+    data.pop("ckpt_name", None)
+    data.pop("ckpt_sha256", None)
+    if relative_name(name):
         data["ckpt_name"] = name
-    try:
-        data["ckpt_sha256"] = checkpoint_sha(name)
-    except (OSError, ValueError):
-        missing.append("ckpt_sha256")
+        try:
+            data["ckpt_sha256"] = store.sha(checkpoint_sha(name))
+        except (OSError, ValueError):
+            missing.add("ckpt_sha256")
+    else:
+        missing.add("ckpt_name")
+    data["incomplete_fields"] = sorted(missing)
+    if not missing:
+        data["scope"] = "verified"
     return data
 
 
@@ -441,7 +592,7 @@ def compatible(record, prompt, workflow):
     ]
 
 
-def flat_rows(prompt, params):
+def flat_rows(prompt, params, unknown=None):
     rows = []
     for node in prompt.values():
         if node.get("class_type") == "LoraLoader":
@@ -454,17 +605,22 @@ def flat_rows(prompt, params):
             r"<lora:([^:<>]+):([-+]?[0-9]+(?:\.[0-9]+)?)>", params, re.IGNORECASE
         ):
             rows.append((name, float(m), float(m)))
-    return [
-        {
-            "row_id": str(uuid.uuid4()),
-            "name": n,
-            "enabled": True,
-            "strength_model": m,
-            "strength_clip": c,
-        }
-        for n, m, c in rows
-        if isinstance(n, str) and n.lower().endswith(".safetensors") and public(n)
-    ]
+    result = []
+    for name, m, c in rows:
+        if not relative_name(name) or not name.lower().endswith(".safetensors"):
+            if unknown is not None and "模型路径无法保留" not in unknown:
+                unknown.append("模型路径无法保留")
+            continue
+        result.append(
+            {
+                "row_id": str(uuid.uuid4()),
+                "name": name,
+                "enabled": True,
+                "strength_model": m,
+                "strength_clip": c,
+            }
+        )
+    return result
 
 
 def workflow_copy(workflow, snapshot):
@@ -521,9 +677,14 @@ def inspect_png(raw):
             row.get("strength_schedule") is not None
             for doc in [embedded, *snapshots]
             for row in doc.get("rows", [])
-        ) or any(row.get("schedule_active") for row in source.get("applied_rows", [])):
+            if isinstance(row, dict)
+        ) or any(
+            row.get("schedule_active")
+            for row in source.get("applied_rows", [])
+            if isinstance(row, dict)
+        ):
             return {"level": "reference_only", "unknown": ["无法无损还原曲线"]}
-        if source.get("schema_version") == 1 and valid_snapshot(embedded):
+        if source.get("schema_version") == 1 and isinstance(embedded.get("rows"), list):
             record = project(source)
             precise = True
             if set(source) - set(record):
@@ -533,21 +694,38 @@ def inspect_png(raw):
                 doc = snapshots[0]
                 precise = True
             else:
-                rows = flat_rows(prompt, info.get("parameters"))
+                rows = flat_rows(prompt, info.get("parameters"), unknown)
                 if not rows:
-                    return reference
+                    return (
+                        {"level": "reference_only", "unknown": unknown}
+                        if unknown
+                        else reference
+                    )
                 doc = {"schema_version": 1, "engine": "native", "rows": rows}
                 unknown.extend(["文件身份", "角色与词源", "执行顺序与支路"])
-            if not valid_snapshot(doc):
-                return reference
             record = project({"snapshot": doc})
+        # Older writers could silently lose rows even on a words-only branch.
+        # Compare only with the specific Loader that supplied this take.
+        if source.get("node_id") is not None and not record["snapshot"]["rows"]:
+            loader = prompt.get(str(source["node_id"]), {})
+            if loader.get("class_type") == "LoraReaderLoader" and json.loads(
+                loader["inputs"]["snapshot"]
+            ).get("rows"):
+                return {
+                    "level": "reference_only",
+                    "unknown": ["原记录缺失模型路径或行标识"],
+                }
+        unknown.extend(record["incomplete_fields"])
+        if {"snapshot_rows", "applied_rows"}.intersection(unknown):
+            unknown.append("模型路径或行标识无法保留")
+            if not record["snapshot"]["rows"]:
+                return {"level": "reference_only", "unknown": unknown}
         if not record["snapshot"]["rows"] and not any(
             record["snapshot"].get(k) for k in ("scene", "negative")
         ):
             return reference
         if not valid_snapshot(record["snapshot"]):
             return reference
-        unknown.extend(record.get("incomplete_fields", []))
         for row in record["snapshot"]["rows"]:
             if not row.get("sha256"):
                 unknown.append(row["name"] + " · 文件身份未知")
