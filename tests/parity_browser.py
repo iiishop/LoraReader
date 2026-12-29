@@ -1109,7 +1109,12 @@ def cross_scope(browser, url, app, root):
                         "name": "Mist Temple.safetensors",
                         "relative_path": "A",
                         "weight": 0.8,
-                    }
+                    },
+                    {
+                        "name": "Night Street.safetensors",
+                        "relative_path": "",
+                        "weight": 0.65,
+                    },
                 ],
             }
         )
@@ -1134,6 +1139,7 @@ def cross_scope(browser, url, app, root):
             "list",
             "drawer",
             "recipe",
+            "weight",
             "late",
         ):
             assert (
@@ -1175,11 +1181,20 @@ def cross_scope(browser, url, app, root):
                 with page.expect_request(endpoint):
                     page.locator(".recipe-card").click()
                 field = page.get_by_label("配方名称", exact=True)
-            draft = scenario in ("edit", "costume", "save", "recipe")
+            if scenario == "weight":
+                button(page, "组合配方").click()
+                with page.expect_response("**/combination-previews/**"):
+                    page.locator(".recipe-card").click()
+                field = page.get_by_label("Mist Temple 精调", exact=True)
+                endpoint = "**/lora-combinations/*"
+            recipe_draft = scenario in ("recipe", "weight")
+            draft = recipe_draft or scenario in ("edit", "costume", "save")
             if draft:
-                field.fill("Keep this draft")
-                if scenario == "recipe":
+                expected = "1.25" if scenario == "weight" else "Keep this draft"
+                field.fill(expected)
+                if recipe_draft:
                     expect(button(page, "保存配方")).to_be_enabled()
+                if scenario == "recipe":
                     button(page, "加入 LoRA").click()
                     expect(page.locator(".picker")).to_be_visible()
             button(other, "设置").click()
@@ -1195,6 +1210,8 @@ def cross_scope(browser, url, app, root):
                     button(page, "组合配方").click()
                 elif scenario == "save":
                     button(page, "保存").click()
+                elif scenario == "weight":
+                    button(page, "保存配方").click()
                 else:
                     held.pop().continue_()
             assert (
@@ -1211,7 +1228,7 @@ def cross_scope(browser, url, app, root):
             if draft:
                 page.bring_to_front()
                 expect(page.locator(".drawer [role=alert]")).to_contain_text("其他窗口")
-                expect(field).to_have_value("Keep this draft")
+                expect(field).to_have_value(expected)
                 expect(page.locator(".drawer [role=alert]")).to_be_in_viewport()
                 expect(
                     page.locator(".card:visible,.recipe-card,.report")
@@ -1219,23 +1236,40 @@ def cross_scope(browser, url, app, root):
                 if folder := os.getenv("SCOPE_SHOTS"):
                     page.screenshot(path=Path(folder) / f"draft-{scenario}.png")
                 page.evaluate("navigator.clipboard.writeText('before-copy')")
-                field.select_text()
+                if scenario == "weight":
+                    assert response.value.request.method == "PUT"
+                    expect(
+                        page.locator(".member .member-actions,.member [type=range]")
+                    ).to_have_count(0)
+                    expect(
+                        page.get_by_label("Night Street 精调", exact=True)
+                    ).to_have_value("0.65")
+                    expect(field).not_to_be_editable()
+                    field.click()
+                    expect(field).to_be_focused()
+                    page.keyboard.press("ArrowUp")
+                    page.keyboard.press("Control+a")
+                else:
+                    field.select_text()
                 page.keyboard.press("Control+c")
                 page.wait_for_function(
-                    "async()=>await navigator.clipboard.readText()==='Keep this draft'"
+                    "async value => await navigator.clipboard.readText() === value",
+                    arg=expected,
                 )
                 expect(page.locator(".drawer .copy,.picker,.effects")).to_have_count(0)
-                action = {"costume": "保存服装", "recipe": "保存配方"}.get(
-                    scenario, "保存"
+                action = (
+                    "保存配方"
+                    if recipe_draft
+                    else ("保存服装" if scenario == "costume" else "保存")
                 )
                 expect(button(page, action)).to_be_disabled()
-                if scenario == "recipe":
+                if recipe_draft:
                     expect(button(page, "删除配方")).to_be_disabled()
                 if scenario == "costume":
                     expect(button(page, "上传服装图")).to_be_disabled()
-                if scenario in ("save", "recipe"):
+                if scenario == "save" or recipe_draft:
                     page.get_by_title(
-                        "关闭配方" if scenario == "recipe" else "关闭详情"
+                        "关闭配方" if recipe_draft else "关闭详情"
                     ).click()
                     if scenario == "save":
                         expect(button(page, "保存并继续")).to_be_disabled()

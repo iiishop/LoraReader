@@ -463,7 +463,7 @@ const top = ref<HTMLElement>(),
             </div>
           </div>
         </Transition>
-        <div ref="members" :inert="scopeUncertain" v-reflow="order">
+        <div ref="members" v-reflow="order">
           <TransitionGroup :css="false" @enter="enterMember">
             <article
               v-for="(m, i) in rows"
@@ -498,7 +498,7 @@ const top = ref<HTMLElement>(),
                     </button>
                   </template>
                 </div>
-                <div class="line member-actions">
+                <div v-if="!scopeUncertain" class="line member-actions">
                   <button
                     :title="'上移 ' + title(m)"
                     :disabled="!i"
@@ -524,12 +524,21 @@ const top = ref<HTMLElement>(),
               >
                 旧权重 · {{ m.source.weight ?? '未设置' }}，请明确调整
               </small>
-              <Weight v-model="m.value" :name="title(m)" />
+              <label v-if="scopeUncertain" class="weight line">
+                权重
+                <input
+                  readonly
+                  inputmode="decimal"
+                  :aria-label="title(m) + ' 精调'"
+                  :value="m.value"
+                />
+              </label>
+              <Weight v-else v-model="m.value" :name="title(m)" />
             </article>
           </TransitionGroup>
         </div>
         <button
-          v-if="removed"
+          v-if="removed && !scopeUncertain"
           :disabled="
             !!removed.row.asset && selected.has(removed.row.asset.rel_path)
           "
@@ -554,6 +563,7 @@ const top = ref<HTMLElement>(),
           <label v-if="saved && saved.prompt_mode !== 'separate'">
             <input
               type="checkbox"
+              :disabled="scopeUncertain"
               :checked="!original"
               @change="original = !original"
             />
@@ -664,7 +674,9 @@ const top = ref<HTMLElement>(),
         <h2>放弃未保存的修改？</h2>
         <p>已上传或删除的效果图不会还原。</p>
         <div class="line">
-          <button autofocus @click="discard = false">继续编辑</button>
+          <button autofocus @click="discard = false">
+            {{ scopeUncertain ? '返回草稿' : '继续编辑' }}
+          </button>
           <button class="danger" @click="finish">放弃修改</button>
         </div>
       </Layer>
