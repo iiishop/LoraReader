@@ -24,6 +24,10 @@ const short = (r) =>
     .split(/[\\/]/)
     .pop()
     .replace(/\.[^.]+$/, "");
+const triggerText = (row) =>
+  Array.isArray(row.trigger_words)
+    ? row.trigger_words.join(", ")
+    : (row.trigger_words ?? "");
 function el(tag, cls = "", label = "") {
   const element = document.createElement(tag);
   element.className = cls;
@@ -253,11 +257,19 @@ function install(node) {
       for (const r of next.rows) {
         r.row_id ||= id();
         const old = previous.get(r.row_id);
+        const targeted = rowId && (mode === "rebind" || mode === "replace");
+        // Repair one stale file at a time. Execution still checks every active row.
+        if (
+          targeted &&
+          rowId !== r.row_id &&
+          old?.sha256 &&
+          JSON.stringify(old) === JSON.stringify(r)
+        )
+          continue;
         const selected =
-          (mode === "add" || mode === "replace") &&
-          (!old ||
-            old.name !== r.name ||
-            (mode === "replace" && rowId === r.row_id));
+          (targeted && rowId === r.row_id) ||
+          ((mode === "add" || mode === "replace") &&
+            (!old || old.name !== r.name));
         // A newly selected file has an identity even while switched off.
         // Unrelated edits must not require resolving disabled missing files.
         const prior = byName.get(r.name);
@@ -268,7 +280,7 @@ function install(node) {
             throw Error("停用行须保留原绑定 · " + r.name);
           continue;
         }
-        const actual = await hash(r.name);
+        const actual = await hash(r.name, Boolean(selected || proposed));
         ensureCurrent(dialog);
         if (
           (r.sha256 && r.sha256 !== actual) ||
@@ -293,9 +305,13 @@ function install(node) {
               "\nSHA256 " +
               actual;
           if (!confirm(message))
-            throw new DOMException("已取消绑定", "AbortError");
+            throw new DOMException(
+              "已取消本次重绑，节点仍用原绑定",
+              "AbortError",
+            );
           confirmed.push(r);
         }
+        if (prior?.sha256 && prior.sha256 !== actual) r.reader_rel_path = null;
         r.sha256 = actual;
       }
       // A file may have changed while the user reviewed this or another row.
@@ -330,48 +346,62 @@ function install(node) {
       mode === "add" ? "添加 LoRA · 草稿" : "替换第 " + (i + 1) + " 行 · 草稿",
     );
     const list = box.field("已注册文件", old?.name, {});
+    const hint = el("small");
+    if (old) box.d.append(hint);
     const words = box.field("触发词（可留空）", "");
     const keep =
-      old && box.field("权重", "new", { new: "默认 0.80", keep: "沿用原值" });
+      old && box.field("权重", "keep", { keep: "沿用原值", new: "默认 0.80" });
+    function defaults() {
+      if (!old) return;
+      const same = list.value === old.name;
+      hint.textContent = same
+        ? "同路径重绑 · 默认保留触发词、衣装与权重"
+        : "换成另一模型 · 清除旧词与衣装，默认重置权重";
+      words.value = same ? triggerText(old) : "";
+      keep.value = same ? "keep" : "new";
+    }
+    list.onchange = defaults;
+    if (old) words.disabled = keep.disabled = true;
     const ok = box.action(
       "应用到节点",
       async () => {
         const name = list.value;
         if (!name) throw Error("请选择文件");
-        const row = {
-          ...old,
-          reader_rel_path: null,
-          sha256: null,
-          trigger_source: "manual",
-          extra_triggers: [],
-          costume: null,
-          copied_costume: null,
-          preferred_weight_hint: null,
-          strength_schedule: null,
-          row_id: rowId || id(),
-          name,
-          enabled: old?.enabled ?? true,
+        const next = clone(draft);
+        const same = name === old?.name;
+        const row = next.rows[i] ?? {
+          row_id: id(),
+          enabled: true,
           locked: false,
-          linked: true,
-          strength_model: 0.8,
-          strength_clip: 0.8,
-          trigger_words: words.value,
-          trigger_mode: "both",
-          role: "unclassified",
         };
-        // Legacy flat words are also consumed when no structured costume exists.
-        delete row.costume_words;
-        delete row.costumes;
-        if (keep?.value === "keep")
-          for (const k of ["strength_model", "strength_clip", "linked"])
-            row[k] = old[k];
-        if (old) draft.rows[i] = row;
-        else draft.rows.push(row);
-        try {
-          await apply(draft, box.d);
-        } finally {
-          if (!old) draft.rows.pop();
+        row.sha256 = null;
+        if (!same) {
+          Object.assign(row, {
+            name,
+            reader_rel_path: null,
+            extra_triggers: [],
+            costume: null,
+            copied_costume: null,
+            preferred_weight_hint: null,
+            strength_schedule: null,
+            trigger_mode: "both",
+            role: old?.role ?? "unclassified",
+          });
+          delete row.costume_words;
+          delete row.costumes;
         }
+        if (!same || words.value !== triggerText(old)) {
+          row.trigger_words = words.value;
+          row.trigger_source = "manual";
+        }
+        if (keep?.value !== "keep")
+          Object.assign(row, {
+            linked: true,
+            strength_model: 0.8,
+            strength_clip: 0.8,
+          });
+        if (!old) next.rows.push(row);
+        await apply(next, box.d);
       },
       true,
     );
@@ -382,6 +412,8 @@ function install(node) {
       if (!res.ok) throw Error();
       for (const name of await res.json()) list.add(new Option(name, name));
       if (old) list.value = old.name;
+      defaults();
+      if (old) words.disabled = keep.disabled = false;
       if (!list.length) box.d.prepend(el("p", "", "注册目录没有 LoRA"));
       ok.disabled = !list.length;
     } catch {
@@ -402,12 +434,7 @@ function install(node) {
           : "默认权重 0.80",
       ),
     );
-    const value = box.field(
-      "触发词",
-      Array.isArray(row.trigger_words)
-        ? row.trigger_words.join(", ")
-        : row.trigger_words,
-    );
+    const value = box.field("触发词", triggerText(row));
     const mode = box.field(
       "出词方式 · 双零或停用时不出词",
       row.trigger_mode ?? "both",
@@ -425,12 +452,7 @@ function install(node) {
       box.action(
         "应用到节点",
         async () => {
-          if (
-            value.value !==
-            (Array.isArray(row.trigger_words)
-              ? row.trigger_words.join(", ")
-              : (row.trigger_words ?? ""))
-          ) {
+          if (value.value !== triggerText(row)) {
             row.trigger_words = value.value;
             row.trigger_source = "manual";
           }
@@ -440,12 +462,14 @@ function install(node) {
         },
         true,
       );
+      // Keep file review independent of uncommitted edits in this dialog.
+      const rebind = session("rebind", row.row_id).detail;
       box.action("复核文件", async () => {
         const sha = await hash(row.name, true);
-        if (row.sha256 && row.sha256 !== sha)
-          throw Error("文件已变化，请明确替换");
-        row.sha256 = sha;
-        await apply(draft, box.d);
+        if (row.sha256 === sha) return;
+        const next = clone(rebind.draft);
+        next.rows[i].sha256 = sha;
+        await rebind.apply(next, box.d);
       });
     }
     box.finish();

@@ -22,10 +22,14 @@ def exercise(page, port):
     widgets = workflow["nodes"][0]["widgets_values"]
     original = json.loads(widgets[0])
     first, _, replacement = original["rows"]
+    initial = json.loads(widgets[0])
     original["rows"].pop()
     original["scene"] = "keep {a|b}"
     first.update(
-        costume_words="old_outfit", costumes=[{"name": "old"}], extension={"keep": True}
+        role="character",
+        costume_words="old_outfit",
+        costumes=[{"name": "old"}],
+        extension={"keep": True},
     )
     widgets[0] = json.dumps(original)
 
@@ -38,13 +42,35 @@ def exercise(page, port):
         }""",
             graph,
         )
-        expect(page.locator(".lr-row")).to_have_count(2)
+        expect(page.locator(".lr-row")).to_have_count(
+            len(json.loads(graph["nodes"][0]["widgets_values"][0])["rows"])
+        )
 
     def snapshot():
         return json.loads(page.evaluate("loaderNode.widgets[0].value"))
 
     def click(label):
         page.get_by_text(label, exact=True).click()
+
+    def output():
+        prompt = page.evaluate("async()=> (await app.graphToPrompt()).output")
+        queued = page.request.post(
+            f"http://127.0.0.1:{port}/api/prompt", data={"prompt": prompt}
+        )
+        assert queued.ok
+        key = queued.json()["prompt_id"]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = page.request.get(
+                f"http://127.0.0.1:{port}/api/history/{key}"
+            ).json()
+            if key in result:
+                history = result[key]
+                break
+            time.sleep(0.1)
+        else:
+            raise TimeoutError(key)
+        return history["outputs"]["4"]["text"]
 
     load(workflow)
     # The host's Parameters view measures the same widget at sidebar width.
@@ -75,6 +101,7 @@ def exercise(page, port):
     row = snapshot()["rows"][0]
     assert row["sha256"] == replacement["sha256"] and not row["enabled"]
     assert row["row_id"] == first["row_id"] and row["extension"] == first["extension"]
+    assert not row["trigger_words"] and row["role"] == first["role"]
     assert not row.get("costume_words") and not row.get("costumes")
     assert snapshot()["scene"] == original["scene"]
     load(page.evaluate("app.graph.serialize()"))
@@ -91,22 +118,7 @@ def exercise(page, port):
     checks[0].continue_()
     expect(toggle).to_have_attribute("aria-pressed", "true")
     expect(page.get_by_text("上次提交使用 Film Light", exact=True)).to_be_visible()
-    prompt = page.evaluate("async()=> (await app.graphToPrompt()).output")
-    queued = page.request.post(
-        f"http://127.0.0.1:{port}/api/prompt", data={"prompt": prompt}
-    )
-    assert queued.ok
-    key = queued.json()["prompt_id"]
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        result = page.request.get(f"http://127.0.0.1:{port}/api/history/{key}").json()
-        if key in result:
-            history = result[key]
-            break
-        time.sleep(0.1)
-    else:
-        raise TimeoutError(key)
-    assert history["outputs"]["4"]["text"] == ["Film Light, keep {a|b}"]
+    assert output() == ["Film Light, keep {a|b}"]
 
     for width in (420, 560):
         page.evaluate("w=>loaderNode.setSize([w,loaderNode.size[1]])", width)
@@ -134,6 +146,134 @@ def exercise(page, port):
     expect(warning).to_have_count(0)
     assert snapshot() == before
 
+    # DEA-1057: updating Watercolor must preserve manual words and split strengths.
+    water = initial["rows"][2]
+    digest = water["sha256"]
+    water.update(
+        sha256="a" * 64,
+        trigger_words="琥珀水纹, ink glow",
+        strength_model=0.38,
+        strength_clip=0.72,
+        reader_rel_path="old",
+        extension={"future": True},
+        role="style",
+    )
+    widgets[0] = json.dumps(initial)
+    load(workflow)
+    name = page.locator(".lr-name").last
+    name.click()
+    files = page.locator(".lr-dialog select").first
+    weights = page.locator(".lr-dialog select").last
+    words = page.locator(".lr-dialog textarea")
+    expect(words).to_have_value(water["trigger_words"])
+    expect(weights).to_have_value("keep")
+    files.select_option(first["name"])
+    expect(words).to_have_value("")
+    expect(weights).to_have_value("new")
+    files.select_option(water["name"])
+    expect(words).to_have_value(water["trigger_words"])
+    expect(weights).to_have_value("keep")
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("应用到节点")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    load(page.evaluate("app.graph.serialize()"))
+    assert snapshot()["rows"][2] == dict(water, sha256=digest, reader_rel_path=None)
+    assert output() == ["Detail, Film Light, 琥珀水纹, ink glow"]
+
+    water.update(sha256=digest, trigger_words=["one", "two"], trigger_source="reader")
+    widgets[0] = json.dumps(initial)
+    load(workflow)
+    name.click()
+    expect(words).to_have_value("one, two")
+    words.fill("")
+    weights.select_option("new")
+    click("应用到节点")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    assert snapshot()["rows"][2] == dict(
+        water,
+        trigger_words="",
+        trigger_source="manual",
+        strength_model=0.8,
+        strength_clip=0.8,
+        linked=True,
+    )
+
+    # An explicit edit on an inactive row must survive reloading and enabling.
+    water.update(enabled=False, sha256="a" * 64)
+    widgets[0] = json.dumps(initial)
+    load(workflow)
+    name.click()
+    expect(words).to_have_value("one, two")
+    words.fill("edited")
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("应用到节点")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    load(page.evaluate("app.graph.serialize()"))
+    assert snapshot()["rows"][2] == dict(
+        water,
+        sha256=digest,
+        reader_rel_path=None,
+        trigger_words="edited",
+        trigger_source="manual",
+    )
+    last_toggle = page.locator(".lr-toggle").last
+    last_toggle.click()
+    expect(last_toggle).to_have_attribute("aria-pressed", "true")
+    assert output() == ["Detail, Film Light, edited"]
+
+    # Two outdated bindings: repair one at a time, never adopt unsaved detail edits.
+    initial["rows"][0]["sha256"] = "b" * 64
+    water.update(enabled=True)
+    widgets[0] = json.dumps(initial)
+    load(workflow)
+    pic = page.locator(".lr-pic")
+    pic.last.click()
+    words.fill("pending")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    click("复核文件")
+    warning = page.locator(".lr-dialog .lr-warning").last
+    expect(warning).to_have_text("已取消本次重绑，节点仍用原绑定")
+    assert snapshot() == initial
+    expect(words).to_have_value("pending")
+
+    swapped = False
+    changed_name = water["name"]
+
+    def changed(route):
+        nonlocal swapped
+        if swapped and route.request.post_data_json["name"] == changed_name:
+            swapped = False
+            assert route.request.post_data_json["force"]
+            route.fulfill(json={"sha256": "f" * 64})
+        else:
+            route.continue_()
+
+    def swap_after_confirmation(dialog):
+        nonlocal swapped
+        swapped = True
+        dialog.accept()
+
+    page.route("**/lorareader/v1/bind", changed)
+    page.once("dialog", swap_after_confirmation)
+    click("复核文件")
+    expect(warning).to_contain_text("确认后文件已变化")
+    assert snapshot() == initial
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("复核文件")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    assert snapshot()["rows"][2] == dict(water, sha256=digest, reader_rel_path=None)
+    assert snapshot()["rows"][0] == initial["rows"][0]
+    pic.first.click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    click("复核文件")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    assert snapshot()["rows"][0]["sha256"] == first["sha256"]
+    before = snapshot()
+    pic.first.click()
+    click("复核文件")
+    expect(page.locator(".lr-dialog")).to_have_count(0)
+    assert snapshot() == before
+
     # Simulate a saved binding for older bytes at the same registered name.
     current_digest = first["sha256"]
     first.update(
@@ -150,28 +290,24 @@ def exercise(page, port):
     page.locator(".lr-dialog textarea").fill(json.dumps(candidate))
     page.once("dialog", lambda dialog: dialog.dismiss())
     click("应用到节点")
-    expect(page.locator(".lr-dialog .lr-warning")).to_have_text("已取消绑定")
+    expect(page.locator(".lr-dialog .lr-warning")).to_have_text(
+        "已取消本次重绑，节点仍用原绑定"
+    )
     assert snapshot() == original
 
     # A different digest on the post-confirmation read invalidates this choice.
-    def changed(route):
-        if route.request.post_data_json["force"]:
-            route.fulfill(json={"sha256": "f" * 64})
-        else:
-            route.continue_()
-
-    page.route("**/lorareader/v1/bind", changed)
-    page.once("dialog", lambda dialog: dialog.accept())
+    changed_name = first["name"]
+    page.once("dialog", swap_after_confirmation)
     click("应用到节点")
     expect(page.locator(".lr-dialog .lr-warning")).to_contain_text("文件已变化")
     assert snapshot() == original
-    page.unroute("**/lorareader/v1/bind", changed)
     page.once("dialog", lambda dialog: dialog.accept())
     click("应用到节点")
     expect(page.locator(".lr-dialog")).to_have_count(0)
     load(page.evaluate("app.graph.serialize()"))
     assert snapshot()["rows"] == candidate["rows"]
 
+    page.unroute("**/lorareader/v1/bind", changed)
     first.update(enabled=False, sha256=None)
     widgets[0] = json.dumps(original)
     load(workflow)
