@@ -526,6 +526,8 @@ def keyboard_layout(browser, url, app, root):
     fixture(root, "focus", 2)
     folder = "Winter_Railway_Illustrations_Lighting_Collection" * 2
     (root / "A").rename(root / folder)
+    for i in range(16):
+        (root / f"Zone{i}").mkdir()
     long = "L" * 112
     for ext in [".png", ".safetensors"]:
         (root / ("Night Street" + ext)).rename(root / (long + ext))
@@ -633,11 +635,47 @@ def keyboard_layout(browser, url, app, root):
         return [page.locator(s).first.bounding_box()["y"] for s in (".search", ".card")]
 
     before = positions()
-    page.locator(f'.folder[title="{folder}"]').click()
+    item = page.locator(f'.folder[title="{folder}"]')
+    item.click()
     expect(page.locator(".card")).to_have_count(1)
     expect(page.locator(".title h1")).to_have_text(folder)
     settle(page)
     assert positions() == before
+
+    def check_plate(selected):
+        page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
+        expect(selected).to_have_attribute("aria-current", "page")
+        row = selected.bounding_box()
+        plate = page.locator(".tree > .plate").bounding_box()
+        assert abs(row["y"] - plate["y"]) <= 1, (row, plate)
+        assert abs(row["y"] + row["height"] - plate["y"] - plate["height"]) <= 1, (
+            row,
+            plate,
+        )
+
+    page.locator(".toast").wait_for(state="hidden", timeout=9000)
+    page.locator('.folder[title="B"]').press("ArrowDown")
+    expect(item.locator(".folder-path")).to_be_visible()
+    check_plate(item)
+    # Expanding the preceding path moves the selection without resizing it.
+    next_folder = page.locator('.folder[title="Zone0"]')
+    item.press("ArrowDown")
+    expect(next_folder).to_be_focused()
+    next_folder.press("Enter")
+    check_plate(next_folder)
+    next_folder.press("ArrowUp")
+    expect(item.locator(".folder-path")).to_be_visible()
+    check_plate(next_folder)
+    item.press("Enter")
+    check_plate(item)
+    page.keyboard.press("Control+k")
+    expect(page.get_by_role("searchbox")).to_be_focused()
+    expect(item.locator(".folder-path")).to_be_hidden()
+    check_plate(item)
+    page.keyboard.type("Mist")
+    check_plate(item)
     page.close()
     assert not errors, errors
     print("PASS keyboard motion, focus hit testing and long folder layout")

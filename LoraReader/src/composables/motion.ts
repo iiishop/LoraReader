@@ -199,6 +199,17 @@ export function useSelection(
   const move = usePlate()
   let previous: HTMLElement | undefined
   let observer: ResizeObserver
+  // A keyboard-focused path can wrap without resizing the scroll container.
+  // Keep watching it through blur: its collapse can also move a selection below it.
+  let watchedFolder: HTMLElement | undefined
+  function watchFolder(event: FocusEvent) {
+    const folder = event.target
+    if (!(folder instanceof HTMLElement) || !folder.matches('.folder')) return
+    if (watchedFolder === folder) return
+    if (watchedFolder) observer.unobserve(watchedFolder)
+    watchedFolder = folder
+    observer.observe(folder)
+  }
   function place(root: HTMLElement, direct = false) {
     const plate = root.querySelector<HTMLElement>(':scope > .plate')!
     const target = root.querySelector<HTMLElement>(selector)
@@ -229,8 +240,12 @@ export function useSelection(
       place(root, true)
       let width = root.clientWidth,
         height = root.clientHeight
-      observer = new ResizeObserver(() => {
+      observer = new ResizeObserver((entries) => {
+        const folderChanged = entries.some(
+          ({ target }) => target === watchedFolder,
+        )
         if (
+          !folderChanged &&
           !root.matches('aside') &&
           width === root.clientWidth &&
           height === root.clientHeight
@@ -242,7 +257,7 @@ export function useSelection(
         // changes the button dimensions independently of Vue.
         const plate = root.querySelector<HTMLElement>(':scope > .plate')
         if (
-          !root.matches('aside') ||
+          (!folderChanged && !root.matches('aside')) ||
           plate?.offsetWidth !== previous?.offsetWidth ||
           plate?.offsetHeight !== previous?.offsetHeight ||
           plate?.offsetTop !== previous?.offsetTop
@@ -250,6 +265,7 @@ export function useSelection(
           place(root, true)
       })
       observer.observe(root)
+      if (root.matches('.tree')) root.addEventListener('focusin', watchFolder)
       if (root.matches('aside'))
         for (const button of root.querySelectorAll(':scope > button'))
           observer.observe(button)
@@ -257,7 +273,10 @@ export function useSelection(
     updated(root, binding) {
       if (binding.value !== binding.oldValue) place(root)
     },
-    unmounted() {
+    unmounted(root) {
+      root.removeEventListener('focusin', watchFolder)
+      watchedFolder = undefined
+      previous = undefined
       observer.disconnect()
     },
   }
