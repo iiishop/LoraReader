@@ -232,8 +232,11 @@ defineExpose({
         >
           其他窗口已修改同一字段，草稿已保留。请先复制草稿，再取消修改核对最新值。
         </p>
-        <button class="primary" :disabled="!ready">保存</button>
-        <button type="button" @click="cancel">取消修改</button>
+        <div class="row wrap draft-actions">
+          <small v-if="dirty">未保存</small
+          ><button class="primary" :disabled="!ready">保存</button>
+          <button type="button" @click="cancel">取消修改</button>
+        </div>
       </fieldset>
     </form></Transition
   >

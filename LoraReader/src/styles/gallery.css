@@ -1,11 +1,21 @@
 :root {
-  color-scheme: dark;
-  --bg: #121416;
-  --panel: #191c20;
-  --control: #22272e;
-  --line: #373e47;
-  --muted: #b1b9c4;
-  --accent: #ffc56b;
+  color-scheme: light;
+  --bg: #f5f5f7;
+  --panel: #fff;
+  --control: var(--bg);
+  --line: #dedee3;
+  --ink: #1d1d1f;
+  --muted: #626267;
+  --accent: #0071e3;
+  --selected: #e6e6eb;
+  --success: #34c759;
+  --alert: #ff3b30;
+  --shadow: 0 4px 12px rgb(0 0 0 / 4%);
+  --raised: 0 20px 40px rgb(0 0 0 / 8%);
+  --surface-radius: 24px;
+  --media-radius: 18px;
+  --field-radius: 12px;
+  --pill: 999px;
   --pad: 24px;
   --nav: 224px;
   --rail-scale: 0.285714;
@@ -13,14 +23,19 @@
   --info: 384px;
   --minimum: 11.75;
   --gap: 16px;
-  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --motion: 500ms var(--ease);
   font:
-    normal 100% 'Segoe UI Variable',
-    'Microsoft YaHei UI',
+    normal 100% 'SF Pro Display',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    system-ui,
     'PingFang SC',
+    'Microsoft YaHei UI',
     'Noto Sans CJK SC',
     sans-serif;
-  color: #f4f6f8;
+  color: var(--ink);
   background: var(--bg);
   accent-color: var(--accent);
   font-variant-numeric: tabular-nums;
@@ -33,7 +48,7 @@
 body {
   margin: 0;
   font-size: 0.875rem;
-  line-height: 1.57;
+  line-height: 1.5;
 }
 h1,
 h2,
@@ -44,12 +59,14 @@ p {
 h1 {
   font-weight: 600;
   font-family: inherit;
-  font-size: 1.375rem;
-  line-height: 1.36;
+  font-size: 1.5rem;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
 }
 h2,
 .brand {
   font-size: 1.0625rem;
+  font-weight: 600;
 }
 h3 {
   font-size: inherit;
@@ -58,8 +75,10 @@ small,
 .muted,
 code,
 kbd {
-  font-size: 0.8125rem;
   color: var(--muted);
+  font-size: 0.75rem;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
 }
 code,
 pre {
@@ -81,15 +100,10 @@ select {
   color: inherit;
   background: var(--control);
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--field-radius);
   min-height: 36px;
   padding: 5px 10px;
   max-width: 100%;
-}
-input,
-textarea,
-select {
-  border-color: #7d8996;
 }
 textarea {
   min-height: 80px;
@@ -116,7 +130,12 @@ button {
   justify-content: center;
   cursor: pointer;
   min-width: 36px;
+  border-radius: var(--pill);
+  font-weight: 500;
   transition: transform 0.1s var(--ease);
+}
+.effects-grid button:first-child {
+  border-radius: var(--field-radius);
 }
 button:has(> svg:only-child) {
   padding: 6px;
@@ -126,14 +145,16 @@ button:disabled {
   cursor: default;
 }
 button:active:not(:disabled, .card, .hero) {
-  transform: scale(0.97);
+  transform: scale(0.96);
   transition-duration: 0.14s;
   box-shadow: inset 0 0 0 1px currentColor;
 }
 .primary {
   background: var(--accent);
-  color: #20180d;
-  font-weight: 600;
+  color: white;
+  font-weight: 500;
+  border: 0;
+  box-shadow: 0 4px 14px rgb(0 113 227 / 30%);
 }
 :focus-visible {
   outline: 2px solid var(--accent);
@@ -143,10 +164,10 @@ a,
 .brand svg,
 .setup > svg,
 .empty svg {
-  color: var(--accent);
+  color: var(--ink);
 }
 .danger {
-  color: #ffa5a5;
+  color: var(--ink);
 }
 hr {
   border: 0;
@@ -224,8 +245,9 @@ aside [aria-expanded='true'] svg {
 }
 [aria-current],
 .on {
-  color: var(--accent);
-  background: #392e21;
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 600;
 }
 main {
   flex: 1;
@@ -244,11 +266,15 @@ main {
   overflow: auto;
 }
 .setup {
-  width: min(440px, 100%);
   display: grid;
   justify-items: start;
-  gap: 12px;
   text-align: left;
+  width: min(504px, 100%);
+  background: var(--panel);
+  padding: 32px;
+  gap: 16px;
+  box-shadow: var(--shadow);
+  border-radius: var(--surface-radius);
 }
 .setup > svg {
   width: 48px;
@@ -258,12 +284,12 @@ main {
   color: var(--muted);
 }
 .center:has(.setup) {
-  grid-template-columns: minmax(0, 440px);
+  grid-template-columns: minmax(0, 504px);
   align-content: safe center;
 }
 .setup form {
   display: grid;
-  gap: 12px;
+  gap: 16px;
   justify-items: start;
   width: 100%;
 }
@@ -285,7 +311,7 @@ main {
 .scan-grid > div::after {
   display: block;
   content: '';
-  border-radius: 10px;
+  border-radius: var(--field-radius);
   background: var(--panel);
 }
 .scan-grid > div::before {
@@ -310,9 +336,11 @@ main {
 header {
   position: sticky;
   top: 0;
-  background: var(--bg);
-  padding-bottom: 16px;
   z-index: 2;
+  background: var(--panel);
+  margin: 0 calc(-1 * var(--pad)) 16px;
+  padding: 0 var(--pad) 8px;
+  border-bottom: 1px solid rgb(210 210 215 / 50%);
 }
 header.scroll-away {
   position: relative;
@@ -329,7 +357,7 @@ header.scroll-away {
   display: inline-flex;
   overflow: hidden;
   vertical-align: bottom;
-  color: #f4f6f8;
+  color: var(--ink);
 }
 .title i {
   font-style: normal;
@@ -341,10 +369,11 @@ header.scroll-away {
   max-width: 100%;
   container-type: inline-size;
   background: var(--control);
-  border: 1px solid #7d8996;
-  border-radius: 7px;
+  border-radius: var(--field-radius);
   color: var(--muted);
-  padding: 0 10px;
+  padding: 0 16px;
+  height: 44px;
+  border: none;
 }
 .search:focus-within {
   outline: 2px solid var(--accent);
@@ -354,8 +383,9 @@ header.scroll-away {
   flex: 1;
   border: 0;
   padding: 6px 0;
-  color: #f4f6f8;
+  color: var(--ink);
   outline: none;
+  font-size: 1.0625rem;
 }
 .search kbd {
   white-space: nowrap;
@@ -379,9 +409,9 @@ dialog,
   border: 1px solid var(--line);
   background: var(--panel);
   color: inherit;
-  box-shadow: 0 12px 32px #0006;
-  padding: 20px;
-  border-radius: 12px;
+  box-shadow: var(--raised);
+  border-radius: var(--surface-radius);
+  padding: 24px;
 }
 .menu {
   overscroll-behavior: contain;
@@ -396,8 +426,9 @@ dialog,
   margin-bottom: 12px;
 }
 .menu label {
-  border-radius: 6px;
-  padding: 4px;
+  border-radius: var(--field-radius);
+  padding: 8px;
+  gap: 8px;
 }
 .menu .badge {
   white-space: normal;
@@ -419,6 +450,7 @@ dialog,
 .grid .card .row {
   flex-wrap: wrap;
   row-gap: 2px;
+  padding: 0 16px;
 }
 .grid .card .row > small {
   flex: none;
@@ -442,9 +474,12 @@ dialog,
   display: block;
   width: 100%;
   text-align: left;
-  padding: 0;
   border: none;
   background: none;
+  position: relative;
+  padding: 0 0 16px;
+  border-radius: var(--surface-radius);
+  transition: none;
 }
 .cover {
   display: flex;
@@ -453,25 +488,25 @@ dialog,
   flex-direction: column;
   gap: 8px;
   height: var(--cover-height);
-  background: #1c2025;
   color: var(--muted);
-  border-radius: 8px;
   overflow: hidden;
   position: relative;
+  background: var(--control);
+  border-radius: var(--media-radius);
 }
 .cover:after {
   position: absolute;
   inset: 0;
   content: '';
-  box-shadow: inset 0 0 0 1px #ffffff1a;
-  border-radius: 8px;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 4%);
 }
 .cover svg {
   width: 32px;
   height: 32px;
 }
 .cover small {
-  color: var(--accent);
+  color: var(--ink);
 }
 img,
 .image-flight canvas {
@@ -481,20 +516,23 @@ img,
   object-fit: cover;
 }
 .card strong {
-  font-size: 0.9375rem;
-  line-height: 1.375rem;
-  margin: 8px 0 4px;
   font-weight: 600;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+  margin: 8px 16px 0;
 }
 .badge {
   display: inline-block;
   font-size: 0.75rem;
-  line-height: 1.125rem;
   padding: 1px 6px;
-  border-radius: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  background: var(--control);
+  color: var(--muted);
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  border-radius: var(--pill);
 }
 .quick {
   position: absolute;
@@ -508,8 +546,9 @@ img,
   position: absolute;
   top: calc(50% - 18px);
   right: 8px;
-  background: #121416;
+  background: var(--panel);
   pointer-events: auto;
+  box-shadow: var(--shadow);
 }
 .quick > button:nth-child(2) {
   right: auto;
@@ -529,10 +568,10 @@ img,
   bottom: 100%;
   right: 0;
   white-space: nowrap;
-  color: #88dcc4;
-  background: #121416;
+  color: var(--ink);
+  background: var(--panel);
   padding: 3px 6px;
-  border-radius: 4px;
+  border-radius: var(--field-radius);
 }
 .quick small {
   bottom: auto;
@@ -575,9 +614,10 @@ dialog::backdrop,
 .hero {
   padding: 0;
   width: 100%;
-  height: clamp(180px, 32dvh, 320px);
-  background: #0b0d0f;
   overflow: hidden;
+  height: clamp(240px, 33dvh, 304px);
+  background: var(--bg);
+  border-radius: var(--media-radius);
 }
 .hero img,
 .canvas img,
@@ -599,6 +639,7 @@ dialog::backdrop,
   overflow: hidden;
   padding: 0;
   position: relative;
+  border-radius: var(--field-radius);
 }
 .strip small {
   line-height: 1.25;
@@ -634,7 +675,7 @@ summary {
   width: 100%;
   display: flex;
   flex-direction: column;
-  background: #0b0d0f;
+  background: #000;
   padding: 0;
 }
 .tools {
@@ -694,7 +735,7 @@ summary {
   padding: 8px 12px;
 }
 .toast > svg {
-  color: #88dcc4;
+  color: var(--success);
 }
 .conditions .mobile,
 .shade {
@@ -703,10 +744,11 @@ summary {
 @media (hover: hover) and (pointer: fine) {
   button:hover:not(:disabled, .card, .hero, .primary),
   .menu label:hover {
-    background: #343942;
+    background: var(--selected);
   }
   .primary:hover {
-    background: #ffd49a;
+    background: var(--accent);
+    box-shadow: 0 4px 20px rgb(0 113 227 / 40%);
   }
   .quick {
     opacity: 0;
@@ -730,8 +772,8 @@ summary {
   z-index: 3;
   width: max-content;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 6px 16px #0006;
+  border-radius: var(--field-radius);
+  box-shadow: var(--raised);
   background: var(--panel);
   padding: 6px;
   pointer-events: none;
@@ -881,13 +923,13 @@ summary {
 .plate {
   position: absolute;
   z-index: -1;
-  background: #392e21;
-  border-radius: 7px;
+  background: var(--selected);
   transform-origin: left center;
+  border-radius: var(--pill);
 }
 .conditions [aria-expanded='true'] {
   background: transparent !important;
-  color: var(--accent);
+  color: var(--ink);
 }
 .info pre.expanded {
   max-height: none;
@@ -905,7 +947,7 @@ input::placeholder {
   @keyframes pick {
     from {
       opacity: 0.65;
-      transform: scale(0.97);
+      transform: scale(0.96);
     }
     to {
       opacity: 1;
@@ -919,7 +961,6 @@ form label.compatibility {
   cursor: pointer;
   min-height: 36px;
 }
-
 .grid .cover,
 .image-flight {
   transform-origin: top left;
@@ -946,7 +987,6 @@ img.flight-target,
   inset: 0 0 0 auto;
   pointer-events: none;
 }
-
 /* Model details keep the shared form styles, with their own placement. */
 dialog.model-detail {
   --edge: 24px;
@@ -954,11 +994,11 @@ dialog.model-detail {
   margin: 0;
   width: min(var(--detail), 100vw - 2 * var(--edge));
   height: min(720px, 100dvh - 2 * var(--edge));
-  border-radius: 12px;
   overflow: hidden auto;
   overflow-wrap: anywhere;
   transform-origin: top left;
   scroll-padding: 68px 0 calc(16px + var(--receipt-height, 0px));
+  border-radius: var(--surface-radius);
 }
 .model-detail > div {
   transform-origin: top left;
@@ -990,7 +1030,6 @@ dialog.model-detail {
 article:has(.detail-source) .quick {
   opacity: 0;
 }
-
 /* Commit the main column once. Only the panel skin and selection stretch. */
 aside,
 .tree,
@@ -1036,7 +1075,8 @@ aside [aria-current],
 .views button.on,
 .issues > .line button[aria-pressed='true'] {
   background: transparent !important;
-  color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
 }
 aside button:hover:not(:disabled, .card, .hero, .primary) {
   background: transparent;
@@ -1048,11 +1088,11 @@ aside button::before {
   content: '';
   position: absolute;
   inset: 0;
-  border-radius: 6px;
-  background: #343942;
+  background: var(--selected);
   opacity: 0;
   pointer-events: none;
   z-index: -1;
+  border-radius: var(--pill);
 }
 aside button:not([aria-current]) {
   isolation: isolate;
@@ -1168,12 +1208,13 @@ aside button:not([aria-current]) {
 .badge.plain {
   padding-inline: 0;
   border-radius: 0;
+  background: transparent;
 }
 .model-detail .head {
   padding-bottom: 6px;
 }
 .model-detail .head details {
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   color: var(--muted);
   margin-top: 4px;
 }
@@ -1183,6 +1224,10 @@ aside button:not([aria-current]) {
 }
 .model-detail .head h2 {
   min-width: 0;
+  font-size: 1.5rem;
+  letter-spacing: -0.015em;
+  font-weight: 600;
+  line-height: 1.3;
 }
 .model-detail .head .badge {
   flex: none;
@@ -1198,7 +1243,6 @@ aside button:not([aria-current]) {
 .model-detail .close-detail + * {
   clear: both;
 }
-
 .tree .row > :is(.indent, button[aria-expanded]) {
   flex: 0 0 36px;
 }
@@ -1215,7 +1259,7 @@ aside button:not([aria-current]) {
 .folder.nested:focus-visible .folder-path {
   order: 1;
   flex: 0 0 100%;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   line-height: 1.35;
 }
 .folder-path,
@@ -1241,7 +1285,6 @@ aside button:not([aria-current]) {
     min-height: 44px;
   }
 }
-
 /* Keep the intrinsic image ratio inside the pinned slot. During FLIP the
    motion helper temporarily sizes the bitmap from the full frame. */
 .masonry .cover img:not([style*='object-fit']) {
@@ -1301,7 +1344,7 @@ aside button:not([aria-current]) {
   padding: 6px 11px;
 }
 .edit-status {
-  color: var(--accent);
+  color: var(--ink);
 }
 .model-detail .edit-previews .hero {
   height: auto;
@@ -1316,4 +1359,140 @@ aside button:not([aria-current]) {
 }
 .model-detail .secondary-field {
   margin-top: 24px;
+}
+
+@supports (backdrop-filter: blur(20px)) {
+  header {
+    background: transparent;
+  }
+  /* Filtering the header itself would re-anchor its fixed menu. */
+  header::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: -1;
+  }
+  header::before,
+  aside::before {
+    background: rgb(255 255 255 / 80%);
+    backdrop-filter: blur(20px);
+  }
+}
+.setup .primary {
+  padding: 12px 24px;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+}
+.setup input,
+.model-detail
+  :is(input:not([type='checkbox'], [type='file']), textarea, select) {
+  padding: 12px 16px;
+  font-size: 1.0625rem;
+  line-height: 1.55;
+}
+aside button {
+  font-weight: 400;
+}
+.tree button {
+  min-height: 40px;
+}
+.brand,
+strong,
+h3 {
+  font-weight: 600;
+}
+.danger::before,
+.transfer-receipt[role='alert']::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--alert);
+  margin-inline-end: 4px;
+}
+.model-detail .draft-actions {
+  box-shadow: 0 24px 0 var(--panel);
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 8px 0;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+.model-detail:has(.draft-actions) {
+  scroll-padding-bottom: 84px;
+}
+.draft-actions small {
+  margin-right: auto;
+}
+.hero:focus-visible,
+.thumbnails button:focus-visible,
+.quick button:focus-visible {
+  box-shadow: 0 0 0 2px white;
+}
+/* Move only the painted surfaces. The virtual tile and button stay put. */
+.card::before,
+.card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.card::before {
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.card::after {
+  box-shadow: var(--raised);
+  opacity: 0;
+}
+.card > :is(strong, .row) {
+  position: relative;
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  html:not([data-keyboard]) {
+    .primary {
+      transition:
+        translate var(--motion),
+        transform 0.1s var(--ease);
+    }
+    .primary:hover:enabled {
+      translate: 0 -2px;
+    }
+    .card::before,
+    .card::after,
+    .card > :is(.cover, strong, .row) {
+      transition: translate var(--motion);
+    }
+    .card::after {
+      transition:
+        translate var(--motion),
+        opacity var(--motion);
+    }
+    .grid:not(.masonry) .cover img:not([style*='object-fit']) {
+      transition: scale var(--motion);
+    }
+    article:hover .card:not(.detail-source) {
+      &::before,
+      &::after,
+      > :is(.cover, strong, .row) {
+        translate: 0 -4px;
+      }
+      &::after {
+        opacity: 1;
+      }
+    }
+    .grid:not(.masonry)
+      article:hover
+      .card:not(.detail-source)
+      .cover
+      img:not([style*='object-fit']) {
+      scale: 1.05;
+    }
+  }
 }

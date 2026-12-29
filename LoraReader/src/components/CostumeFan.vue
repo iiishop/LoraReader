@@ -57,6 +57,7 @@ const cards = computed(() => {
       const src = covers.value.get(row.previews[row.main_preview_index])
       return {
         row,
+        count: row.previews.filter(Boolean).length,
         i,
         d,
         src: src && !broken.value.has(src) ? src : undefined,
@@ -65,7 +66,7 @@ const cards = computed(() => {
           translate:
             drag.value?.i === i ? dx.value + 'px var(--gap)' : '0px var(--gap)',
           transform: `translate(${-side.value * d * d * size.value * 0.09}px,${d * size.value * 0.82}px) rotate(${side.value * d * 10}deg) scale(${1 - depth * 0.14})`,
-          opacity: depth > radius.value ? 0 : 1 - depth * 0.17,
+          opacity: depth > radius.value ? 0 : 1,
           zIndex: 4 - depth,
         },
       }
@@ -458,6 +459,7 @@ onBeforeUnmount(() => {
         <button
           class="fan-card"
           :data-index="c.i"
+          :aria-description="c.count + ' 张可用预览'"
           :class="{
             above: c.d < 0,
             hit: hit === c.i,
@@ -492,11 +494,12 @@ onBeforeUnmount(() => {
             role="img"
           />
           <strong
+            :data-number="!active ? c.i + 1 : undefined"
+            :data-count="!active ? c.count : undefined"
             ><template v-if="active">{{ c.i + 1 }} · </template
             >{{ c.row.name || '未命名'
             }}<template v-if="active">
-              · {{ c.row.previews.filter(Boolean).length }}
-              {{ badge(c.i) }}</template
+              · {{ c.count }} {{ badge(c.i) }}</template
             ></strong
           >
         </button>

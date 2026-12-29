@@ -317,7 +317,10 @@ def check_workflow(browser, url, root):
     page.keyboard.press("Enter")
     for key, value in [("基模型", "Flux"), ("Dim", "8"), ("Alpha", "4")]:
         button(page, key).click()
-        page.locator(".menu").get_by_text(value, exact=True).click()
+        menu = page.locator(".menu")
+        expect(menu).to_have_css("transform", "none")
+        assert abs(menu.bounding_box()["x"] - button(page, key).bounding_box()["x"]) < 2
+        menu.get_by_text(value, exact=True).click()
         page.keyboard.press("Escape")
     expect(page.locator(".card")).to_have_count(1)
     page.locator(".card").hover()

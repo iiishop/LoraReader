@@ -115,7 +115,7 @@ def check_layout(page):
         expect(block).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     expect(page.locator(".output pre")).to_have_count(1)
     expect(page.locator(".output pre")).to_have_css(
-        "background-color", "rgb(18, 20, 22)"
+        "background-color", "rgb(245, 245, 247)"
     )
     assert page.get_by_label("Night Street 精调").evaluate(
         "e=>e.offsetWidth >= 5.5 * parseFloat(getComputedStyle(e).fontSize)"
@@ -184,7 +184,7 @@ def check_selection(page):
     tiles.last.click()
     moved(page, 2)
     expect(tiles.last).to_contain_text("B")
-    expect(tiles.last).to_have_css("border-top-color", "rgb(255, 197, 107)")
+    expect(tiles.last).to_have_css("border-top-color", "rgb(0, 113, 227)")
     expect(tiles.first).to_contain_text("A")
     tiles.last.click()
     expect(button(page, "对比 A / B")).to_be_disabled()

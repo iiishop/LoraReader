@@ -47,6 +47,7 @@ import { useLatest } from '../composables/latest'
 import {
   canAnimate,
   detailDuration,
+  detailEase,
   capturePendingHero,
   drawCover,
   motion,
@@ -225,7 +226,7 @@ let zoom: ReturnType<typeof motion>
 function stopZoom() {
   zoom?.kill()
 }
-function expand(from: DOMRect, to: HTMLElement, opening: boolean) {
+function expand(from: DOMRect, to: HTMLElement) {
   const dialog = to.closest('dialog')
   if (!dialog || !canAnimate()) return
   const b = to.getBoundingClientRect()
@@ -257,8 +258,9 @@ function expand(from: DOMRect, to: HTMLElement, opening: boolean) {
       y: from.top + from.height / 2 - b.top - b.height / 2,
       scale: Math.min(from.width / b.width, from.height / b.height),
       opacity: 0.7,
+      ease: detailEase,
     },
-    opening ? 0.24 : 0.18,
+    detailDuration,
     {
       onCleanup() {
         dialog.removeEventListener('scroll', scrolled)
@@ -283,7 +285,7 @@ async function openCostume(index: number, source: HTMLElement) {
   if (!slot.value || choice.value?.source !== source) return
   dialog.scrollTop = 0
   back.value?.focus({ preventScroll: true })
-  expand(from, slot.value, true)
+  expand(from, slot.value)
 }
 async function leaveCostume(manage = false) {
   const old = choice.value
@@ -305,7 +307,7 @@ async function leaveCostume(manage = false) {
       )
   const card = editor.value?.focusCard(original ?? old.source)
   if (!card) dialog.querySelector<HTMLElement>('.close-detail')?.focus()
-  else if (from && card === old.source) expand(from, card, false)
+  else if (from && card === old.source) expand(from, card)
 }
 watch(costumes, () => {
   if (data.value && data.value === accepted) {
@@ -1092,6 +1094,7 @@ defineExpose({ close, key })
       class="close-detail"
       autofocus
       title="关闭详情"
+      :disabled="writing || saving"
       @click="close"
     >
       <X />

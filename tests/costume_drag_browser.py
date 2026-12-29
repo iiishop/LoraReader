@@ -120,6 +120,12 @@ def run(page, root, url):
     shot("01-drag")
     aim(4)
     expect(hint).to_contain_text("松开归入 4 · 银杏 · 设为封面")
+    target = page.locator(CENTER)
+    expect(target).to_have_css("border-top-color", "rgb(0, 113, 227)")
+    expect(target.locator("strong")).to_have_css("background-color", "rgb(0, 113, 227)")
+    expect(target.locator("strong")).to_have_css("color", "rgb(255, 255, 255)")
+    expect(page.locator(".fan-card.above strong").first).to_have_css("top", "0px")
+    expect(target.locator("strong")).to_have_css("height", "40px")
     shot("02-hit")
     held = []
     page.route(API, held.append, times=1)
@@ -386,13 +392,22 @@ def run(page, root, url):
        e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
     settle(page)
     assert not uploads
-    with page.expect_response("**/upload-preview") as upload:
+    scans = []
+    page.route("**/scan-all-loras", scans.append, times=1)
+    with (
+        page.expect_request("**/scan-all-loras"),
+        page.expect_response("**/upload-preview") as upload,
+    ):
         hero.evaluate("""async e=>{const d=new DataTransfer()
           const blob=await (await fetch(e.querySelector('img').src)).blob()
           d.items.add(new File([blob],'new.png',{type:'image/png'}))
           e.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:d}))}""")
     assert upload.value.ok and len(uploads) == 1 and not errors, errors
-    print("PASS external Files only")
+    close = page.get_by_title("关闭详情")
+    expect(close).to_be_disabled()
+    scans.pop().continue_()
+    expect(close).to_be_enabled()
+    print("PASS external Files only and close guard during upload readback")
     settle(page)
     for index in [None, 8, 0]:
         page.get_by_title("关闭详情").click()

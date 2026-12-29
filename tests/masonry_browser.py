@@ -52,7 +52,13 @@ def stalled_masonry(browser, url, settle):
     expect(first).to_be_focused()
     assert page.evaluate(targets) == before
     expect(first.locator("img")).to_have_css("object-fit", "contain")
-    # Apply cached dimensions only when the user asks for a new layout.
+    # Returning to the same packing must not adopt late ratios under the cursor.
+    page.get_by_title("网格", exact=True).click()
+    settle(page)
+    page.get_by_title("瀑布流").click()
+    settle(page)
+    assert page.evaluate(targets) == before
+    # A new density explicitly requests a new layout.
     page.get_by_label("列密度").select_option("紧凑")
     settle(page)
     assert first.evaluate("""e=>{

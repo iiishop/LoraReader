@@ -1,4 +1,5 @@
 import { gsap } from 'gsap'
+import { CustomEase } from 'gsap/CustomEase'
 import {
   nextTick,
   type ObjectDirective,
@@ -7,6 +8,8 @@ import {
   type EffectScope,
 } from 'vue'
 
+gsap.registerPlugin(CustomEase)
+export const detailEase = CustomEase.create('galleryDetail', '0.25,0.1,0.25,1')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const active = new Set<gsap.core.Tween>()
 const owners = new WeakMap<Element, gsap.core.Tween>()
@@ -456,7 +459,7 @@ function morph(
 function animate(
   el: HTMLElement,
   duration: number,
-  ease: string,
+  ease: string | gsap.EaseFunction,
   draw: (t: number) => void,
   cleanup: () => void,
 ) {
@@ -528,7 +531,10 @@ export function capture(
   const bitmap = image.getBoundingClientRect()
   const moving =
     image.style.objectFit === 'fill' ? image.closest('.cover') : null
-  const box = moving ? moving.getBoundingClientRect() : bitmap
+  // The hovered grid bitmap grows inside a fixed crop. Use that crop for
+  // the flight frame and the painted bitmap for the initial zoom.
+  const crop = moving ?? image.closest('.grid:not(.masonry) .cover')
+  const box = crop ? crop.getBoundingClientRect() : bitmap
   const visible = clipped(image, box)
   if (!visible.width || !visible.height) return
   const current = currentFlight(key)
@@ -537,7 +543,7 @@ export function capture(
     return
   const scale = moving
     ? bitmap.width / image.naturalWidth
-    : fit(box, image, fromFit)
+    : fit(bitmap, image, fromFit)
   // A contain box can intersect the scrollport only in its letterbox.
   if (
     Math.abs(visible.dy ?? 0) * 2 >=
@@ -653,7 +659,7 @@ export function useFlight() {
       frame,
       duration,
       hero || shot.box.angle !== undefined || shot.box.bitmapAngle !== undefined
-        ? 'power1.inOut'
+        ? detailEase
         : 'power3.out',
       (t) =>
         Object.assign(
@@ -733,7 +739,7 @@ function visibleFrames(grid: HTMLElement, scroll: HTMLElement) {
     const mode = grid.classList.contains('masonry') ? 'contain' : 'cover'
     const scale = img.style.transform
       ? size.width / img.naturalWidth
-      : fit(box, img, mode)
+      : fit(size, img, mode)
     frames.set(JSON.stringify([card.dataset.path, img.src]), {
       card,
       frame,
@@ -922,7 +928,7 @@ export function spreadFan(root: HTMLElement) {
   animate(
     root,
     detailDuration,
-    'power1.inOut',
+    detailEase,
     (t) => path.draw(mix(start, 1, t)),
     () => {
       path.clear()
@@ -974,8 +980,8 @@ function resetSurface(s: Surface, base: Box) {
   s.el.style.removeProperty('--reveal')
   s.shade.style.removeProperty('opacity')
 }
-export const detailDuration = 0.34
-export const returnDuration = 0.26
+export const detailDuration = 0.5
+export const returnDuration = detailDuration
 export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
   const card = origin?.card
   const old = surface
@@ -1034,7 +1040,7 @@ export function mountDetail(el: HTMLDialogElement, origin?: CardOrigin | null) {
     animate(
       el,
       detailDuration,
-      'power1.inOut',
+      detailEase,
       (t) => paint(s, base, start, base, t, mix(progress, 1, t)),
       () => resetSurface(s, base),
     )
@@ -1083,7 +1089,7 @@ export function leaveDetail(
   animate(
     el,
     returnDuration,
-    'power1.inOut',
+    detailEase,
     (t) => {
       paint(s, base, box, end ?? box, t, progress * (1 - t))
       fan?.draw(fanProgress * (1 - t))
