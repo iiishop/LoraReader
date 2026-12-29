@@ -1,0 +1,102 @@
+export function describe(item, marks = {}) {
+  const parts = item.name.split(/[\\/]/);
+  const title = parts.pop().replace(/\.[^.]+$/, "");
+  const folder = parts.join("/");
+  const model = {
+    ...item,
+    ...marks,
+    name: item.name,
+    key: item.key,
+    images: item.images,
+    title,
+    folder,
+  };
+  model.search = [
+    item.name,
+    folder,
+    model.notes,
+    model.words,
+    model.costumes,
+    model.category,
+    model.base,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return model;
+}
+
+export function matches(item, { folder, recursive, query, filters }) {
+  if (
+    folder !== null &&
+    item.folder !== folder &&
+    !(recursive && (!folder || item.folder.startsWith(folder + "/")))
+  )
+    return false;
+  return (
+    query
+      .toLowerCase()
+      .trim()
+      .split(/\s+/)
+      .every((part) => item.search.includes(part)) &&
+    Object.entries(filters).every(
+      ([key, value]) => !value || (item[key] || "未知") === value,
+    )
+  );
+}
+
+// A replacement carries only row-level state. Old hashes, automatic words and
+// model-specific bindings must never migrate to a different registered file.
+export function makeRow(model, previous, keep) {
+  const manual =
+    previous?.trigger_source === "manual" ||
+    previous?.trigger_mode === "manual";
+  const row = {
+    ...previous,
+    row_id: previous?.row_id ?? crypto.randomUUID(),
+    name: model.name,
+    enabled: previous?.enabled ?? true,
+    locked: false,
+    strength_model: model.m ?? 1,
+    strength_clip: model.c ?? 1,
+    linked: (model.m ?? 1) === (model.c ?? 1),
+    trigger_words: manual
+      ? previous.trigger_words
+      : (model.words || "")
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+    trigger_source: "manual",
+    trigger_mode: previous?.trigger_mode ?? "both",
+    role: previous?.role ?? "other",
+  };
+  if (previous && keep)
+    for (const field of ["strength_model", "strength_clip", "linked"])
+      row[field] = previous[field];
+  for (const field of [
+    "sha256",
+    "reader_rel_path",
+    "costume",
+    "preferred_weight_hint",
+  ])
+    delete row[field];
+  return row;
+}
+
+export function reorder(rows, from, to) {
+  const result = rows.slice();
+  if (!rows[from] || !rows[to] || rows[from].locked || rows[to].locked)
+    return result;
+  const movable = rows.filter((r) => !r.locked);
+  movable.splice(
+    movable.indexOf(rows[to]),
+    0,
+    ...movable.splice(movable.indexOf(rows[from]), 1),
+  );
+  let i = 0;
+  return result.map((r) => (r.locked ? r : movable[i++]));
+}
+
+export function removeSelected(rows, ids) {
+  const boundary = rows.findLastIndex((r) => r.locked);
+  return rows.filter((r, i) => i <= boundary || !ids.has(r.row_id));
+}
