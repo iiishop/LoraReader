@@ -133,6 +133,11 @@ let observeScope: ScopeObserver | undefined
 export function onLibraryChange(observer: ScopeObserver) {
   observeScope = observer
 }
+type MutationObserver = (scope: string, seq: number) => void
+let observeMutation: MutationObserver | undefined
+export function onMutationSeq(observer: MutationObserver) {
+  observeMutation = observer
+}
 export async function request<T>(
   path: string,
   library = '',
@@ -160,6 +165,13 @@ export async function request<T>(
     )
     if (libraryChanged(failure)) invalidate?.(failure)
     throw failure
+  }
+  if (library) {
+    const header = res.headers?.get?.('X-Mutation-Seq')
+    if (header) {
+      const seq = Number(header)
+      if (Number.isInteger(seq) && seq >= 0) observeMutation?.(library, seq)
+    }
   }
   return res.json()
 }

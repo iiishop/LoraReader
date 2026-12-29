@@ -224,6 +224,7 @@ class ScanTask:
     ready_count: int = 0
     snapshot_version: int = 0
     has_cached: bool = False
+    progressive: bool = True
     partial: bool = True
     error: str = ""
     cancel_reason: str = ""
@@ -267,7 +268,7 @@ class ScanTask:
             data["cancel_reason"] = self.cancel_reason
         if self.superseded_by:
             data["superseded_by"] = self.superseded_by
-        if self.snapshot_version > since:
+        if self.snapshot_version > max(since, 0):
             data["lora_files"] = self.snapshot_items
             data["directories"] = self.snapshot_dirs
         return data
@@ -334,7 +335,15 @@ class ScanTaskManager:
                 self._mutated_folders.pop(lib, None)
             self._cond.notify_all()
 
-    def start(self, root: Path, library_id: str, *, force: bool = False) -> dict:
+    def start(
+        self,
+        root: Path,
+        library_id: str,
+        *,
+        force: bool = False,
+        fresh: bool = False,
+        min_mutation_seq: int | None = None,
+    ) -> dict:
         with self._cond:
             if self._shutting_down:
                 raise RuntimeError("Scan manager is shutting down")
@@ -352,34 +361,62 @@ class ScanTaskManager:
 
             existing_id = self._active_by_library.get(library_id)
             existing = self._tasks.get(existing_id) if existing_id else None
+            effective_force = force
             if existing and existing.status == "running":
-                if not force or existing.force:
-                    return existing.to_payload(since=-1)
-                # Explicit force scan supersedes a running incremental scan.
+                # Deduplicate identical read-only scans. Authoritative post-write
+                # refreshes (`fresh=True`) supersede incremental scans (and any
+                # scan when external disk changes are possible, i.e. no
+                # `min_mutation_seq`), while allowing an in-flight force scan to
+                # finish its Phase 3 folder reconciliation for confirmed API
+                # mutations without emitting pre-mutation snapshots.
+                can_reuse = (not force or existing.force) and (
+                    not fresh or (min_mutation_seq is not None and existing.force)
+                )
+                if can_reuse:
+                    required_seq = max(min_mutation_seq or 0, 0)
+                    since = (
+                        existing.snapshot_version
+                        if required_seq > 0
+                        and existing.snapshot_mutation_seq < required_seq
+                        else -1
+                    )
+                    return existing.to_payload(since=since)
+                effective_force = force or existing.force
                 existing.cancel_event.set()
                 existing.status = "cancelled"
                 existing.phase = "cancelled"
                 existing.cancel_reason = "superseded"
 
-            cached = load_snapshot(root, self._state)
-            job_id = uuid4().hex
             start_seq = self._mutation_seq.get(library_id, 0)
+            saved_seq = self._snapshot_saved_seq.get(library_id, 0)
+            required_seq = max(min_mutation_seq or 0, 0)
+            use_cached = (
+                not fresh
+                and saved_seq >= required_seq
+                and (start_seq == 0 or saved_seq >= start_seq)
+            )
+            cached = load_snapshot(root, self._state) if use_cached else None
+            job_id = uuid4().hex
+            progressive = (not fresh) and (cached is None)
             task = ScanTask(
                 job_id=job_id,
                 library_id=library_id,
                 root=root,
-                force=force,
+                force=effective_force,
+                progressive=progressive,
+                partial=progressive,
                 start_mutation_seq=start_seq,
                 snapshot_mutation_seq=start_seq,
             )
             if cached is not None:
                 items, dirs = cached
                 task.has_cached = True
+                task.progressive = False
                 task.partial = False
                 task.snapshot_items = items
                 task.snapshot_dirs = dirs
                 task.ready_count = len(items)
-                task.snapshot_mutation_seq = self._snapshot_saved_seq.get(library_id, 0)
+                task.snapshot_mutation_seq = saved_seq
                 task.snapshot_version = 1
             if existing and existing.status == "cancelled":
                 existing.superseded_by = job_id
@@ -417,12 +454,12 @@ class ScanTaskManager:
             if (
                 timeout > 0
                 and task.status == "running"
-                and task.snapshot_version <= since
+                and task.snapshot_version <= max(since, 0)
             ):
                 initial = task.progress_key()
                 while (
                     task.status == "running"
-                    and task.snapshot_version <= since
+                    and task.snapshot_version <= max(since, 0)
                     and task.progress_key() == initial
                     and not self._shutting_down
                 ):
@@ -621,7 +658,7 @@ class ScanTaskManager:
                         return
                     task.processed = len(prepared_by_rel)
                     should_publish = (
-                        not task.has_cached
+                        task.progressive
                         and cursor < len(jobs)
                         and len(partial_items) > 0
                         and (
@@ -682,7 +719,7 @@ class ScanTaskManager:
                         ]:
                             prepared_by_rel.pop(rel_key, None)
                         exists, refreshed = _scan_single_folder(
-                            root, rel_folder, live_cache, force=False
+                            root, rel_folder, live_cache, force=task.force
                         )
                         if exists:
                             directories.add(rel_folder)

@@ -745,6 +745,88 @@ def run() -> None:
                 win_a.close()
                 win_b.close()
 
+            # --- Test 9: Move model while stale completed scan response is held in transit ---
+            state_move = tmp / "state_move"
+            lib_move = tmp / "lib_move"
+            build_library(lib_move, count=100)
+            with serve(state_move, delay_ms=8.0) as (url, app_move):
+                assert (
+                    app_move.test_client()
+                    .post("/config", json={"lora_path": str(lib_move)})
+                    .status_code
+                    == 200
+                )
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.set_default_timeout(12000)
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(url)
+                expect(page.locator(".title b")).to_have_text("100")
+                wait_idle(page)
+
+                held_move = []
+
+                def hold_move_completed(route):
+                    resp = route.fetch()
+                    if not held_move and resp.json().get("status") == "completed":
+                        held_move.append((route, resp))
+                    else:
+                        route.fulfill(response=resp)
+
+                page.route("**/scan-tasks/*", hold_move_completed)
+                btn(page, "设置").click()
+                btn(page, "强制重扫").click()
+                btn(page, "全部 LoRA").click()
+                search_move = page.locator("input[type=search]")
+                search_move.fill("Mist Temple")
+                page.locator('button.card[title="A/Mist Temple.safetensors"]').click()
+                btn(page, "移动到").click()
+                page.get_by_label("目标目录").select_option("B/nested")
+                for _ in range(120):
+                    if held_move:
+                        break
+                    page.wait_for_timeout(50)
+                assert held_move, "Expected pre-move completed scan to be held"
+
+                with page.expect_response("**/move-lora") as move_resp:
+                    btn(page, "移动到此处").click()
+                assert move_resp.value.status == 200
+                dest_rel = "B/nested/Mist Temple.safetensors"
+                assert (lib_move / dest_rel).exists() and not (
+                    lib_move / "A/Mist Temple.safetensors"
+                ).exists()
+                expect(page.locator(".model-detail")).to_have_count(0)
+                # Destination folder must immediately show the moved card (9 items, not 8).
+                expect(page.locator(".title b")).to_have_text("9")
+                expect(page.locator(f'button.card[title="{dest_rel}"]')).to_have_count(
+                    1
+                )
+
+                # Release the delayed pre-move completed scan -> source must NOT resurrect!
+                with suppress(PlaywrightError):
+                    held_move[0][0].fulfill(response=held_move[0][1])
+                wait_idle(page)
+                page.wait_for_timeout(300)
+
+                btn(page, "全部 LoRA").click()
+                search_move.fill("Mist Temple")
+                expect(page.locator(".card")).to_have_count(1)
+                titles_move = page.locator(".card").evaluate_all(
+                    "els => els.map(e => e.title)"
+                )
+                assert titles_move == [dest_rel], titles_move
+                # Re-opening the moved card must load Detail cleanly from its new path.
+                page.locator(f'button.card[title="{dest_rel}"]').click()
+                expect(page.locator(".model-detail[open]")).to_be_visible()
+                expect(page.locator(".model-detail")).to_contain_text("Mist Temple")
+                page.locator(".model-detail .close-detail").click()
+                expect(page.locator(".model-detail[open]")).to_have_count(0)
+                assert not errors, errors
+                print(
+                    "PASS Test 9 move during held completed scan updates target folder, search & reopen cleanly"
+                )
+                page.close()
+
             browser.close()
     print("ALL DEA-1012 scan responsiveness browser checks PASSED")
 

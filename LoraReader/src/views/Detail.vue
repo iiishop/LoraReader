@@ -37,9 +37,11 @@ import {
   coverVersion,
   bumpCoverVersion,
   assets,
-  scan,
+  refreshCatalog,
   scanState,
   patchAsset,
+  dropAssetPatch,
+  latestMutationSeq,
   folders,
   filters,
   reset,
@@ -488,7 +490,7 @@ async function transfer(
       }
     }
     data.value = accepted = updated(snapshot)
-    patchAsset(model.rel_path, updated)
+    patchAsset(model.rel_path, updated, latestMutationSeq())
     if (undo) {
       all.value = place.all
       index.value = place.index
@@ -633,7 +635,7 @@ async function reconcile() {
   }
 }
 async function verifySnapshot() {
-  await scan(false, undefined, id)
+  await refreshCatalog(id)
   if (problem.value) {
     issue.value = problem.value
     return
@@ -812,7 +814,7 @@ async function write(action: () => Promise<void>) {
         issue.value = '预览已变化，已取消操作。请核对后重新确认'
       }
       await refresh()
-      if (!error.value) await scan(false, undefined, id)
+      if (!error.value) await refreshCatalog(id)
       if (conflict) editor.value?.showConflict()
     }
   } finally {
@@ -853,19 +855,20 @@ async function syncCatalog() {
   // mutation_seq so a late scan batch/completion generated earlier can never
   // overwrite this confirmed edit or preview change.
   const beforeCover = coverVersion(model.rel_path)
+  const seq = Math.max(data.value?.mutation_seq ?? 0, latestMutationSeq())
   if (data.value) {
     const snap = data.value
     patchAsset(
       model.rel_path,
       (asset) => applySnapshotToAsset(asset, snap),
-      snap.mutation_seq,
+      seq,
     )
     if (scanState.active) {
       bumpCoverVersion(model.rel_path)
       return
     }
   }
-  await scan(false, undefined, id)
+  await refreshCatalog(id, seq > 0 ? seq : undefined)
   if (coverVersion(model.rel_path) === beforeCover) {
     bumpCoverVersion(model.rel_path)
   }
@@ -994,8 +997,11 @@ function move() {
       targetPath: destination.value,
       loraName: target.lora_name,
     })
+    dropAssetPatch(model.rel_path)
     moving.value = false
-    await scan(false, undefined, id)
+    const moveSeq = latestMutationSeq()
+    await refreshCatalog(id, moveSeq > 0 ? moveSeq : undefined)
+    if (scopeUncertain.value) return
     if (problem.value) {
       uncertain.value = true
       issue.value = '已移动，请重新扫描核对位置'

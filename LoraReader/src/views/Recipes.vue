@@ -48,11 +48,12 @@ const cards = computed(() =>
     }
   }),
 )
-function refresh() {
+function refresh(keepExisting = false) {
   if (scopeUncertain.value) {
     data.value = undefined
     return clear()
   }
+  if (!keepExisting) data.value = undefined
   const headers =
     !scanState.active && scanState.lastCompletedJobId
       ? { 'X-Scan-Job': scanState.lastCompletedJobId }
@@ -68,7 +69,9 @@ function refresh() {
     ),
   )
 }
-watch([catalogRevision, scopeUncertain], refresh, { immediate: true })
+watch([catalogRevision, scopeUncertain], () => refresh(true), {
+  immediate: true,
+})
 watch([scopeUncertain, protectedDraft], ([invalid, protectedEdit]) => {
   if (invalid && !protectedEdit) edit.value = undefined
 })
@@ -87,7 +90,7 @@ async function close(changed: boolean, id?: string) {
   const closing = session
   edit.value = undefined
   if (scopeUncertain.value) return
-  if (changed) await refresh()
+  if (changed) await refresh(false)
   await nextTick()
   if (
     scopeUncertain.value ||
@@ -121,7 +124,7 @@ async function close(changed: boolean, id?: string) {
     <p v-if="loading && !data">正在读取配方</p>
     <p v-else-if="error && !data" role="alert">
       {{ error }}
-      <button @click="refresh">重试</button>
+      <button @click="refresh()">重试</button>
     </p>
     <div v-else-if="data && !cards.length" class="empty">
       <Layers />

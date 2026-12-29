@@ -181,6 +181,18 @@ def create_app(state=None):
     scan_manager = ScanTaskManager(state, lock, settings)
     app.extensions["scan_manager"] = scan_manager
 
+    def record_mutation(rel_folder: str | None = None) -> int:
+        seq = scan_manager.note_mutation(g.library_id, rel_folder)
+        g.mutation_seq = seq
+        return seq
+
+    @app.after_request
+    def attach_mutation_seq(response):
+        seq = getattr(g, "mutation_seq", None)
+        if seq is not None:
+            response.headers["X-Mutation-Seq"] = str(seq)
+        return response
+
     @app.before_request
     def prepare():
         if request.headers.get(
@@ -359,10 +371,25 @@ def create_app(state=None):
         data = request.get_json(silent=True)
         if data is not None and not isinstance(data, dict):
             raise BadRequest()
-        force = bool(
-            (data or {}).get("force") or request.args.get("force") in ("1", "true")
+        body = data or {}
+        force = bool(body.get("force") or request.args.get("force") in ("1", "true"))
+        fresh = bool(body.get("fresh") or request.args.get("fresh") in ("1", "true"))
+        raw_min_seq = body.get("min_mutation_seq", request.args.get("min_mutation_seq"))
+        min_mutation_seq = None
+        if raw_min_seq is not None:
+            if isinstance(raw_min_seq, bool):
+                raise BadRequest("Invalid min_mutation_seq")
+            try:
+                min_mutation_seq = int(raw_min_seq)
+            except (TypeError, ValueError):
+                raise BadRequest("Invalid min_mutation_seq") from None
+        return scan_manager.start(
+            g.root,
+            g.library_id,
+            force=force,
+            fresh=fresh,
+            min_mutation_seq=min_mutation_seq,
         )
-        return scan_manager.start(g.root, g.library_id, force=force)
 
     @app.get("/scan-tasks/<job_id>")
     def scan_task_status(job_id):
@@ -491,10 +518,11 @@ def create_app(state=None):
         changed, inverse = costumes.edit_preview(rows, owned, change, undo)
         if changed:
             save(side, record)
-            scan_manager.note_mutation(
-                g.library_id,
+            record_mutation(
                 folder.relative_to(g.root).as_posix() if folder != g.root else "",
             )
+        else:
+            g.mutation_seq = scan_manager.mutation_seq(g.library_id)
         result = {
             "status": "success",
             "changed": changed,
@@ -550,8 +578,7 @@ def create_app(state=None):
                             raise Conflict("Costume preview changed")
             record[ALIASES.get(k, k)] = v
         save(side, record)
-        scan_manager.note_mutation(
-            g.library_id,
+        record_mutation(
             model.parent.relative_to(g.root).as_posix()
             if model.parent != g.root
             else "",
@@ -614,7 +641,7 @@ def create_app(state=None):
             recover(g.root, state)
         else:
             path.unlink()
-        scan_manager.note_mutation(g.library_id, folder)
+        record_mutation(folder)
         return {"status": "success"}
 
     @app.get("/previews")
@@ -640,8 +667,7 @@ def create_app(state=None):
                 costumes.reserved_previews(model),
                 cover=pics[0] if pics else None,
             )
-            scan_manager.note_mutation(
-                g.library_id,
+            record_mutation(
                 folder.relative_to(g.root).as_posix() if folder != g.root else "",
             )
             return {
@@ -655,11 +681,13 @@ def create_app(state=None):
             side_name = model.stem + ".json"
             side = inside(folder, side_name) if side_name in files else None
             meta, _ = index.parse(model)
+            seq = scan_manager.mutation_seq(g.library_id)
+            g.mutation_seq = seq
             return {
                 **preview_snapshot(model, pics),
                 "config": index.sidecar(side, meta),
                 "has_config": side is not None,
-                "mutation_seq": scan_manager.mutation_seq(g.library_id),
+                "mutation_seq": seq,
             }
         i = data.get("preview_index")
         if type(i) != int or i < 0:
@@ -684,10 +712,11 @@ def create_app(state=None):
                 g.root, model, pics, {a.name: other.name, b.name: main.name}
             )
             move_batch(g.root, state, [(a, temp), (b, main), (temp, other)], updates)
-            scan_manager.note_mutation(
-                g.library_id,
+            record_mutation(
                 folder.relative_to(g.root).as_posix() if folder != g.root else "",
             )
+        else:
+            g.mutation_seq = scan_manager.mutation_seq(g.library_id)
         return {"status": "success"}
 
     @app.post("/move-lora")
@@ -710,12 +739,10 @@ def create_app(state=None):
             costumes.updates(g.root, model, pics, {name: name for name in pics}, dst)
         )
         move_batch(g.root, state, pairs, updates)
-        scan_manager.note_mutation(
-            g.library_id,
+        record_mutation(
             src.relative_to(g.root).as_posix() if src != g.root else "",
         )
-        scan_manager.note_mutation(
-            g.library_id,
+        record_mutation(
             dst.relative_to(g.root).as_posix() if dst != g.root else "",
         )
         return {"status": "success", "moved_files": names}

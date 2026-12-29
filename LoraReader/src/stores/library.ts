@@ -3,6 +3,7 @@ import {
   request,
   libraryChanged,
   onLibraryChange,
+  onMutationSeq,
   Failure,
   message,
   type Settings,
@@ -71,6 +72,21 @@ type PatchedEntry = {
 const patchedAssets = new Map<string, PatchedEntry>()
 const coverVersions = reactive(new Map<string, number>())
 let lastSeenMutationSeq = 0
+let confirmedMutationSeq = 0
+
+export function latestMutationSeq() {
+  return Math.max(lastSeenMutationSeq, confirmedMutationSeq)
+}
+
+export function dropAssetPatch(relPath: string) {
+  patchedAssets.delete(relPath)
+}
+
+onMutationSeq((scope, seq) => {
+  if (scope === library.value) {
+    confirmedMutationSeq = Math.max(confirmedMutationSeq, seq)
+  }
+})
 
 export function coverVersion(relPath: string) {
   return coverVersions.get(relPath) ?? revision.value
@@ -121,7 +137,12 @@ export function patchAsset(
   const seq =
     mutationSeq !== undefined
       ? Math.max(mutationSeq, existing?.mutationSeq ?? 0)
-      : Math.max(lastSeenMutationSeq, existing?.mutationSeq ?? 0) + 1
+      : Math.max(
+          lastSeenMutationSeq,
+          confirmedMutationSeq,
+          existing?.mutationSeq ?? 0,
+        ) + 1
+  confirmedMutationSeq = Math.max(confirmedMutationSeq, seq)
   const combined = existing
     ? (asset: Asset) => updater(existing.apply(asset))
     : updater
@@ -182,6 +203,7 @@ export function discardResults() {
   patchedAssets.clear()
   coverVersions.clear()
   lastSeenMutationSeq = 0
+  confirmedMutationSeq = 0
   scanState.lastCompletedJobId = ''
 }
 function adopt(config: Settings) {
@@ -204,6 +226,7 @@ let generation = 0
 let scanController: AbortController | undefined
 let activeScanPromise: Promise<void> | undefined
 let activeScanKey = ''
+let activeScanStartSeq = 0
 
 function progressLabel(task: ScanTask) {
   if (task.phase === 'discovering') {
@@ -276,6 +299,7 @@ function invalidateScope(scope: string, error: Failure, turn: number) {
   scanController = undefined
   activeScanPromise = undefined
   activeScanKey = ''
+  activeScanStartSeq = 0
   resetScanState()
   busy.value = ''
   scanAction.value = ''
@@ -305,24 +329,51 @@ export function readHealth() {
   )
 }
 
+export type ScanOptions = {
+  /**
+   * Authoritative post-write or post-conflict refresh:
+   * - Never attaches to an already-in-flight scan promise.
+   * - Asks the server for a fresh catalog scan rather than a stale cached snapshot.
+   * - When `minMutationSeq` is set, refuses pre-mutation snapshots until a
+   *   completed result with `mutation_seq >= minMutationSeq` arrives.
+   */
+  fresh?: boolean
+  minMutationSeq?: number
+}
+
+export function refreshCatalog(
+  expected?: string,
+  minMutationSeq?: number,
+): Promise<void> {
+  return scan(false, undefined, expected, 'refresh', {
+    fresh: true,
+    minMutationSeq,
+  })
+}
+
 export async function scan(
   force = false,
   path?: string,
   expected?: string,
   action = path ? 'path' : force ? 'force' : '',
+  options?: ScanOptions,
 ): Promise<void> {
+  const fresh = !!options?.fresh
+  const minMutationSeq = options?.minMutationSeq
   if (expected && (scopeUncertain.value || expected !== library.value)) return
-  // Check whether an identical scan is already running for the live library.
-  // Checking /config first (<1ms) detects cross-window library switches instead
-  // of attaching to a stale library's in-flight task.
+  // Deduplicate identical read-only scans on the live library, but NEVER reuse
+  // an in-flight promise for an authoritative post-write/post-conflict refresh
+  // or after a newer mutation has been confirmed in this window.
   let precheckedConfig: Settings | undefined
   if (
     !path &&
+    !fresh &&
     activeScanPromise &&
     scanState.active &&
     (!force || scanState.force) &&
     activeScanKey &&
-    activeScanKey === library.value
+    activeScanKey === library.value &&
+    activeScanStartSeq >= confirmedMutationSeq
   ) {
     try {
       precheckedConfig = await request<Settings>('config')
@@ -333,7 +384,8 @@ export async function scan(
       precheckedConfig &&
       precheckedConfig.library_id === activeScanKey &&
       scanState.active &&
-      activeScanPromise
+      activeScanPromise &&
+      activeScanStartSeq >= confirmedMutationSeq
     ) {
       return activeScanPromise
     }
@@ -438,13 +490,22 @@ export async function scan(
       adopt(config)
       if (!library.value) return
       activeScanKey = library.value
+      activeScanStartSeq = Math.max(confirmedMutationSeq, minMutationSeq ?? 0)
+      const requiredSeq = fresh
+        ? Math.max(minMutationSeq ?? 0, confirmedMutationSeq)
+        : 0
       scanState.phase = 'discovering'
       busy.value = '正在扫描'
 
+      const body: Record<string, unknown> = { force }
+      if (fresh) body.fresh = true
+      if (minMutationSeq !== undefined && minMutationSeq > 0) {
+        body.min_mutation_seq = minMutationSeq
+      }
       const started = await request<ScanTask | Scan>(
         'scan-tasks' + (force ? '?force=1' : ''),
         library.value,
-        { force },
+        body,
         'POST',
         controller.signal,
       )
@@ -474,27 +535,40 @@ export async function scan(
       let snapshotVersion = -1
       const applySnapshot = (task: ScanTask) => {
         syncScanState(task)
+        const serverSeq = task.mutation_seq ?? -1
+        const staleRunningSnapshot =
+          requiredSeq > 0 &&
+          task.status === 'running' &&
+          serverSeq >= 0 &&
+          serverSeq < requiredSeq
         if (
           task.lora_files !== undefined &&
           task.snapshot_version > snapshotVersion
         ) {
           snapshotVersion = task.snapshot_version
-          const nextAssets = mergePatchedAssets(
-            task.lora_files,
-            task.mutation_seq ?? -1,
-          )
+          if (staleRunningSnapshot) return
+          const nextAssets = mergePatchedAssets(task.lora_files, serverSeq)
           syncCoverVersions(assets.value, nextAssets)
           assets.value = nextAssets
           if (task.directories !== undefined) folders.value = task.directories
           if (task.has_cached || task.status === 'completed') {
             scanned.value = true
           }
-        } else if (
-          task.directories !== undefined &&
-          !folders.value.length &&
-          task.directories.length
-        ) {
-          folders.value = task.directories
+        } else {
+          if (
+            staleRunningSnapshot &&
+            task.lora_files === undefined &&
+            task.snapshot_version > snapshotVersion
+          ) {
+            snapshotVersion = task.snapshot_version
+          }
+          if (
+            task.directories !== undefined &&
+            !folders.value.length &&
+            task.directories.length
+          ) {
+            folders.value = task.directories
+          }
         }
       }
 
@@ -565,6 +639,13 @@ export async function scan(
       if (current.status === 'failed') {
         throw new Failure(500, current.error || 'Scan failed')
       }
+      if (
+        requiredSeq > 0 &&
+        current.mutation_seq !== undefined &&
+        current.mutation_seq < requiredSeq
+      ) {
+        throw new Failure(500, 'Scan snapshot is older than the confirmed change')
+      }
 
       scanned.value = true
       scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
@@ -598,6 +679,7 @@ export async function scan(
         if (scanController === controller) scanController = undefined
         activeScanPromise = undefined
         activeScanKey = ''
+        activeScanStartSeq = 0
         resetScanState()
         busy.value = ''
         scanAction.value = ''

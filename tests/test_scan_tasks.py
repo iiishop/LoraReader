@@ -550,27 +550,121 @@ def test_mutation_seq_advances_across_edits_and_snapshots(tmp_path):
         done1 = _wait_task(url, t1["job_id"], lib_id)
         assert done1["mutation_seq"] == 0
 
-        c_upd, _ = _http_json(
+        req = Request(
             f"{url}/api/update-config",
+            data=json.dumps(
+                {
+                    "path": "A",
+                    "lora_name": "Model_000",
+                    "config": {"activation_text": "skylineQA"},
+                    "expected": {"activation_text": "Model_tag_000"},
+                }
+            ).encode(),
+            headers={**hdr, "Content-Type": "application/json"},
             method="POST",
-            body={
-                "path": "A",
-                "lora_name": "Model_000",
-                "config": {"activation_text": "skylineQA"},
-                "expected": {"activation_text": "Model_tag_000"},
-            },
-            headers=hdr,
         )
-        assert c_upd == 200
+        with urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("X-Mutation-Seq") == "1"
+
         c_prev, snap = _http_json(
             f"{url}/api/previews?path=A&name=Model_000", headers=hdr
         )
         assert c_prev == 200 and snap["mutation_seq"] == 1
 
+        # A scan started after an unpersisted edit skips the stale pre-edit cached snapshot.
         _, t2 = _http_json(
             f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
         )
-        # Cached snapshot from earlier scan carries pre-edit mutation_seq (0 < 1).
-        assert t2["mutation_seq"] == 0
+        assert t2["has_cached"] is False
+        assert "lora_files" not in t2
+        assert t2["mutation_seq"] == 1
         done2 = _wait_task(url, t2["job_id"], lib_id)
         assert done2["mutation_seq"] == 1
+
+        # Once committed, the persisted snapshot matches mutation_seq=1 and is served warm.
+        _, t3 = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        assert t3["has_cached"] is True
+        assert t3["mutation_seq"] == 1
+        assert _wait_task(url, t3["job_id"], lib_id)["mutation_seq"] == 1
+
+
+def test_fresh_scan_after_move_and_external_change(tmp_path, monkeypatch):
+    root = tmp_path / "fresh"
+    state = tmp_path / "state"
+    _build_library(root, 80)
+    (root / "B" / "nested").mkdir(parents=True, exist_ok=True)
+
+    with _live_server(state) as (url, _app):
+        _, cfg = _http_json(
+            f"{url}/api/config", method="POST", body={"lora_path": str(root)}
+        )
+        lib_id = cfg["library_id"]
+        hdr = {"X-Library-Id": lib_id}
+        _, init = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": False}, headers=hdr
+        )
+        assert _wait_task(url, init["job_id"], lib_id)["status"] == "completed"
+
+        # Case 1: Move model and request fresh refresh with min_mutation_seq.
+        move_req = Request(
+            f"{url}/api/move-lora",
+            data=json.dumps(
+                {
+                    "sourcePath": "A",
+                    "targetPath": "B/nested",
+                    "loraName": "Model_000",
+                }
+            ).encode(),
+            headers={**hdr, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(move_req, timeout=5) as resp:
+            assert resp.status == 200
+            move_seq = int(resp.headers["X-Mutation-Seq"])
+            assert move_seq >= 2
+
+        _, fresh_task = _http_json(
+            f"{url}/api/scan-tasks",
+            method="POST",
+            body={"force": False, "fresh": True, "min_mutation_seq": move_seq},
+            headers=hdr,
+        )
+        assert fresh_task["has_cached"] is False
+        assert fresh_task["partial"] is False
+        assert "lora_files" not in fresh_task
+        done_move = _wait_task(url, fresh_task["job_id"], lib_id)
+        assert done_move["status"] == "completed"
+        assert done_move["mutation_seq"] >= move_seq
+        rels = {x["rel_path"] for x in done_move["lora_files"]}
+        assert "B/nested/Model_000.safetensors" in rels
+        assert "A/Model_000.safetensors" not in rels
+
+        # Case 2: External file addition while a scan is active -> fresh=True without
+        # min_mutation_seq supersedes the running scan and discovers the new file.
+        def slow_read(path):
+            time.sleep(0.015)
+            return real_read_header(path)
+
+        monkeypatch.setattr(index, "read_header", slow_read)
+        _, running = _http_json(
+            f"{url}/api/scan-tasks", method="POST", body={"force": True}, headers=hdr
+        )
+        time.sleep(0.15)
+        _write_model(root / "B" / "nested" / "ExternalNew.safetensors", trigger="ext")
+        _, ext_fresh = _http_json(
+            f"{url}/api/scan-tasks",
+            method="POST",
+            body={"force": False, "fresh": True},
+            headers=hdr,
+        )
+        assert ext_fresh["job_id"] != running["job_id"]
+        assert ext_fresh["force"] is True
+        done_ext = _wait_task(url, ext_fresh["job_id"], lib_id)
+        assert done_ext["status"] == "completed"
+        assert any(
+            x["rel_path"] == "B/nested/ExternalNew.safetensors"
+            for x in done_ext["lora_files"]
+        )
