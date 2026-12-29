@@ -85,19 +85,43 @@ def scheduled(row):
     return row["enabled"] and s["enabled"]
 
 
-def static_rows(kind, inputs):
-    """Inspect literal configurations only. A link is handled by graph traversal."""
-    if kind in ("LoraLoader", "LoraLoaderModelOnly"):
-        return [{"name": inputs.get("lora_name")}]
-    raw = inputs.get(
-        {
-            "ListLoRALoader": "lora_list",
-            "VisualLoRALoader": "lora_data",
-            "LoraReaderLoader": "snapshot",
-        }[kind]
-    )
+CONFIG_PORTS = {
+    "ListLoRALoader": "lora_list",
+    "VisualLoRALoader": "lora_data",
+    "LoraReaderLoader": "snapshot",
+    "LoraLoader": "lora_name",
+    "LoraLoaderModelOnly": "lora_name",
+}
+
+
+def static_rows(prompt, kind, inputs):
+    """Trace known constant sources without evaluating any other node."""
+    raw = inputs.get(CONFIG_PORTS[kind])
+    seen = set()
+    while isinstance(raw, list) and len(raw) == 2:
+        key, slot = str(raw[0]), raw[1]
+        if key in seen:
+            break
+        seen.add(key)
+        source = prompt.get(key, {})
+        source_kind = source.get("class_type")
+        ports = source.get("inputs", {})
+        if slot == 0 and source_kind in (
+            "PrimitiveString",
+            "PrimitiveStringMultiline",
+            "Reroute",
+        ):
+            raw = ports.get("value")
+        elif slot == 3 and source_kind in ("LoraReaderLoader", "VisualLoRALoader"):
+            # Both expose their configured stack as preset_json on port 3.
+            kind = source_kind
+            raw = ports.get(CONFIG_PORTS[kind])
+        else:
+            break
     if not isinstance(raw, str):
-        return []
+        raise TypeError("无法核对串联加载器的动态输入，请从原底模并联")
+    if kind in ("LoraLoader", "LoraLoaderModelOnly"):
+        return [{"name": raw}]
     try:
         value = json.loads(raw)
     except ValueError:
@@ -105,6 +129,11 @@ def static_rows(kind, inputs):
     if kind == "LoraReaderLoader" and isinstance(value, dict):
         value = value.get("rows")
     return value if isinstance(value, list) else []
+
+
+def comparison_name(name):
+    # Match Naiba's portable path spelling without changing the execution key.
+    return str(name).replace("\\", "/").lstrip("/")
 
 
 def guard_graph(prompt, node_id, curved, rows=()):
@@ -128,30 +157,29 @@ def guard_graph(prompt, node_id, curved, rows=()):
                 stack.extend(prompt.get(key, {}).get("inputs", {}).values())
         return False
 
+    names = {comparison_name(r["name"]) for r in rows if r["enabled"]}
+    hashes = {r["sha256"] for r in rows if r["enabled"] and r.get("sha256")}
     for node in prompt.values():
         kind = node.get("class_type")
-        if kind not in (
-            "ListLoRALoader",
-            "VisualLoRALoader",
-            "LoraReaderLoader",
-            "LoraLoader",
-            "LoraLoaderModelOnly",
-        ):
+        if kind not in CONFIG_PORTS:
             continue
         inputs = node["inputs"]
-        preset = inputs.get("lora_list" if kind == "ListLoRALoader" else "lora_data")
+        preset = inputs.get(CONFIG_PORTS[kind])
         wired = depends(preset, {3})
         if wired and curved and kind == "ListLoRALoader":
             raise ValueError("ListLoRALoader 不支持曲线，请返回 VisualLoRALoader")
         if not any(depends(inputs.get(k), {0, 1}) for k in ("model", "clip")):
             continue
-        names = {r["name"] for r in rows if r["enabled"]}
-        hashes = {r["sha256"] for r in rows if r["enabled"] and r.get("sha256")}
+        if not wired and not names:
+            continue
         if wired or any(
             isinstance(r, dict)
             and r.get("enabled", True)
-            and (str(r.get("name")) in names or str(r.get("sha256")).lower() in hashes)
-            for r in static_rows(kind, inputs)
+            and (
+                comparison_name(r.get("name")) in names
+                or str(r.get("sha256")).lower() in hashes
+            )
+            for r in static_rows(prompt, kind, inputs)
         ):
             raise ValueError("请从原底模并联，禁止串联重复加载")
 

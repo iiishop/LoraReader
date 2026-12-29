@@ -156,3 +156,73 @@ def test_disabled_schedule_native(host):
     r = row("b", strength_schedule=dict(CURVE, enabled=False))
     assert json.loads(run([r])[3])[0]["strength_schedule"] == r["strength_schedule"]
     assert host == [("b", 0.7, -0.4)]
+
+
+@pytest.mark.parametrize("source", ["PrimitiveString", "PrimitiveStringMultiline"])
+@pytest.mark.parametrize(
+    ("kind", "port"),
+    [
+        ("ListLoRALoader", "lora_list"),
+        ("VisualLoRALoader", "lora_data"),
+        ("LoraReaderLoader", "snapshot"),
+    ],
+)
+def test_independent_preset_connection(source, kind, port):
+    from naiba_adapter import guard_graph
+
+    def config(r):
+        return json.dumps({"rows": [r]} if kind == "LoraReaderLoader" else [r])
+
+    inputs = {"model": ["3", 0], "clip": ["3", 1], port: ["11", 0]}
+    value = {"value": config(row("a"))}
+    prompt = {
+        "10": {"class_type": kind, "inputs": inputs},
+        "11": {"class_type": source, "inputs": value},
+    }
+    with pytest.raises(ValueError, match="串联"):
+        guard_graph(prompt, 3, False, [row("a")])
+    inputs.update(model=["1", 0], clip=["1", 1])
+    guard_graph(prompt, 3, False, [row("a")])
+    inputs["clip"] = ["3", 1]
+    value["value"] = config(row("c"))  # same digest, different name
+    with pytest.raises(ValueError, match="串联"):
+        guard_graph(prompt, 3, False, [row("a")])
+    for other in [row("b"), row("a", enabled=False)]:
+        value["value"] = config(other)
+        guard_graph(prompt, 3, False, [row("a")])
+
+
+def test_independent_loader_presets_and_unresolved_serial():
+    from naiba_adapter import guard_graph
+
+    inputs = {"model": ["3", 0], "lora_list": ["4", 3]}
+    source = {
+        "class_type": "LoraReaderLoader",
+        "inputs": {"snapshot": json.dumps({"rows": [row("b")]})},
+    }
+    prompt = {"4": source, "10": {"class_type": "ListLoRALoader", "inputs": inputs}}
+    guard_graph(prompt, 3, False, [row("a")])
+    source["inputs"]["snapshot"] = json.dumps({"rows": [row("a")]})
+    with pytest.raises(ValueError, match="重复加载"):
+        guard_graph(prompt, 3, False, [row("a")])
+    inputs["lora_list"] = ["5", 0]
+    prompt["5"] = {"class_type": "PrimitiveString", "inputs": {"value": ["5", 0]}}
+    with pytest.raises(TypeError, match="无法核对"):
+        guard_graph(prompt, 3, False, [row("a")])
+    inputs["model"] = ["1", 0]
+    guard_graph(prompt, 3, False, [row("a")])
+
+
+def test_naiba_path_spelling_without_digest():
+    from naiba_adapter import guard_graph
+
+    raw = json.dumps([{"name": r"style\a", "enabled": True}])
+    graph = {
+        "2": {
+            "class_type": "ListLoRALoader",
+            "inputs": {"model": ["1", 0], "lora_list": ["3", 0]},
+        },
+        "3": {"class_type": "PrimitiveString", "inputs": {"value": raw}},
+    }
+    with pytest.raises(ValueError, match="重复加载"):
+        guard_graph(graph, 1, False, [row("style/a")])

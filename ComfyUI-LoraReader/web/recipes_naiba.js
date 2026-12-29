@@ -88,7 +88,7 @@ function openRecipes({ draft, apply, graph }) {
     add(body, "h3", title).style.marginTop = "20px";
     dialog.scrollTop = 0;
   }
-  function choices(targets = false) {
+  function choices(targets = false, selected = new Set()) {
     const checks = [];
     for (const row of rows) {
       const wrap = line(body);
@@ -99,6 +99,7 @@ function openRecipes({ draft, apply, graph }) {
       box.type = "checkbox";
       box.style.width = "auto";
       box.disabled = row.role === "character" || (targets && !!row.locked);
+      box.checked = !box.disabled && selected.has(row.row_id);
       add(
         label,
         "span",
@@ -157,7 +158,7 @@ function openRecipes({ draft, apply, graph }) {
       });
     }
   }
-  function configure(title, items) {
+  function configure(title, items, previous) {
     reset(title + " · " + items.length + " 项");
     items.forEach((r) => add(body, "p", summary(r)));
     add(body, "h3", "选择被替换的行").style.marginTop = "20px";
@@ -166,23 +167,27 @@ function openRecipes({ draft, apply, graph }) {
       "p",
       "不勾选则追加。按行序逐一替换，多余项追加，未匹配的行保留。锁定行不变。",
     );
-    const targets = choices(true);
+    const targets = choices(true, new Set(previous?.targets));
     const tools = line(body);
     const policy = add(tools, "select", "", "lr-grow");
     add(policy, "option", "重复文件 · 沿用现值（跳过）");
     add(policy, "option", "重复文件 · 采用预设");
+    policy.selectedIndex = previous?.adopt ? 1 : 0;
     button(
       tools,
       "预览差异",
       async () => {
+        const selection = {
+          targets: targets(),
+          adopt: policy.selectedIndex === 1,
+        };
         const result = await request("partial-recipes/preview-apply", {
           rows,
           items,
-          targets: targets(),
-          adopt: policy.selectedIndex === 1,
+          ...selection,
         });
         review({ ...draft, rows: result.rows }, result.changes, () =>
-          configure(title, items),
+          configure(title, items, selection),
         );
       },
       true,
