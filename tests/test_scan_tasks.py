@@ -209,7 +209,7 @@ def test_progressive_cold_scan_publishes_first_batch_before_completion(
         final = None
         while time.monotonic() < deadline:
             code, data = _http_json(
-                f"{url}/api/scan-tasks/{job_id}?since={since}&wait=150", headers=hdr
+                f"{url}/api/scan-tasks/{job_id}?since={since}&wait=50", headers=hdr
             )
             assert code == 200
             if data["snapshot_version"] > since:

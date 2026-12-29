@@ -600,6 +600,7 @@ class ScanTaskManager:
                     task.processed = len(prepared_by_rel)
                     should_publish = (
                         not task.has_cached
+                        and cursor < len(jobs)
                         and len(partial_items) > 0
                         and (
                             task.snapshot_version == 0
@@ -610,7 +611,7 @@ class ScanTaskManager:
                         task.snapshot_items = _sort_items(partial_items)
                         task.snapshot_dirs = sorted_dirs
                         task.ready_count = len(partial_items)
-                        task.partial = cursor < len(jobs)
+                        task.partial = True
                         task.snapshot_version += 1
                         last_publish = now
                     self._cond.notify_all()
