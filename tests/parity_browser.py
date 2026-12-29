@@ -1094,6 +1094,12 @@ def scan_feedback(page, url, app, root):
     print("PASS scan feedback, recovery, repair focus, narrow report and notices")
 
 
+COSTUME_DRAFTS = (
+    ("白昼 · 亚麻衬衫", "First draft"),
+    ("暮色 · 绒面长风衣", "Second draft"),
+)
+
+
 def prepare_costume_drafts(page):
     prompt = page.get_by_label("服装词", exact=True)
     name = page.get_by_label("服装名称", exact=True)
@@ -1106,10 +1112,10 @@ def prepare_costume_drafts(page):
 
     # Start fresh so both import actions would be available without the scope guard.
     button(page, "添加服装").click()
-    for title in ("First", "Second"):
+    for title, text in COSTUME_DRAFTS:
         button(page, "新增服装").click()
         name.fill(title)
-        prompt.fill(f"{title} draft")
+        prompt.fill(text)
     expect(button(page, "从触发词生成默认项")).to_be_enabled()
     expect(button(page, "从备注追加 1 套")).to_be_enabled()
     return prompt
@@ -1128,17 +1134,57 @@ def check_costume_drafts(page, prompt):
     name = page.get_by_label("服装名称", exact=True)
     expect(name).not_to_be_editable()
     expect(prompt).not_to_be_editable()
-    for i, title in enumerate(("First", "Second"), 1):
+    for i, (title, text) in enumerate(COSTUME_DRAFTS, 1):
         button(page, f"{i} · {title}").click()
         expect(name).to_have_value(title)
-        expect(prompt).to_have_value(f"{title} draft")
+        expect(prompt).to_have_value(text)
         prompt.click()
         page.keyboard.press("Control+a")
         page.keyboard.press("Control+c")
         page.wait_for_function(
             "async value => await navigator.clipboard.readText() === value",
-            arg=f"{title} draft",
+            arg=text,
         )
+
+
+def check_costume_tab_hit(page, prompt):
+    page.set_viewport_size({"width": 390, "height": 600})
+    page.evaluate("document.documentElement.style.fontSize='200%'")
+    first, second = COSTUME_DRAFTS
+    button(page, f"1 · {first[0]}").click()
+    for _ in range(3):  # second tab, name, prompt
+        page.keyboard.press("Tab")
+    expect(prompt).to_be_focused()
+    page.keyboard.press("Control+a")
+    tab = button(page, f"2 · {second[0]}")
+    # Align the last glyph with the sticky close button even if the name wraps.
+    x, y = tab.locator("span").evaluate("""span => {
+        const text = span.firstChild
+        const last = document.createRange()
+        last.setStart(text, text.length - 1)
+        last.setEnd(text, text.length)
+        const drawer = span.closest("dialog")
+        const close = drawer.querySelector(".close-detail").getBoundingClientRect()
+        const rect = last.getBoundingClientRect()
+        drawer.scrollTop += rect.y + rect.height / 2 - close.y - close.height / 2
+        const hit = last.getBoundingClientRect()
+        return [hit.x + hit.width / 2, hit.y + hit.height / 2]
+    }""")
+    if folder := os.getenv("SCOPE_SHOTS"):
+        page.screenshot(path=Path(folder) / "last-glyph.png")
+    page.mouse.click(x, y)
+    expect(tab).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_label("服装名称", exact=True)).to_have_value(second[0])
+    expect(prompt).to_have_value(second[1])
+    expect(page.get_by_text("有未保存的修改", exact=True)).not_to_be_visible()
+    if folder:
+        page.screenshot(path=Path(folder) / "selected-costume.png")
+    page.get_by_title("关闭详情").click()
+    expect(page.get_by_text("有未保存的修改", exact=True)).to_be_visible()
+    button(page, "继续编辑").click()
+    expect(prompt).to_have_value(second[1])
+    page.evaluate("document.documentElement.style.fontSize=''")
+    page.set_viewport_size({"width": 1440, "height": 900})
 
 
 def cross_scope(browser, url, app, root):
@@ -1255,7 +1301,7 @@ def cross_scope(browser, url, app, root):
             if draft:
                 expected = "1.25" if scenario == "weight" else "Keep this draft"
                 if scenario == "costume-save":
-                    expected = "Second draft"
+                    expected = COSTUME_DRAFTS[1][1]
                 else:
                     field.fill(expected)
                 if recipe_draft:
@@ -1335,6 +1381,7 @@ def cross_scope(browser, url, app, root):
                     expect(button(page, "删除配方")).to_be_disabled()
                 if scenario == "costume-save":
                     check_costume_drafts(page, field)
+                    check_costume_tab_hit(page, field)
                     assert side.read_bytes() == original
                 if costume_draft:
                     expect(button(page, "上传服装图")).to_be_disabled()

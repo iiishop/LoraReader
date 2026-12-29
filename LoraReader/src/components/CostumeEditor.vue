@@ -230,7 +230,11 @@ defineExpose({ dirty, save, showConflict, selected })
           {{ imported ? '已追加' : '从备注追加' }} {{ suggestions.length }} 套
         </button>
       </div>
-      <div class="row wrap" ref="tabs">
+      <div
+        ref="tabs"
+        class="row wrap"
+        :class="{ 'readonly-tabs': scopeUncertain }"
+      >
         <TransitionGroup
           :css="false"
           @enter="
@@ -357,3 +361,15 @@ defineExpose({ dirty, save, showConflict, selected })
     </fieldset>
   </form>
 </template>
+
+<style scoped>
+/* Keep wrapped names clear of the sticky detail close button plus its gap. */
+.readonly-tabs {
+  padding-inline-end: 44px;
+}
+@media (pointer: coarse) {
+  .readonly-tabs {
+    padding-inline-end: 52px;
+  }
+}
+</style>
