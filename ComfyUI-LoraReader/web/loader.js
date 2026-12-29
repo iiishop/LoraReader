@@ -231,6 +231,9 @@ function install(node) {
     temporary = null;
     render(focus);
     node.graph?.afterChange(node);
+    // An async apply can finish after the host's mouseup history capture.
+    // Record the committed snapshot now. The host deduplicates identical states.
+    app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.captureCanvasState?.();
     node.setDirtyCanvas(true, true);
   }
   function change(fn, unlock, focus) {
