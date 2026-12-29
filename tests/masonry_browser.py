@@ -434,16 +434,45 @@ def saved_anchor(browser, url, app, root, fixture, settle):
         if i == 2:
             # Same path, new pixels. Preserving geometry must not retain the old image.
             Image.new("RGB", (120, 360)).save((root / path).with_suffix(".png"))
-        page.get_by_role("button", name="保存", exact=True).evaluate(
-            "e=>{e.click();e.click()}"
-        )
+        # Pause just this gallery cover, leaving detail requests free to finish.
+        images = card.locator("img")
+        expect(images).to_have_count(1)
+        old_src = images.get_attribute("src")
+        refresh = re.compile(re.escape(old_src.rsplit("&v=", 1)[0]) + r"&v=\d+$")
+        held = []
+        page.route(refresh, held.append, times=1)
+        with page.expect_request(refresh) as request:
+            page.get_by_role("button", name="保存", exact=True).evaluate(
+                "e=>{e.click();e.click()}"
+            )
         expect(button).to_be_enabled()
-        settle(page)
         assert len(writes) == i and card.bounding_box() == before
         page.keyboard.press("Escape")
-        settle(page)
         expect(card).to_be_focused()
-        expect(card.locator("img")).to_have_js_property("naturalHeight", height)
+        cover = card.locator(".cover")
+        retained = cover.locator("img.retained")
+        pending = cover.locator("img:not(.retained)")
+        expect(cover).to_have_attribute("aria-busy", "true")
+        expect(images).to_have_count(2)
+        expect(retained).to_have_attribute("src", old_src)
+        expect(retained).to_be_visible()
+        expect(retained).to_have_js_property("naturalHeight", 120)
+        new_src = request.value.url.removeprefix(url)
+        assert new_src != old_src
+        expect(pending).to_have_attribute("src", new_src)
+        expect(pending).to_be_hidden()
+        assert card.bounding_box() == before
+
+        (route,) = held
+        route.continue_()
+        expect(cover).to_have_attribute("aria-busy", "false")
+        expect(images).to_have_count(1)
+        expect(retained).to_have_count(0)
+        expect(images).to_have_attribute("src", new_src)
+        expect(images).to_be_visible()
+        expect(images).to_have_js_property("naturalHeight", height)
+        expect(card).to_be_focused()
+        assert len(writes) == i
         assert card.bounding_box() == before
     page.close()
     print("PASS masonry note save, same-name image refresh and return anchor", before)
