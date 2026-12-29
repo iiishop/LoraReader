@@ -540,9 +540,14 @@ img,
   height: var(--cover-height);
   pointer-events: none;
 }
+/* For quick actions include the sticky header in the target margin.
+   Otherwise Chromium centers a fully obscured button before focusin. */
+.scroll:has(.quick :focus-visible) {
+  scroll-padding-top: 0;
+}
 .quick > button {
   /* Include the focus outline and leave room for fractional scroll offsets. */
-  scroll-margin-block: 5px;
+  scroll-margin-block: calc(5px + var(--sticky-height, 0px)) 5px;
   position: absolute;
   top: calc(50% - 18px);
   right: 8px;
@@ -993,7 +998,8 @@ dialog.model-detail {
   inset: auto;
   margin: 0;
   width: min(var(--detail), 100vw - 2 * var(--edge));
-  height: min(720px, 100dvh - 2 * var(--edge));
+  --detail-height: min(720px, 100dvh - 2 * var(--edge));
+  height: var(--detail-height);
   overflow: hidden auto;
   overflow-wrap: anywhere;
   transform-origin: top left;
@@ -1422,6 +1428,10 @@ h3 {
   padding: 8px 0;
   background: var(--panel);
   border-top: 1px solid var(--line);
+}
+/* Cover the sticky footer's full bleed at the raised edge of the tilted plate. */
+.model-detail:has(.draft-actions) .detail-plate {
+  height: calc(var(--detail-height) + 8px);
 }
 .model-detail:has(.draft-actions) {
   scroll-padding-bottom: 84px;

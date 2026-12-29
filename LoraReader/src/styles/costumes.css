@@ -463,8 +463,17 @@ dialog.model-detail {
 .sorting .fan-slot:not([inert]) {
   opacity: 1 !important;
 }
-.sorting .fan-card {
+.sorting button.fan-card:not(.included, .hit) {
   border: 2px dashed white;
+  background: var(--ink);
+  outline: 2px solid var(--ink);
+}
+.sorting .fan-card:not(.included, .hit)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--control);
+  z-index: -2;
 }
 .fan-card[aria-current='true'] {
   box-shadow:
@@ -506,6 +515,11 @@ dialog.model-detail {
 }
 .transfer-receipt {
   margin-top: 8px;
+}
+.transfer-receipt.detached {
+  position: fixed;
+  overflow: auto;
+  margin: 0;
 }
 .transfer-receipt span {
   flex: 1;

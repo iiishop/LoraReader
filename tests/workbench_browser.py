@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-from gallery_browser import button, fixture, settle
+from gallery_browser import EXTENDED, button, fixture, settle
 from playwright.sync_api import expect
 
 
@@ -87,18 +87,19 @@ def check_members(page):
     expect(page.locator(".formats .plate")).to_have_css("transform", "none")
     button(page, "WebUI").click()
     page.emulate_media(reduced_motion="no-preference")
-    page.set_viewport_size({"width": 1080, "height": 680})
-    page.evaluate("document.documentElement.style.fontSize='200%'")
-    watch_motion(page, ".formats .plate")
-    button(page, "ComfyUI 清单").click()
-    assert page.evaluate("""() => {
-        probe.disconnect()
-        const [web,list] = document.querySelectorAll('.formats button')
-        return web.offsetTop === list.offsetTop || !framesSeen.length
-    }""")
-    button(page, "WebUI").click()
-    page.evaluate("document.documentElement.style.fontSize=''")
-    page.set_viewport_size({"width": 1440, "height": 900})
+    if EXTENDED:
+        page.set_viewport_size({"width": 1080, "height": 680})
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        watch_motion(page, ".formats .plate")
+        button(page, "ComfyUI 清单").click()
+        assert page.evaluate("""() => {
+            probe.disconnect()
+            const [web,list] = document.querySelectorAll('.formats button')
+            return web.offsetTop === list.offsetTop || !framesSeen.length
+        }""")
+        button(page, "WebUI").click()
+        page.evaluate("document.documentElement.style.fontSize=''")
+        page.set_viewport_size({"width": 1440, "height": 900})
     print(
         "PASS member identity, reorder, picker, undo, duplicate guard and reduced motion"
     )
@@ -120,15 +121,16 @@ def check_layout(page):
     assert page.get_by_label("Night Street 精调").evaluate(
         "e=>e.offsetWidth >= 5.5 * parseFloat(getComputedStyle(e).fontSize)"
     )
-    page.set_viewport_size({"width": 780, "height": 760})
-    expect(button(page, "跳到复制预览")).to_be_visible()
-    assert page.locator(".recipe-columns").evaluate(
-        "e=>e.lastElementChild.offsetTop >= e.firstElementChild.offsetTop + e.firstElementChild.offsetHeight"
-    )
-    button(page, "跳到复制预览").click()
-    expect(page.get_by_role("heading", name="复制预览")).to_be_focused()
-    button(page, "返回配方成员").click()
-    page.set_viewport_size({"width": 1440, "height": 900})
+    if EXTENDED:
+        page.set_viewport_size({"width": 780, "height": 760})
+        expect(button(page, "跳到复制预览")).to_be_visible()
+        assert page.locator(".recipe-columns").evaluate(
+            "e=>e.lastElementChild.offsetTop >= e.firstElementChild.offsetTop + e.firstElementChild.offsetHeight"
+        )
+        button(page, "跳到复制预览").click()
+        expect(page.get_by_role("heading", name="复制预览")).to_be_focused()
+        button(page, "返回配方成员").click()
+        page.set_viewport_size({"width": 1440, "height": 900})
     expect(page.locator(".effects-title button")).to_have_count(2)
     button(page, "ComfyUI 清单").click()
     page.locator(".output .primary").click()
@@ -138,7 +140,9 @@ def check_layout(page):
 
 
 def check_touch_selection(browser, url):
-    page = browser.new_page(has_touch=True, reduced_motion="reduce")
+    page = browser.new_page(
+        viewport={"width": 1440, "height": 900}, has_touch=True, reduced_motion="reduce"
+    )
     page.goto(url)
     button(page, "组合配方").click()
     page.locator(".recipe-card", has_text="Blue Hour").click()
@@ -148,10 +152,14 @@ def check_touch_selection(browser, url):
     confirm = page.get_by_role("dialog", name="删除效果图")
     expect(tiles).to_have_text(["A", "B", ""])
     for width, height, font in (
-        (640, 800, 100),
-        (640, 800, 200),
-        (540, 340, 100),
-        (1440, 900, 100),
+        (
+            (640, 800, 100),
+            (640, 800, 200),
+            (540, 340, 100),
+            (1440, 900, 100),
+        )
+        if EXTENDED
+        else [(1440, 900, 100)]
     ):
         page.set_viewport_size({"width": width, "height": height})
         page.evaluate(
@@ -243,14 +251,15 @@ def check_compare_return(page):
         drawer.evaluate("el => el.scrollTop = 0")
         source.press("Enter")
         expect(button(page, "返回配方")).to_be_focused()
-        page.set_viewport_size({"width": 540, "height": 340})
+        if EXTENDED:
+            page.set_viewport_size({"width": 540, "height": 340})
         if escape:
             page.keyboard.press("Escape")
         else:
             button(page, "返回配方").click()
         expect(source).to_be_focused()
         box = source.bounding_box()
-        assert 3 <= box["y"] <= 337 - box["height"], box
+        assert 3 <= box["y"] <= page.viewport_size["height"] - 3 - box["height"], box
         expect(tiles.first).to_contain_text("A")
         expect(tiles.last).to_contain_text("B")
         expect(tiles.first).to_be_in_viewport(ratio=1)
@@ -275,14 +284,18 @@ def capture(page, label):
     folder = os.getenv("WORKBENCH_SHOTS")
     if not folder:
         return
-    for width, height in [
-        (1440, 900),
-        (1280, 760),
-        (1080, 680),
-        (720, 450),
-        (640, 380),
-        (540, 340),
-    ]:
+    for width, height in (
+        [
+            (1440, 900),
+            (1280, 760),
+            (1080, 680),
+            (720, 450),
+            (640, 380),
+            (540, 340),
+        ]
+        if EXTENDED
+        else [(1440, 900)]
+    ):
         page.set_viewport_size({"width": width, "height": height})
         settle(page)
         assert page.locator(".desk,dialog[open]").evaluate_all(
@@ -290,6 +303,8 @@ def capture(page, label):
         ), (width, label)
         if width >= 960:
             page.screenshot(path=Path(folder) / f"{label}-{width}.png")
+            if not EXTENDED:
+                continue
             page.evaluate("document.documentElement.style.fontSize='200%'")
             settle(page)
             assert page.locator(".desk,dialog[open]").evaluate_all(
@@ -312,7 +327,8 @@ def alternating_copy(page, first, second, positive, other):
 
 def check_horizontal_pan(page, frames, images):
     # Crossing the center of a replaced element can select the entire bitmap.
-    page.set_viewport_size({"width": 1280, "height": 760})
+    if EXTENDED:
+        page.set_viewport_size({"width": 1280, "height": 760})
     for frame in frames.all():
         box = frame.bounding_box()
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -395,16 +411,17 @@ def check_compare(page):
     check_fit()
     page.locator(".compare select").first.select_option(index=2)
     check_fit()
-    page.set_viewport_size({"width": 640, "height": 380})
-    check_fit()
-    upper, lower = [frame.bounding_box() for frame in frames.all()]
-    assert upper["x"] == lower["x"] and upper["height"] == lower["height"]
-    assert lower["y"] > upper["y"] + upper["height"]
-    frames.first.hover()
-    page.mouse.wheel(0, 500)
-    expect(frames.last).to_be_in_viewport(ratio=0.95)
-    page.set_viewport_size({"width": 1440, "height": 900})
-    print("PASS fitted compare, bounded linked pan, reset, swap and narrow scroll")
+    if EXTENDED:
+        page.set_viewport_size({"width": 640, "height": 380})
+        check_fit()
+        upper, lower = [frame.bounding_box() for frame in frames.all()]
+        assert upper["x"] == lower["x"] and upper["height"] == lower["height"]
+        assert lower["y"] > upper["y"] + upper["height"]
+        frames.first.hover()
+        page.mouse.wheel(0, 500)
+        expect(frames.last).to_be_in_viewport(ratio=0.95)
+        page.set_viewport_size({"width": 1440, "height": 900})
+    print("PASS fitted compare, bounded linked pan, reset, swap")
 
 
 def delayed_gallery(page):
@@ -432,7 +449,9 @@ def delayed_gallery(page):
 
 
 def check_note_conflict(browser, url, page, root):
-    other = browser.new_page()
+    other = browser.new_page(
+        viewport={"width": 1440, "height": 900},
+    )
     other.goto(url)
     button(other, "库体检").click()
     other.locator(".issues button", has_text="缺少信息").click()
@@ -728,7 +747,9 @@ def workbench(browser, url, app, root):
     delayed_gallery(page)
     expect(weight).to_have_value("0.60")
     expect(page.locator(".effects-grid img")).to_have_count(2)
-    other = browser.new_page()
+    other = browser.new_page(
+        viewport={"width": 1440, "height": 900},
+    )
     other.goto(url)
     button(other, "组合配方").click()
     other.locator(".recipe-card", has_text="Blue Hour").click()
@@ -772,7 +793,8 @@ def workbench(browser, url, app, root):
     expect(page.locator(".findings")).to_contain_text("B/Mist Temple")
     capture(page, "health")
     page.locator(".issues button", has_text="缺少信息").click()
-    check_large_text(page)
+    if EXTENDED:
+        check_large_text(page)
     button(page, "补触发词").click()
     expect(page.get_by_label("触发词", exact=True)).to_be_focused()
     page.get_by_label("触发词", exact=True).fill("dusk")

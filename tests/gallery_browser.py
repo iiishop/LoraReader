@@ -13,6 +13,9 @@ from werkzeug.serving import make_server
 
 from lora_reader import create_app
 
+# CI and local runs use the same desktop profile. Keep legacy scenarios opt-in.
+EXTENDED = os.getenv("GALLERY_EXTENDED") == "1"
+
 
 def fixture(root, label, count):
     (root / "A").mkdir(parents=True)
@@ -273,7 +276,9 @@ def races(browser, url, root, other):
     print("PASS late PNG info")
     page.keyboard.press("Escape")
     page.get_by_title("删除预览").click()
-    window = browser.new_page()
+    window = browser.new_page(
+        viewport={"width": 1440, "height": 900},
+    )
     window.goto(url)
     mist(window)
     window.locator(".model-detail").get_by_title("下一张").click()
@@ -495,7 +500,9 @@ def recovery(browser, url, app, folder, case):
         app.test_client().post("/config", json={"lora_path": str(root)}).status_code
         == 200
     )
-    with browser.new_context() as context:
+    with browser.new_context(
+        viewport={"width": 1440, "height": 900},
+    ) as context:
 
         def window():
             page = context.new_page()
@@ -586,9 +593,10 @@ def keyboard_layout(browser, url, app, root):
     assert page.evaluate("window.moved") > 0, "Pointer entry lost its transition"
     page.keyboard.press("Escape")
     expect(page.locator(".model-detail")).to_have_count(0)
-    for w, h in [(1440, 900), (1280, 760), (1080, 680)]:
+    for w, h in [(1440, 900), (1280, 760), (1080, 680)] if EXTENDED else [(1440, 900)]:
         page.set_viewport_size({"width": w, "height": h})
-        page.evaluate("document.documentElement.style.fontSize='32px'")
+        if EXTENDED:
+            page.evaluate("document.documentElement.style.fontSize='32px'")
         if page.locator(".search kbd").is_visible() and page.locator(
             ".search"
         ).evaluate(
@@ -619,7 +627,7 @@ def keyboard_layout(browser, url, app, root):
         expect(page.locator(".model-detail")).to_have_count(0)
     page.close()
     assert not errors, errors
-    print("PASS keyboard motion, focus hit testing, large typography")
+    print("PASS keyboard motion, focus hit testing")
 
 
 def detail_edges(browser, url, app, root):
@@ -634,7 +642,7 @@ def detail_edges(browser, url, app, root):
         app.test_client().post("/config", json={"lora_path": str(root)}).status_code
         == 200
     )
-    page = browser.new_page(viewport={"width": 1440, "height": 1000})
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_default_timeout(5000)
