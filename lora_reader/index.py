@@ -81,7 +81,7 @@ def read_sidecar(path, directory_fd):
     if directory_fd is None:
         if path.resolve() != path:
             raise OSError("Sidecar path changed during scan")
-        return load(path, {})
+        return load(path)
 
     def opener(name, flags):
         return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
@@ -92,12 +92,21 @@ def read_sidecar(path, directory_fd):
         return decode_object(stream.read())
 
 
-def sidecar(path, meta, directory_fd=None):
+def sidecar(path, meta):
+    return sidecar_snapshot(path, meta, None)[0]
+
+
+def sidecar_snapshot(path, meta, directory_fd):
+    # Enumeration is only a hint. Absence at open time must clear both the
+    # search text and the presence flag, without masking other I/O failures.
     try:
         config = read_sidecar(path, directory_fd) if path else {}
         validate_text(config)
+    except FileNotFoundError:
+        path = None
+        config = {}
     except (ValueError, RecursionError):
-        return {"error": "invalid_sidecar"}
+        return {"error": "invalid_sidecar"}, True
     for key, alias in ALIASES.items():
         if alias in config:
             config[key] = config.pop(alias)
@@ -105,7 +114,7 @@ def sidecar(path, meta, directory_fd=None):
         "activation_text",
         meta.get("modelspec.trigger_phrase", meta.get("ss_trigger_words", "")),
     )
-    return config
+    return config, path is not None
 
 
 def scan(root, state, args, folder=None, *, ephemeral=False, directories=None):
@@ -167,7 +176,7 @@ def prepare(job, directory_fd=None):
         except UnicodeEncodeError:
             meta, digest = invalid_header()
             raw = json.dumps(meta)
-    config = sidecar(job.side, meta, directory_fd)
+    config, has_config = sidecar_snapshot(job.side, meta, directory_fd)
     auto = {key: meta[key] for key in ("base_model", "model_info", "confidence")}
     if isinstance(config.get("base_model"), str) and config["base_model"]:
         meta.update(
@@ -203,7 +212,7 @@ def prepare(job, directory_fd=None):
         "mtime_ns": stat.st_mtime_ns,
         "metadata": meta,
         "config": config,
-        "has_config": job.side is not None,
+        "has_config": has_config,
         "has_preview": bool(pics),
         "automatic": auto,
         "covers": covers,

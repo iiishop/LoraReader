@@ -1333,3 +1333,57 @@ def test_scan_resolves_shared_sidecar_directory_once(library, monkeypatch):
 
     monkeypatch.setattr(Path, "resolve", check)
     assert len(scan(client, q="sample")) == 10
+
+
+@pytest.mark.parametrize(
+    "route", ["/scan-all-loras", "/lora-files", "/health", "/lora-combinations"]
+)
+@pytest.mark.parametrize("portable", [False, True])
+def test_sidecar_removed_during_scan(library, monkeypatch, route, portable):
+    import os
+    import sqlite3
+    from contextlib import closing
+
+    from lora_reader import index
+
+    root, state, client = library
+    model(root / "fox.safetensors", {"ss_trigger_words": "headerword"})
+    model(root / "other.safetensors")
+    assert len(scan(client, q="old")) == 1
+    original = index.prepare_all
+
+    def remove_sidecar(jobs):
+        (root / "fox.json").unlink()
+        return original(jobs)
+
+    if portable:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(index, "prepare_all", remove_sidecar)
+    response = client.get(route)
+    assert response.status_code == 200
+    if route in ("/scan-all-loras", "/lora-files"):
+        fox, other = response.json["lora_files"]
+        assert not fox["has_config"]
+        assert fox["config"] == {"activation_text": "headerword"}
+        assert other["base_name"] == "other"
+    # Inspect this transaction before a later scan could repair stale terms.
+    with closing(sqlite3.connect(next(state.glob("*.sqlite")))) as db:
+        assert db.execute(
+            "SELECT count(*) FROM search WHERE search MATCH 'old'"
+        ).fetchone() == (0,)
+        assert db.execute(
+            "SELECT path FROM assets JOIN search ON assets.rowid=search.rowid WHERE search MATCH 'headerword'"
+        ).fetchall() == [("fox.safetensors",)]
+
+
+def test_sidecar_permission_error_propagates(library, monkeypatch):
+    from lora_reader import index
+
+    root, state, _ = library
+
+    def denied(*args):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(index, "read_sidecar", denied)
+    with pytest.raises(PermissionError):
+        index.scan(root, state, {})
