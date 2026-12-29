@@ -779,18 +779,22 @@ summary {
     --minimum: 12.5;
   }
   /* Let the scrollport end above the actual toast, including wrapped text. */
-  .shell:has(.diagnostics) {
+  .shell:has(.diagnostics, .empty:not([inert]), .setup) {
     flex-direction: column;
   }
-  main:has(.diagnostics) {
+  main:has(.diagnostics, .empty:not([inert]), .setup) {
     min-height: 0;
   }
-  .shell:has(.diagnostics) .notices:not(:empty) {
+  .shell:has(.diagnostics, .empty:not([inert]), .setup) .notices:not(:empty) {
     position: relative;
     inset: auto;
     flex: none;
     align-self: end;
     margin: 8px var(--pad);
+  }
+  .scroll:has(.empty),
+  .center:has(.setup) {
+    scroll-padding-bottom: 8px;
   }
   .wide,
   .notices > [data-shift]:not(:last-child) {
