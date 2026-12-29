@@ -46,10 +46,18 @@ export function matches(item, { folder, recursive, query, filters }) {
 
 // A replacement carries only row-level state. Old hashes, automatic words and
 // model-specific bindings must never migrate to a different registered file.
+export function hasManualWords(row) {
+  if (row?.trigger_mode === "manual") return true;
+  return (
+    row?.trigger_source === "manual" &&
+    [row.trigger_words]
+      .flat()
+      .some((word) => typeof word === "string" && word.trim().length > 0)
+  );
+}
+
 export function makeRow(model, previous, keep) {
-  const manual =
-    previous?.trigger_source === "manual" ||
-    previous?.trigger_mode === "manual";
+  const manual = hasManualWords(previous);
   const row = {
     ...previous,
     row_id: previous?.row_id ?? crypto.randomUUID(),
@@ -65,7 +73,7 @@ export function makeRow(model, previous, keep) {
           .split(/[,，]/)
           .map((s) => s.trim())
           .filter(Boolean),
-    trigger_source: "manual",
+    trigger_source: manual ? "manual" : "gallery",
     trigger_mode: previous?.trigger_mode ?? "both",
     role: previous?.role ?? "other",
   };

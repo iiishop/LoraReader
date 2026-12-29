@@ -3,6 +3,7 @@ import {
   describe,
   matches,
   makeRow,
+  hasManualWords,
   reorder,
   removeSelected,
 } from "./lib/gallery-state.mjs";
@@ -229,13 +230,44 @@ function openLibrary({
   const rowFor = (item) => draft.rows.find((r) => r.name === item.name);
   const modelFor = (row) =>
     byName.get(row.name) ?? describe({ name: row.name, missing: true });
-  const title = () =>
-    target
-      ? "替换第 " +
-        (source.rows.findIndex((r) => r.row_id === rowId) + 1) +
-        " 行 · " +
-        modelFor(target).title
-      : "添加 LoRA";
+  // Only revise a choice already made. A preview alone must never edit the draft.
+  function updateChoice(item) {
+    const pos = index();
+    if (
+      target &&
+      pos >= 0 &&
+      draft.rows[pos].name === item.name &&
+      item.name !== target.name
+    )
+      draft.rows[pos] = makeRow(item, target, keep);
+  }
+  function syncTarget() {
+    if (!target) return;
+    const pos = index();
+    const original = modelFor(target).title;
+    const header = $("header strong");
+    if (pos < 0) {
+      header.textContent = "将移除 · " + original;
+      note("应用后将移除「" + original + "」所在行，点「取消」放弃草稿");
+      return;
+    }
+    header.textContent = "替换第 " + (pos + 1) + " 行 · " + original;
+    const current = draft.rows[pos];
+    note(
+      "草稿第 " +
+        (pos + 1) +
+        " 行　" +
+        original +
+        (current.name === target.name ? "" : " → " + modelFor(current).title),
+    );
+  }
+  function preview(item) {
+    focus = item;
+    drawer = false;
+    for (const card of grid.querySelectorAll("article"))
+      card.classList.toggle("focused", card.dataset.name === item.name);
+    renderPane();
+  }
   function read() {
     try {
       return new Map(JSON.parse(localStorage.getItem(storeKey) || "[]"));
@@ -321,6 +353,16 @@ function openLibrary({
       busy = false;
       note(error?.message || "未应用，请检查节点后重试");
       return;
+    }
+    // Comfy can defer history sampling past an async bind. Flush the committed
+    // graph before returning focus, so immediate Undo sees this transaction.
+    const app = window.app;
+    try {
+      if (node?.graph && node.graph === app?.graph)
+        app.extensionManager?.workflow?.activeWorkflow?.changeTracker?.checkState?.();
+    } catch {
+      // The node already accepted the draft. Never offer a duplicate submission.
+      console.warn("LoraReader: host history update failed");
     }
     for (const row of draft.rows)
       if (byName.has(row.name)) mark(modelFor(row), { recent: Date.now() });
@@ -472,6 +514,7 @@ function openLibrary({
     }
     if (!drawer && !results.some((m) => m.name === focus?.name))
       focus = results[0];
+    syncTarget();
     const enabled = draft.rows.filter((r) => r.enabled).length;
     $("footer b").textContent = "当前组合　" + draft.rows.length;
     $("#counts").textContent =
@@ -560,13 +603,7 @@ function openLibrary({
         card.title = item.name;
         card.tabIndex = 0;
         card.classList.toggle("focused", item.name === focus?.name);
-        card.onclick = () => {
-          focus = item;
-          drawer = false;
-          for (const c of grid.querySelectorAll("article"))
-            c.classList.toggle("focused", c === card);
-          renderPane();
-        };
+        card.onclick = () => preview(item);
         card.onkeydown = (e) => {
           if (e.target === card && e.key === "Enter") card.click();
         };
@@ -598,6 +635,7 @@ function openLibrary({
         add.disabled =
           !chosen &&
           (item.missing || target?.locked || (target && index() < 0));
+        if (target && index() < 0 && !chosen) add.hidden = true;
         card.append(images.picture(item), caption, add);
         row.append(card);
       }
@@ -642,14 +680,6 @@ function openLibrary({
         item.name === target.name
           ? structuredClone(target)
           : makeRow(item, target, keep);
-      note(
-        "草稿第 " +
-          (index() + 1) +
-          " 行　" +
-          modelFor(target).title +
-          " → " +
-          item.title,
-      );
     } else {
       draft.rows.push(makeRow(item));
       note("已加入草稿");
@@ -696,14 +726,18 @@ function openLibrary({
     );
     add.disabled =
       !existing && (item.missing || target?.locked || (target && index() < 0));
-    head.append(add);
+    if (!target || index() >= 0 || existing) head.append(add);
     pane.append(head);
-    if (target) {
+    if (target && index() >= 0) {
       const diff = element("div", "diff");
+      const current = draft.rows[index()];
       const candidate =
-        item.name === target.name ? target : makeRow(item, target, keep);
-      const manual =
-        target.trigger_source === "manual" || target.trigger_mode === "manual";
+        current.name === item.name
+          ? current
+          : item.name === target.name
+            ? target
+            : makeRow(item, target, keep);
+      const manual = hasManualWords(target);
       const weights = (r) => r.strength_model + " / " + r.strength_clip;
       diff.append(
         element(
@@ -736,16 +770,7 @@ function openLibrary({
       check.disabled = target.locked;
       check.onchange = () => {
         keep = check.checked;
-        if (
-          index() >= 0 &&
-          draft.rows[index()].name === item.name &&
-          item.name !== target.name
-        )
-          draft.rows[index()] = makeRow(
-            modelFor(draft.rows[index()]),
-            target,
-            keep,
-          );
+        updateChoice(item);
         refresh();
       };
       label.prepend(check);
@@ -855,6 +880,7 @@ function openLibrary({
       for (const key of ["m", "c"])
         data[key] = data[key] === "" ? null : Number(data[key]);
       mark(item, data);
+      updateChoice(item);
       criteria();
       refresh();
     };
@@ -890,11 +916,7 @@ function openLibrary({
         check.checked ? checked.add(row.row_id) : checked.delete(row.row_id);
       const label = button(
         i + 1 + "　" + item.title,
-        () => {
-          focus = item;
-          drawer = false;
-          renderPane();
-        },
+        () => preview(item),
         "grow",
       );
       line.append(check, label);
@@ -946,13 +968,15 @@ function openLibrary({
         "移除所选",
         () => {
           draft.rows = removeSelected(draft.rows, checked);
-          note(
-            draft.rows.some((r) => checked.has(r.row_id))
-              ? "会改变锁定行位置，已保留相关行"
-              : "已移除所选",
-          );
+          const retained = draft.rows.some((r) => checked.has(r.row_id));
           checked.clear();
           refresh();
+          if (retained)
+            note(
+              "会改变锁定行位置，已保留相关行" +
+                (target ? " · " + $("output").textContent : ""),
+            );
+          else if (!target) note("已移除所选");
         },
         "edit",
       ),
@@ -992,7 +1016,7 @@ function openLibrary({
       }
       ready = true;
       $("#drawer").disabled = false;
-      $("header strong").textContent = title();
+
       const initial = draft.rows[index()];
       focus = initial ? modelFor(initial) : undefined;
       refresh();

@@ -72,3 +72,25 @@ test("replacement preserves extensions and literal manual input", () => {
   assert.equal(after.reader_rel_path, undefined);
   assert.equal(after.costume, undefined);
 });
+
+test("automatic words follow consecutive replacements, including legacy empty rows", () => {
+  const legacy = {
+    trigger_mode: "both",
+    trigger_source: "manual",
+    trigger_words: [],
+  };
+  const sky = makeRow({ name: "sky", words: "blue_sky" }, legacy, false);
+  assert.deepEqual(sky.trigger_words, ["blue_sky"]);
+  const night = makeRow({ name: "night", words: "stars" }, sky, false);
+  assert.deepEqual(night.trigger_words, ["stars"]);
+  assert.deepEqual(makeRow({ name: "empty" }, night, false).trigger_words, []);
+  const typed = {
+    ...night,
+    trigger_source: "manual",
+    trigger_words: "literal, text",
+  };
+  assert.equal(
+    makeRow({ name: "sky", words: "cloud" }, typed, false).trigger_words,
+    "literal, text",
+  );
+});
