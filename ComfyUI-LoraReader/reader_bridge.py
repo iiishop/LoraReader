@@ -151,10 +151,16 @@ class Bridge:
             for item in self.live_catalog(registry, lid, token)
             if item["status"] == "matched"
         }
+        unavailable = set()
         for row in snapshot["rows"]:
             rel = row.get("reader_rel_path")
             if rel and matched.get(rel) != registry.execution_name(row["name"]):
-                raise Changed
+                if row.get("enabled") is not False:
+                    raise Changed
+                # A disabled reference is history. A lower-priority root may
+                # now resolve the exact same execution name to another file.
+                unavailable.add(row["row_id"])
+        return unavailable
 
     def request(self, action, lid, token, data):
         allowed = {
@@ -255,12 +261,14 @@ def portable(path, data, lid=None, token=None):
         return snapshot
     registry = Registry.current()
     bound = lid is not None or token is not None
-    if bound:
-        bridge.check_rows(registry, lid, token, snapshot)
+    unavailable = (
+        bridge.check_rows(registry, lid, token, snapshot) if bound else frozenset()
+    )
     result = verify(
         snapshot,
         registry,
         reader_bound=bound,
+        unavailable=unavailable,
         choices=data.get("choices"),
         propose=data.get("propose"),
         force=data.get("force") is True,

@@ -68,6 +68,7 @@ def verify(
     locate=False,
     old_format=False,
     reader_bound=False,
+    unavailable=frozenset(),
 ):
     draft = deepcopy(snapshot)
     if type(draft.get("schema_version")) is not int or draft["schema_version"] != 1:
@@ -95,7 +96,7 @@ def verify(
         enabled = row.get("enabled", True)
         options = []
         status = "missing"
-        if name in registry.files:
+        if name in registry.files and rid not in unavailable:
             actual = candidate(name)
             options = [actual]
             status = (
@@ -130,8 +131,10 @@ def verify(
                 choice["name"]
             ):
                 raise ValueError("候选已变化，请重新复核")
-            if choice["name"] != name or (
-                expected != choice["sha256"] and (expected or not reader_bound)
+            if (
+                rid in unavailable
+                or choice["name"] != name
+                or (expected != choice["sha256"] and (expected or not reader_bound))
             ):
                 row["reader_rel_path"] = None
             row.update(choice)

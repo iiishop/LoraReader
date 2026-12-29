@@ -277,3 +277,78 @@ def test_live_mapping_cannot_fall_through_to_second_root(tmp_path, monkeypatch):
         reader_bridge.portable(endpoint, data)["snapshot"]["rows"][0]["reader_rel_path"]
         is None
     )
+
+
+@pytest.mark.parametrize("replacement", [None, b"other", b"original"])
+def test_disabled_missing_keeps_history_during_bound_add(
+    tmp_path, monkeypatch, replacement
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    a, b = "A.safetensors", "B.safetensors"
+    (first / a).write_bytes(b"original")
+    (first / b).write_bytes(b"B")
+    if replacement:
+        (second / a).write_bytes(replacement)
+    monkeypatch.setattr(
+        identity.Registry, "current", lambda: identity.Registry([first, second], [a, b])
+    )
+    api = reader_bridge.Bridge()
+    monkeypatch.setattr(reader_bridge, "bridge", api)
+    monkeypatch.setattr(api, "config", lambda: ("lib", first))
+    monkeypatch.setattr(
+        reader_bridge,
+        "read",
+        lambda *_: {
+            "library_id": "lib",
+            "lora_files": [{"rel_path": a}, {"rel_path": b}],
+        },
+    )
+    assert api.status()["counts"]["matched"] == 2
+    token = api.request("bind", "lib", None, {"confirm": True, "library_id": "lib"})[
+        "session"
+    ]
+    history = {
+        "row_id": "a",
+        "name": a,
+        "reader_rel_path": a,
+        "sha256": identity.digest(first / a),
+        "enabled": False,
+    }
+    draft = {
+        "schema_version": 1,
+        "library_ref": "lib",
+        "rows": [
+            history.copy(),
+            {"row_id": "b", "name": b, "reader_rel_path": b, "enabled": True},
+        ],
+    }
+    (first / a).unlink()
+
+    def submit(snapshot, endpoint="recipes/portable/import", **options):
+        return reader_bridge.portable(
+            endpoint, {"snapshot": snapshot, **options}, "lib", token
+        )
+
+    preview = submit(draft)
+    assert not preview["ready"]
+    assert preview["items"][0]["status"] == "missing"
+    assert not preview["items"][0]["candidates"]
+    choice = preview["items"][1]["candidates"][0]
+    confirmed = submit(preview["snapshot"], choices={"b": choice})
+    verified = submit(confirmed["snapshot"], "identity/verify")
+    for result in (confirmed, verified):
+        assert result["ready"]
+        assert result["snapshot"]["rows"][0] == history
+        assert result["snapshot"]["rows"][1]["sha256"] == identity.digest(first / b)
+    if replacement:
+        fallback = {"name": a, "sha256": identity.digest(second / a)}
+        rebound = submit(verified["snapshot"], choices={"a": fallback})
+        assert rebound["snapshot"]["rows"][0]["reader_rel_path"] is None
+    draft["rows"][0]["enabled"] = True
+    with pytest.raises(reader_bridge.Changed):
+        submit(draft, "identity/verify")
+    monkeypatch.setattr(api, "config", lambda: ("new", first))
+    with pytest.raises(reader_bridge.Changed):
+        submit(verified["snapshot"], "identity/verify")
