@@ -171,6 +171,9 @@ watch(
   },
   { flush: 'post' },
 )
+const heading = computed(
+  () => f.folder || (!f.recursive ? '根目录' : page.value),
+)
 const statusText = computed(() => {
   if (!busy.value) return ''
   if (scanState.partial && assets.value.length) {
@@ -192,21 +195,28 @@ const statusText = computed(() => {
 <template>
   <header @keydown.esc="popup && !$event.isComposing && finish()">
     <div class="row title">
-      <h1>{{ f.folder || (!f.recursive ? '根目录' : page) }}</h1>
-      <select aria-label="目录范围" v-model="f.recursive">
-        <option :value="true">包含子目录</option>
-        <option :value="false">仅当前目录</option>
-      </select>
-      <span v-if="scanned || assets.length" class="muted">
-        匹配
-        <b ref="digits">
-          <i v-for="(d, i) in numbers" :key="i">{{ d }}</i>
-        </b>
-        / 全库 {{ assets.length }}
-      </span>
-      <span v-if="statusText" class="muted" role="status">{{
-        statusText
-      }}</span>
+      <div class="title-main">
+        <h1 class="cut" :title="heading">{{ heading }}</h1>
+        <select aria-label="目录范围" v-model="f.recursive">
+          <option :value="true">包含子目录</option>
+          <option :value="false">仅当前目录</option>
+        </select>
+        <span v-if="scanned || assets.length" class="muted title-count">
+          匹配
+          <b ref="digits">
+            <i v-for="(d, i) in numbers" :key="i">{{ d }}</i>
+          </b>
+          / {{ scanState.partial ? '已载入' : '全库' }} {{ assets.length }}
+        </span>
+        <span
+          class="muted title-status"
+          :class="{ active: !!statusText }"
+          role="status"
+          aria-live="polite"
+        >
+          {{ statusText }}
+        </span>
+      </div>
       <label class="search">
         <Search />
         <input

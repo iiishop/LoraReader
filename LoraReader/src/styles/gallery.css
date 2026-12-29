@@ -1517,3 +1517,55 @@ h3 {
     }
   }
 }
+/* DEA-1012: stable single-row desktop title bar with reserved scan status */
+.title {
+  flex-wrap: nowrap;
+}
+.title-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.title-main h1 {
+  flex: 0 1 auto;
+  min-width: 3rem;
+  max-width: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title-main select,
+.title-count,
+.title-status {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.title-status {
+  min-width: 9.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.title .search {
+  flex: 0 0 auto;
+}
+@media (max-width: 959px) {
+  .title {
+    flex-wrap: wrap;
+  }
+  .title-main {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .title-main h1 {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .title-status {
+    min-width: 0;
+  }
+  .title-status:empty {
+    display: none;
+  }
+}

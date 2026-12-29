@@ -1026,6 +1026,10 @@ def narrow_scan_actions(page, url, empty):
     rescan = tab_to("重新扫描")
     with page.expect_request("**/scan-tasks?force=1"):
         click_center(rescan)
+    page.wait_for_function(
+        "() => !document.querySelector('header [role=status]')?.textContent?.match(/正在|扫描|更新/)"
+    )
+    expect(page.locator(".empty:not([inert])")).to_be_visible()
     expect(button(page, "换个目录")).to_be_visible()
     sort.focus()
     click_center(tab_to("换个目录"))

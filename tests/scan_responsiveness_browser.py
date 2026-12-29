@@ -32,10 +32,13 @@ from werkzeug.serving import make_server
 from lora_reader import create_app, index
 from lora_reader.safetensors_meta import read_header as real_read_header
 
+LONG_FOLDER = "SDXL 场景与光影练习 · Landscape"
+
 
 def build_library(root: Path, count: int = 360, prefix: str = "Study") -> None:
     (root / "A").mkdir(parents=True, exist_ok=True)
     (root / "B" / "nested").mkdir(parents=True, exist_ok=True)
+    (root / LONG_FOLDER).mkdir(parents=True, exist_ok=True)
 
     samples: list[bytes] = []
     for i in range(3):
@@ -96,7 +99,11 @@ def build_library(root: Path, count: int = 360, prefix: str = "Study") -> None:
             )
 
     for i in range(max(0, count - len(featured))):
-        folder = "A" if i % 4 == 0 else ("B/nested" if i % 7 == 0 else "")
+        folder = (
+            "A"
+            if i % 4 == 0
+            else (LONG_FOLDER if i % 5 == 0 else ("B/nested" if i % 7 == 0 else ""))
+        )
         stem = (
             (root / folder / f"{prefix} {i:04d}")
             if folder
@@ -389,6 +396,60 @@ def run() -> None:
                     "PASS Test 3 Detail across scan completion preserves draft, scroll, focus, copy & return flight"
                 )
 
+                # --- Test 3b: Long folder title row stability during & after rescan (<= 1px) ---
+                search.fill("")
+                btn(page, "设置").click()
+                btn(page, "强制重扫").click()
+                btn(page, "全部 LoRA").click()
+                page.locator("aside .folder", has_text=LONG_FOLDER).click()
+                expect(page.locator("header h1")).to_have_attribute(
+                    "title", LONG_FOLDER
+                )
+                expect(page.locator(".card").first).to_be_visible()
+                page.wait_for_function(
+                    "() => /正在更新\\s+\\d+\\s*\\/\\s*360/.test(document.querySelector('header [role=status]')?.textContent || '')",
+                    timeout=8000,
+                )
+
+                def title_metrics():
+                    return page.evaluate(
+                        """() => {
+                          const y = (s) => document.querySelector(s).getBoundingClientRect().y;
+                          const r = (s) => document.querySelector(s).getBoundingClientRect().right;
+                          const st = document.querySelector('header [role=status]');
+                          return {
+                            searchY: y('.search'),
+                            searchRight: r('.search'),
+                            condY: y('.conditions'),
+                            cardY: y('.card'),
+                            statusClipped: st.scrollWidth > st.clientWidth,
+                          };
+                        }"""
+                    )
+
+                during_box = title_metrics()
+                assert not during_box["statusClipped"], during_box
+                wait_idle(page)
+                after_box = title_metrics()
+                assert abs(after_box["searchY"] - during_box["searchY"]) <= 1.0, (
+                    during_box,
+                    after_box,
+                )
+                assert (
+                    abs(after_box["searchRight"] - during_box["searchRight"]) <= 1.0
+                ), (during_box, after_box)
+                assert abs(after_box["condY"] - during_box["condY"]) <= 1.0, (
+                    during_box,
+                    after_box,
+                )
+                assert abs(after_box["cardY"] - during_box["cardY"]) <= 1.0, (
+                    during_box,
+                    after_box,
+                )
+                print(
+                    "PASS Test 3b long folder title bar has <=1px shift across scan completion"
+                )
+
                 # --- Test 5b: Mid-scan library switch + late stale response ---
                 stale_polls = []
                 btn(page, "设置").click()
@@ -473,6 +534,7 @@ def run() -> None:
                 assert "已就绪" in status_at_first or "后台扫描中" in status_at_first, (
                     status_at_first
                 )
+                expect(page.locator(".title-count")).to_contain_text("已载入")
                 # User can navigate to unrelated Settings and back while cold scan runs!
                 btn(page, "设置").click()
                 expect(page.locator(".setup")).to_be_visible()
