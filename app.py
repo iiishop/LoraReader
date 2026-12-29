@@ -98,6 +98,9 @@ def desktop(app, server, url, settings):
     try:
         webview.start()
     finally:
+        manager = app.extensions.get("scan_manager")
+        if manager:
+            manager.shutdown()
         server.shutdown()
         worker.join()
         try:
@@ -122,7 +125,12 @@ def main():
         if args.browser:
             print(url, flush=True)
             webbrowser.open(url)
-            server.serve_forever()
+            try:
+                server.serve_forever()
+            finally:
+                manager = app.extensions.get("scan_manager")
+                if manager:
+                    manager.shutdown()
             return
         desktop(app, server, url, Path.home() / ".lorareader/window.json")
 

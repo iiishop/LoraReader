@@ -17,6 +17,7 @@ import {
   duplicate,
   library,
   revision,
+  coverVersion,
   filters,
   query,
   reset,
@@ -87,7 +88,7 @@ function step(a: Asset, d: number) {
   position.set(a.rel_path, (pic(a) + a.covers.length + d) % a.covers.length)
 }
 function src(a: Asset) {
-  return photo(a.covers[pic(a)], library.value, revision.value)
+  return photo(a.covers[pic(a)], library.value, coverVersion(a.rel_path))
 }
 function open(a: Asset, i: number, e: Event) {
   current.value = i
@@ -197,19 +198,18 @@ watch(
       masonrySlots = undefined
       return
     }
-    // A same-library scan can insert rows above the viewport. Carry
-    // measured slots by path so the existing masonry doesn't collapse.
-    if (
-      mode &&
-      oldMode &&
-      version !== oldVersion &&
-      inputs === oldInputs &&
-      previous
-    ) {
+    // A same-library scan or progressive batch can insert rows above the viewport
+    // or refresh cover stamps. Carry measured slots by path so existing masonry
+    // geometry never collapses.
+    if (mode && oldMode && inputs === oldInputs && previous) {
       const heights = new Map(
         previous.map((a, i) => [a.rel_path, slots.value[i]]),
       )
-      slots.value = rows.map((a) => heights.get(a.rel_path) ?? 1.25)
+      slots.value = rows.map((a) =>
+        a.covers.length
+          ? (heights.get(a.rel_path) ?? ratios.get(src(a)) ?? 1.25)
+          : 1.25,
+      )
       return
     }
     slots.value = rows.map((a) =>
@@ -648,8 +648,14 @@ function enterEmpty(el: Element) {
 <template>
   <div class="scroll" ref="scroller" @scroll="scroll">
     <Toolbar v-model:masonry="masonry" v-model:density="density" />
+    <div v-if="busy && !scanned && !assets.length" class="scan-progress">
+      <strong>{{ busy }}</strong>
+      <span class="muted"
+        >首批模型就绪后将自动显示，扫描期间可先切换页面、调整筛选或更换目录</span
+      >
+    </div>
     <div
-      v-if="busy && !scanned"
+      v-if="busy && !scanned && !assets.length"
       class="scan-grid"
       aria-hidden="true"
       :style="{

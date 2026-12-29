@@ -460,9 +460,9 @@ def run(page, root, url):
     settle(page)
     assert not uploads
     scans = []
-    page.route("**/scan-all-loras", scans.append, times=1)
+    page.route("**/scan-tasks", scans.append, times=1)
     with (
-        page.expect_request("**/scan-all-loras"),
+        page.expect_request("**/scan-tasks"),
         page.expect_response("**/upload-preview") as upload,
     ):
         hero.evaluate("""async e=>{const d=new DataTransfer()

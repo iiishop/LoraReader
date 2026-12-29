@@ -12,9 +12,17 @@ import {
 } from './catalog'
 import {
   scan,
+  refreshCatalog,
+  latestMutationSeq,
   assets,
   busy,
   problem,
+  page,
+  revision,
+  catalogRevision,
+  scanned,
+  scanState,
+  patchAsset,
   scopeUncertain,
   protectedDraft,
   useDraftProtection,
@@ -144,6 +152,183 @@ describe('latest request owns data, errors and loading', () => {
     expect(problem.value).toBe('')
     expect(busy.value).toBe('')
   })
+
+  it('streams progressive scan tasks without hijacking active page or bumping revision', async () => {
+    const poll = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'prog' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-1',
+          library_id: 'prog',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 2,
+          processed: 1,
+          total: 2,
+          ready_count: 1,
+          snapshot_version: 1,
+          has_cached: false,
+          partial: true,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockReturnValueOnce(poll.promise)
+    vi.stubGlobal('fetch', fetch)
+    page.value = '设置'
+    const run = scan(true)
+    await vi.waitFor(() => expect(scanState.jobId).toBe('job-1'))
+    expect(assets.value).toEqual([a])
+    expect(scanState.active).toBe(true)
+    expect(scanState.partial).toBe(true)
+    expect(scanned.value).toBe(false)
+    const revBefore = revision.value
+    const catBefore = catalogRevision.value
+    // User actively navigates to 组合配方 while force scan is still running.
+    page.value = '组合配方'
+    poll.resolve(
+      Response.json({
+        job_id: 'job-1',
+        library_id: 'prog',
+        status: 'completed',
+        phase: 'done',
+        force: true,
+        discovered: 2,
+        processed: 2,
+        total: 2,
+        ready_count: 2,
+        snapshot_version: 2,
+        has_cached: false,
+        partial: false,
+        error: '',
+        lora_files: [a, b],
+        directories: ['A', 'A/B'],
+      }),
+    )
+    await run
+    expect(page.value).toBe('组合配方')
+    expect(assets.value).toEqual([a, b])
+    expect(scanned.value).toBe(true)
+    expect(revision.value).toBe(revBefore)
+    expect(catalogRevision.value).toBe(catBefore + 1)
+    expect(scanState.lastCompletedJobId).toBe('job-1')
+    expect(busy.value).toBe('')
+  })
+
+  it('deduplicates identical in-flight scans on the same library and patches edited asset', async () => {
+    const poll = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'same-lib' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-dup',
+          library_id: 'same-lib',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockReturnValueOnce(poll.promise)
+      .mockResolvedValueOnce(Response.json({ library_id: 'same-lib' }))
+    vi.stubGlobal('fetch', fetch)
+
+    const first = scan(true)
+    await vi.waitFor(() => expect(scanState.jobId).toBe('job-dup'))
+    // Second scan on same library checks /config and attaches without starting a new task.
+    const second = scan(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(
+      patchAsset(a.rel_path, (x) => ({ ...x, config: { notes: 'patched' } })),
+    ).toBe(true)
+    expect(assets.value[0].config.notes).toBe('patched')
+
+    poll.resolve(
+      Response.json({
+        job_id: 'job-dup',
+        library_id: 'same-lib',
+        status: 'completed',
+        phase: 'done',
+        force: true,
+        discovered: 1,
+        processed: 1,
+        total: 1,
+        ready_count: 1,
+        snapshot_version: 2,
+        has_cached: true,
+        partial: false,
+        error: '',
+        lora_files: [{ ...a, config: { notes: 'patched' } }],
+        directories: ['A'],
+      }),
+    )
+    await Promise.all([first, second])
+    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(assets.value[0].config.notes).toBe('patched')
+  })
+
+  it('keeps cached results on failed task and clears busy cleanly', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'fail-lib' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-fail',
+          library_id: 'fail-lib',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-fail',
+          library_id: 'fail-lib',
+          status: 'failed',
+          phase: 'error',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          has_cached: true,
+          partial: false,
+          error: 'File operation failed',
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan(true)
+    expect(assets.value).toEqual([a])
+    expect(problem.value).toContain('仍显示上次扫描结果')
+    expect(busy.value).toBe('')
+    expect(scanState.active).toBe(false)
+  })
 })
 it('limits direct matches to the selected directory, including root', () => {
   const root = model('', 'Flux', '8', '')
@@ -269,5 +454,373 @@ describe('library-scoped request invalidation', () => {
     expect(scopeUncertain.value).toBe(false)
     expect(assets.value).toEqual([a])
     expect(problem.value).toBe('')
+  })
+
+  it('preserves confirmed edits across older scan batches and completions', async () => {
+    const batch = deferred<Response>()
+    const done = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'edit-race' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-race',
+          library_id: 'edit-race',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 2,
+          processed: 0,
+          total: 2,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockReturnValueOnce(batch.promise)
+      .mockReturnValueOnce(done.promise)
+    vi.stubGlobal('fetch', fetch)
+
+    const running = scan(true)
+    await vi.waitFor(() => expect(scanState.jobId).toBe('job-race'))
+
+    // Confirmed edit arrives at mutation_seq=1 while scan snapshot is still at 0.
+    patchAsset(
+      a.rel_path,
+      (x) => ({
+        ...x,
+        config: { ...x.config, activation_text: 'skylineQA' },
+        covers: ['/preview?path=A&file=new.png'],
+        cover_stamps: ['img-new'],
+      }),
+      1,
+    )
+    expect(assets.value[0].config.activation_text).toBe('skylineQA')
+
+    // Stale progressive batch (mutation_seq=0) must NOT clobber the confirmed edit.
+    batch.resolve(
+      Response.json({
+        job_id: 'job-race',
+        library_id: 'edit-race',
+        status: 'running',
+        phase: 'indexing',
+        force: true,
+        discovered: 2,
+        processed: 1,
+        total: 2,
+        ready_count: 2,
+        snapshot_version: 2,
+        mutation_seq: 0,
+        has_cached: false,
+        partial: true,
+        error: '',
+        lora_files: [a, b],
+        directories: ['A', 'A/B'],
+      }),
+    )
+    await vi.waitFor(() => expect(assets.value).toHaveLength(2))
+    expect(assets.value[0].config.activation_text).toBe('skylineQA')
+    expect(assets.value[0].cover_stamps).toEqual(['img-new'])
+
+    // Stale completed response (mutation_seq=0) must STILL preserve the edit.
+    done.resolve(
+      Response.json({
+        job_id: 'job-race',
+        library_id: 'edit-race',
+        status: 'completed',
+        phase: 'done',
+        force: true,
+        discovered: 2,
+        processed: 2,
+        total: 2,
+        ready_count: 2,
+        snapshot_version: 3,
+        mutation_seq: 0,
+        has_cached: false,
+        partial: false,
+        error: '',
+        lora_files: [a, b],
+        directories: ['A', 'A/B'],
+      }),
+    )
+    await running
+    expect(assets.value[0].config.activation_text).toBe('skylineQA')
+    expect(assets.value[0].cover_stamps).toEqual(['img-new'])
+    expect(scanState.lastCompletedJobId).toBe('')
+  })
+
+  it('invalidates scope on library_changed cancellation while keeping active drafts', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'win-a' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-win',
+          library_id: 'win-a',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-win',
+          library_id: 'win-a',
+          status: 'cancelled',
+          phase: 'cancelled',
+          cancel_reason: 'library_changed',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    const scope = effectScope()
+    scope.run(() => useDraftProtection(() => true))
+    await scan(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(problem.value).toContain('其他窗口')
+    expect(assets.value).toEqual([a])
+    scope.stop()
+    expect(assets.value).toEqual([])
+  })
+
+  it('does not deduplicate refreshCatalog onto an in-flight scan and discards stale completed poll', async () => {
+    const stalePoll = deferred<Response>()
+    const moved: Asset = {
+      ...a,
+      rel_path: 'A/B/alpha.safetensors',
+      relative_path: 'A/B',
+    }
+    const fetch = vi
+      .fn()
+      // Initial force scan: /config -> POST /scan-tasks -> held GET /scan-tasks/job-old
+      .mockResolvedValueOnce(Response.json({ library_id: 'move-lib' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-old',
+          library_id: 'move-lib',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A', 'A/B'],
+        }),
+      )
+      .mockReturnValueOnce(stalePoll.promise)
+      // POST /move-lora returns X-Mutation-Seq: 2
+      .mockResolvedValueOnce(
+        Response.json(
+          { status: 'success', moved_files: ['alpha.safetensors'] },
+          { headers: { 'X-Mutation-Seq': '2' } },
+        ),
+      )
+      // refreshCatalog starts a fresh scan: /config -> POST /scan-tasks (fresh) -> GET /scan-tasks/job-new
+      .mockResolvedValueOnce(Response.json({ library_id: 'move-lib' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-new',
+          library_id: 'move-lib',
+          status: 'running',
+          phase: 'discovering',
+          force: false,
+          discovered: 0,
+          processed: 0,
+          total: 0,
+          ready_count: 0,
+          snapshot_version: 0,
+          mutation_seq: 2,
+          has_cached: false,
+          partial: false,
+          error: '',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-new',
+          library_id: 'move-lib',
+          status: 'completed',
+          phase: 'done',
+          force: false,
+          discovered: 1,
+          processed: 1,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 2,
+          has_cached: false,
+          partial: false,
+          error: '',
+          lora_files: [moved],
+          directories: ['A', 'A/B'],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+
+    const oldScan = scan(true)
+    await vi.waitFor(() => expect(scanState.jobId).toBe('job-old'))
+
+    // Confirmed move advances causal clock via X-Mutation-Seq header.
+    await request('move-lora', 'move-lib', {
+      sourcePath: 'A',
+      targetPath: 'A/B',
+      loraName: 'alpha',
+    })
+    expect(latestMutationSeq()).toBe(2)
+
+    await refreshCatalog('move-lib', latestMutationSeq())
+    expect(assets.value.map((x) => x.rel_path)).toEqual([
+      'A/B/alpha.safetensors',
+    ])
+    // Verify POST /scan-tasks sent fresh=true and min_mutation_seq=2.
+    const startInit = fetch.mock.calls[5][1] as RequestInit
+    expect(JSON.parse(String(startInit.body))).toEqual({
+      force: false,
+      fresh: true,
+      min_mutation_seq: 2,
+    })
+
+    // Releasing the delayed pre-move completed response must NOT resurrect old path.
+    stalePoll.resolve(
+      Response.json({
+        job_id: 'job-old',
+        library_id: 'move-lib',
+        status: 'completed',
+        phase: 'done',
+        force: true,
+        discovered: 1,
+        processed: 1,
+        total: 1,
+        ready_count: 1,
+        snapshot_version: 2,
+        mutation_seq: 0,
+        has_cached: true,
+        partial: false,
+        error: '',
+        lora_files: [a],
+        directories: ['A', 'A/B'],
+      }),
+    )
+    await oldScan
+    expect(assets.value.map((x) => x.rel_path)).toEqual([
+      'A/B/alpha.safetensors',
+    ])
+  })
+
+  it('refuses plain scan deduplication after a confirmed X-Mutation-Seq write', async () => {
+    const stalePoll = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'seq-dedup' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-s1',
+          library_id: 'seq-dedup',
+          status: 'running',
+          phase: 'indexing',
+          force: true,
+          discovered: 1,
+          processed: 0,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 0,
+          has_cached: true,
+          partial: false,
+          error: '',
+          lora_files: [a],
+          directories: ['A'],
+        }),
+      )
+      .mockReturnValueOnce(stalePoll.promise)
+      .mockResolvedValueOnce(
+        Response.json(
+          { status: 'success' },
+          { headers: { 'X-Mutation-Seq': '1' } },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ library_id: 'seq-dedup' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          job_id: 'job-s2',
+          library_id: 'seq-dedup',
+          status: 'completed',
+          phase: 'done',
+          force: false,
+          discovered: 1,
+          processed: 1,
+          total: 1,
+          ready_count: 1,
+          snapshot_version: 1,
+          mutation_seq: 1,
+          has_cached: false,
+          partial: false,
+          error: '',
+          lora_files: [{ ...a, config: { notes: 'after-write' } }],
+          directories: ['A'],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+
+    const oldScan = scan(true)
+    await vi.waitFor(() => expect(scanState.jobId).toBe('job-s1'))
+    await request('update-config', 'seq-dedup', { path: 'A' })
+    // Even plain scan(false) must not attach to pre-mutation job-s1.
+    await scan(false, undefined, 'seq-dedup')
+    expect(assets.value[0].config.notes).toBe('after-write')
+    stalePoll.resolve(
+      Response.json({
+        job_id: 'job-s1',
+        library_id: 'seq-dedup',
+        status: 'completed',
+        phase: 'done',
+        force: true,
+        discovered: 1,
+        processed: 1,
+        total: 1,
+        ready_count: 1,
+        snapshot_version: 2,
+        mutation_seq: 0,
+        has_cached: true,
+        partial: false,
+        error: '',
+        lora_files: [a],
+        directories: ['A'],
+      }),
+    )
+    await oldScan
+    expect(assets.value[0].config.notes).toBe('after-write')
   })
 })

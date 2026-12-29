@@ -4,8 +4,8 @@ import { Plus, Layers } from 'lucide-vue-next'
 import {
   assets,
   library,
-  revision,
-  busy,
+  catalogRevision,
+  scanState,
   protectedDraft,
   scopeUncertain,
 } from '../stores/library'
@@ -21,7 +21,17 @@ import {
 import { leave } from '../composables/motion'
 import RecipeDrawer from './RecipeDrawer.vue'
 
-const { data, loading, error, load, clear } = useLatest<Recipe[]>()
+const { data: latest, loading, error, load, clear } = useLatest<Recipe[]>()
+// Keep the last loaded recipes mounted across background scan refreshes so
+// finishing a scan never flashes or disrupts the user's recipe view.
+const data = shallowRef<Recipe[]>()
+watch(
+  latest,
+  (result) => {
+    if (result !== undefined) data.value = result
+  },
+  { flush: 'sync' },
+)
 const edit = shallowRef<Recipe | null>(),
   create = ref<HTMLButtonElement>(),
   origin = ref<HTMLButtonElement>()
@@ -38,11 +48,30 @@ const cards = computed(() =>
     }
   }),
 )
-function refresh() {
-  if (scopeUncertain.value) return clear()
-  return load(() => request<Recipe[]>('lora-combinations', library.value))
+function refresh(keepExisting = false) {
+  if (scopeUncertain.value) {
+    data.value = undefined
+    return clear()
+  }
+  if (!keepExisting) data.value = undefined
+  const headers =
+    !scanState.active && scanState.lastCompletedJobId
+      ? { 'X-Scan-Job': scanState.lastCompletedJobId }
+      : undefined
+  return load(() =>
+    request<Recipe[]>(
+      'lora-combinations',
+      library.value,
+      undefined,
+      'GET',
+      undefined,
+      headers,
+    ),
+  )
 }
-watch([revision, scopeUncertain], refresh, { immediate: true })
+watch([catalogRevision, scopeUncertain], () => refresh(true), {
+  immediate: true,
+})
 watch([scopeUncertain, protectedDraft], ([invalid, protectedEdit]) => {
   if (invalid && !protectedEdit) edit.value = undefined
 })
@@ -61,7 +90,7 @@ async function close(changed: boolean, id?: string) {
   const closing = session
   edit.value = undefined
   if (scopeUncertain.value) return
-  if (changed) await refresh()
+  if (changed) await refresh(false)
   await nextTick()
   if (
     scopeUncertain.value ||
@@ -85,17 +114,17 @@ async function close(changed: boolean, id?: string) {
       <button
         ref="create"
         class="primary push"
-        :disabled="scopeUncertain || !!busy || loading"
+        :disabled="scopeUncertain || (loading && !data)"
         @click="open(null, $event)"
       >
         <Plus />
         新建配方
       </button>
     </div>
-    <p v-if="loading">正在读取配方</p>
-    <p v-else-if="error" role="alert">
+    <p v-if="loading && !data">正在读取配方</p>
+    <p v-else-if="error && !data" role="alert">
       {{ error }}
-      <button @click="refresh">重试</button>
+      <button @click="refresh()">重试</button>
     </p>
     <div v-else-if="data && !cards.length" class="empty">
       <Layers />

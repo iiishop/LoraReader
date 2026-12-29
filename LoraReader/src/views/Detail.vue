@@ -34,9 +34,14 @@ import {
   library,
   scopeUncertain,
   useDraftProtection,
-  revision,
+  coverVersion,
+  bumpCoverVersion,
   assets,
-  scan,
+  refreshCatalog,
+  scanState,
+  patchAsset,
+  dropAssetPatch,
+  latestMutationSeq,
   folders,
   filters,
   reset,
@@ -137,7 +142,7 @@ type Upload = {
 const queue = ref<Upload[]>([])
 
 const flight = useFlight()
-const version = revision.value
+const version = coverVersion(model.rel_path)
 const initial = model.covers[props.initial]
 const origin = props.origin?.image
 const waitingForHero = ref(true)
@@ -151,21 +156,22 @@ function validOrigin(opening = false) {
     origin.currentSrc === origin.src &&
     scroll &&
     id === library.value &&
-    version === revision.value &&
+    version === coverVersion(model.rel_path) &&
     origin.closest('article')?.dataset.path === model.rel_path &&
     origin.getAttribute('src') === initialUrl &&
     (opening ? props.origin?.shot?.key === initialUrl : inView(origin, scroll))
   )
 }
 const coverUrl = computed(() => {
-  const cover = model.covers[index.value]
+  const asset = current.value
+  const cover = asset.covers[index.value]
   if (
     !cover ||
     (picture.value &&
       picture.value.url !== cover + '&image_id=' + picture.value.image_id)
   )
     return ''
-  return photo(cover, id, version)
+  return photo(cover, id, coverVersion(model.rel_path))
 })
 
 // Keep the already decoded card visible while the snapshot or its digest URL
@@ -428,6 +434,7 @@ type Result = {
   costumes: unknown[]
   has_config: boolean
   undo?: object
+  mutation_seq?: number
 }
 async function transfer(
   item: Transfer,
@@ -483,9 +490,7 @@ async function transfer(
       }
     }
     data.value = accepted = updated(snapshot)
-    assets.value = assets.value.map((a) =>
-      a.rel_path === model.rel_path ? updated(a) : a,
-    )
+    patchAsset(model.rel_path, updated, latestMutationSeq())
     if (undo) {
       all.value = place.all
       index.value = place.index
@@ -630,7 +635,7 @@ async function reconcile() {
   }
 }
 async function verifySnapshot() {
-  await scan(false, undefined, id)
+  await refreshCatalog(id)
   if (problem.value) {
     issue.value = problem.value
     return
@@ -809,7 +814,7 @@ async function write(action: () => Promise<void>) {
         issue.value = '预览已变化，已取消操作。请核对后重新确认'
       }
       await refresh()
-      if (!error.value) await scan(false, undefined, id)
+      if (!error.value) await refreshCatalog(id)
       if (conflict) editor.value?.showConflict()
     }
   } finally {
@@ -818,9 +823,59 @@ async function write(action: () => Promise<void>) {
       nextTick(() => (alertBox.value ?? readError.value)?.focus())
   }
 }
+function applySnapshotToAsset(asset: Asset, snap: Snapshot): Asset {
+  const nextConfig = snap.config
+  const explicitBase =
+    typeof nextConfig.base_model === 'string' && nextConfig.base_model
+  const baseMeta = explicitBase
+    ? {
+        base_model: nextConfig.base_model!,
+        confidence: 1,
+        model_info: ['sidecar.base_model'],
+      }
+    : asset.automatic
+  const modelInfo = nextConfig.works_in_illustrious
+    ? [...baseMeta.model_info, 'SDXL-Illustrious']
+    : baseMeta.model_info
+  return {
+    ...asset,
+    config: nextConfig,
+    has_config: snap.has_config,
+    metadata: {
+      ...asset.metadata,
+      base_model: baseMeta.base_model,
+      confidence: baseMeta.confidence,
+      model_info: modelInfo,
+    },
+    covers: snap.items.map((p) => p.url.split('&image_id=')[0]),
+  }
+}
+async function syncCatalog() {
+  // Always record the confirmed snapshot locally with its authoritative
+  // mutation_seq so a late scan batch/completion generated earlier can never
+  // overwrite this confirmed edit or preview change.
+  const beforeCover = coverVersion(model.rel_path)
+  const seq = Math.max(data.value?.mutation_seq ?? 0, latestMutationSeq())
+  if (data.value) {
+    const snap = data.value
+    patchAsset(
+      model.rel_path,
+      (asset) => applySnapshotToAsset(asset, snap),
+      seq,
+    )
+    if (scanState.active) {
+      bumpCoverVersion(model.rel_path)
+      return
+    }
+  }
+  await refreshCatalog(id, seq > 0 ? seq : undefined)
+  if (coverVersion(model.rel_path) === beforeCover) {
+    bumpCoverVersion(model.rel_path)
+  }
+}
 async function reloadPictures(identity?: string, filename?: string) {
   await refresh(identity, filename)
-  await scan(false, undefined, id)
+  await syncCatalog()
   if (problem.value) issue.value = problem.value
 }
 function remove() {
@@ -855,7 +910,7 @@ function swap() {
       swapping.value = undefined
       if (ordinal.value < 0 && items.value.length) all.value = true
     }
-    await scan(false, undefined, id)
+    await syncCatalog()
     if (problem.value) issue.value = problem.value
   })
 }
@@ -928,7 +983,7 @@ function save(
     })
     await refresh()
     if (!data.value) uncertain.value = true
-    await scan(false, undefined, id)
+    await syncCatalog()
     if (problem.value) issue.value = problem.value
     if (!data.value || problem.value) return
     editor.value?.saved()
@@ -942,8 +997,11 @@ function move() {
       targetPath: destination.value,
       loraName: target.lora_name,
     })
+    dropAssetPatch(model.rel_path)
     moving.value = false
-    await scan(false, undefined, id)
+    const moveSeq = latestMutationSeq()
+    await refreshCatalog(id, moveSeq > 0 ? moveSeq : undefined)
+    if (scopeUncertain.value) return
     if (problem.value) {
       uncertain.value = true
       issue.value = '已移动，请重新扫描核对位置'

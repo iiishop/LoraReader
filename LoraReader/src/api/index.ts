@@ -26,6 +26,7 @@ export type Asset = {
   metadata: Detection & Record<string, unknown>
   automatic: Detection
   covers: string[]
+  cover_stamps?: string[]
 }
 export type Picture = {
   filename: string
@@ -40,6 +41,7 @@ export type Snapshot = {
   items: Picture[]
   config: Config
   has_config: boolean
+  mutation_seq?: number
 }
 
 // Catalog metadata can refresh independently. Never pair its sidecar with
@@ -55,6 +57,35 @@ export type Scan = {
   library_id: string
   lora_files: Asset[]
   directories: string[]
+}
+export type ScanPhase =
+  | 'idle'
+  | 'switching'
+  | 'discovering'
+  | 'indexing'
+  | 'finalizing'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+export type ScanTask = {
+  job_id: string
+  library_id: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  phase: ScanPhase
+  force: boolean
+  discovered: number
+  processed: number
+  total: number
+  ready_count: number
+  snapshot_version: number
+  mutation_seq?: number
+  has_cached: boolean
+  partial: boolean
+  error: string
+  cancel_reason?: string
+  lora_files?: Asset[]
+  directories?: string[]
+  superseded_by?: string
 }
 export type Settings = {
   library_id?: string
@@ -102,14 +133,21 @@ let observeScope: ScopeObserver | undefined
 export function onLibraryChange(observer: ScopeObserver) {
   observeScope = observer
 }
+type MutationObserver = (scope: string, seq: number) => void
+let observeMutation: MutationObserver | undefined
+export function onMutationSeq(observer: MutationObserver) {
+  observeMutation = observer
+}
 export async function request<T>(
   path: string,
   library = '',
   body?: object,
   method = body ? 'POST' : 'GET',
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const invalidate = library ? observeScope?.(library) : undefined
-  const headers = new Headers()
+  const headers = new Headers(extraHeaders)
   if (library) headers.set('X-Library-Id', library)
   if (body && !(body instanceof FormData))
     headers.set('Content-Type', 'application/json')
@@ -118,6 +156,7 @@ export async function request<T>(
     cache: 'no-store',
     headers,
     body: body instanceof FormData ? body : JSON.stringify(body),
+    signal,
   })
   if (!res.ok) {
     const failure = new Failure(
@@ -126,6 +165,13 @@ export async function request<T>(
     )
     if (libraryChanged(failure)) invalidate?.(failure)
     throw failure
+  }
+  if (library) {
+    const header = res.headers?.get?.('X-Mutation-Seq')
+    if (header) {
+      const seq = Number(header)
+      if (Number.isInteger(seq) && seq >= 0) observeMutation?.(library, seq)
+    }
   }
   return res.json()
 }

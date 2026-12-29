@@ -34,6 +34,7 @@ import {
   library,
   busy,
   scanAction,
+  scanState,
   retryScan,
   problem,
   notices,
@@ -165,7 +166,7 @@ async function reselect() {
   else document.querySelector<HTMLInputElement>('.setup input')?.select()
 }
 async function pick() {
-  if (picking.value || busy.value) return
+  if (picking.value) return
   picking.value = true
   try {
     const result = await request<{ path: string }>('select-folder')
@@ -185,7 +186,7 @@ async function pick() {
   }
 }
 function open(a: Asset, i: number, origin: CardOrigin | null) {
-  if (scopeUncertain.value || busy.value || selection.value) return
+  if (scopeUncertain.value || selection.value) return
   selection.value = { asset: a, initial: i, origin }
   const scope = library.value
   request<{ global_clicks: number }>('lora-click', scope, {
@@ -205,7 +206,7 @@ async function lookup(target: Asset | string) {
   if (scopeUncertain.value) return
   if (typeof target !== 'string') {
     const asset = assets.value.find((a) => a.rel_path === target.rel_path)
-    if (!asset || busy.value) {
+    if (!asset) {
       notify('模型列表已变化，请重新查找')
       return
     }
@@ -348,9 +349,7 @@ scan()
             scanAction === 'retry' ? busy : '重试'
           }}
         </button>
-        <button :disabled="!!busy || picking" @click="reselect">
-          重新选择
-        </button>
+        <button :disabled="picking" @click="reselect">重新选择</button>
       </div>
       <div
         v-if="(!library && (!busy || !!scanAction)) || page === '设置'"
@@ -369,34 +368,58 @@ scan()
               本机路径
               <input
                 v-model="path"
-                :disabled="!!busy"
+                :disabled="
+                  scanAction === 'path' && scanState.phase === 'switching'
+                "
                 required
                 placeholder="输入文件夹的绝对路径"
               />
             </label>
-            <button class="primary" :disabled="!!busy || !path">
+            <button
+              class="primary"
+              :disabled="
+                (scanAction === 'path' && scanState.phase === 'switching') ||
+                !path
+              "
+            >
               <component
-                :is="scanAction === 'path' ? Loader : FolderOpen"
+                :is="
+                  scanAction === 'path' && scanState.phase === 'switching'
+                    ? Loader
+                    : FolderOpen
+                "
                 class="scan-icon"
               />
               {{
-                scanAction === 'path' ? busy : library ? '切换目录' : '开始扫描'
+                scanAction === 'path' && scanState.phase === 'switching'
+                  ? busy
+                  : library
+                    ? '切换目录'
+                    : '开始扫描'
               }}
             </button>
           </form>
           <button
             v-else
             class="primary"
-            :disabled="!!busy || picking"
+            :disabled="
+              picking ||
+              (scanAction === 'path' && scanState.phase === 'switching')
+            "
             ref="picker"
             @click="pick"
           >
             <component
-              :is="picking || scanAction === 'path' ? Loader : FolderOpen"
+              :is="
+                picking ||
+                (scanAction === 'path' && scanState.phase === 'switching')
+                  ? Loader
+                  : FolderOpen
+              "
               class="scan-icon"
             />
             {{
-              scanAction === 'path'
+              scanAction === 'path' && scanState.phase === 'switching'
                 ? busy
                 : picking
                   ? '正在选择目录'
@@ -407,15 +430,26 @@ scan()
           </button>
           <button
             v-if="library"
-            :disabled="!!busy || picking"
+            :disabled="picking || (!!busy && scanState.force)"
             @click="scan(true)"
           >
             <component
-              :is="scanAction === 'force' ? Loader : RefreshCw"
+              :is="
+                scanAction === 'force' || (!!busy && scanState.force)
+                  ? Loader
+                  : RefreshCw
+              "
               class="scan-icon"
             />
-            {{ scanAction === 'force' ? busy : '强制重扫' }}
+            {{
+              scanAction === 'force' || (!!busy && scanState.force)
+                ? busy
+                : '强制重扫'
+            }}
           </button>
+          <p v-if="busy && !scanState.force" class="muted" role="status">
+            {{ busy }}
+          </p>
         </section>
       </div>
       <Recipes v-else-if="page === '组合配方'" :key="library" />

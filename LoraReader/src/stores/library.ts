@@ -3,10 +3,13 @@ import {
   request,
   libraryChanged,
   onLibraryChange,
+  onMutationSeq,
   Failure,
   message,
   type Settings,
   type Scan,
+  type ScanPhase,
+  type ScanTask,
   type Asset,
 } from '../api'
 import { defaults, indexAssets, select } from './catalog'
@@ -14,7 +17,8 @@ export const settings = ref<Settings>({ lora_path: '' }),
   library = computed(() => settings.value.library_id || '')
 export const assets = shallowRef<Asset[]>([]),
   folders = shallowRef<string[]>([]),
-  revision = ref(0)
+  revision = ref(0),
+  catalogRevision = ref(0)
 // An empty array alone cannot distinguish a verified empty library from a failed read.
 export const scanned = ref(false)
 export const scopeUncertain = ref(false)
@@ -23,6 +27,135 @@ export const busy = ref(''),
   page = ref('全部 LoRA'),
   query = ref(''),
   filters = reactive(defaults())
+export type ScanState = {
+  active: boolean
+  jobId: string
+  phase: ScanPhase
+  force: boolean
+  discovered: number
+  processed: number
+  total: number
+  readyCount: number
+  hasCached: boolean
+  partial: boolean
+  lastCompletedJobId: string
+}
+export const scanState = reactive<ScanState>({
+  active: false,
+  jobId: '',
+  phase: 'idle',
+  force: false,
+  discovered: 0,
+  processed: 0,
+  total: 0,
+  readyCount: 0,
+  hasCached: false,
+  partial: false,
+  lastCompletedJobId: '',
+})
+function resetScanState() {
+  scanState.active = false
+  scanState.jobId = ''
+  scanState.phase = 'idle'
+  scanState.force = false
+  scanState.discovered = 0
+  scanState.processed = 0
+  scanState.total = 0
+  scanState.readyCount = 0
+  scanState.hasCached = false
+  scanState.partial = false
+}
+type PatchedEntry = {
+  mutationSeq: number
+  apply: (asset: Asset) => Asset
+}
+const patchedAssets = new Map<string, PatchedEntry>()
+const coverVersions = reactive(new Map<string, number>())
+let lastSeenMutationSeq = 0
+let confirmedMutationSeq = 0
+
+export function latestMutationSeq() {
+  return Math.max(lastSeenMutationSeq, confirmedMutationSeq)
+}
+
+export function dropAssetPatch(relPath: string) {
+  patchedAssets.delete(relPath)
+}
+
+onMutationSeq((scope, seq) => {
+  if (scope === library.value) {
+    confirmedMutationSeq = Math.max(confirmedMutationSeq, seq)
+  }
+})
+
+export function coverVersion(relPath: string) {
+  return coverVersions.get(relPath) ?? revision.value
+}
+
+export function bumpCoverVersion(relPath: string) {
+  coverVersions.set(relPath, coverVersion(relPath) + 1)
+}
+
+function syncCoverVersions(previous: Asset[], next: Asset[]) {
+  if (!previous.length) return
+  const priorStamps = new Map(
+    previous.map((item) => [item.rel_path, item.cover_stamps]),
+  )
+  for (const item of next) {
+    const oldStamps = priorStamps.get(item.rel_path)
+    const newStamps = item.cover_stamps
+    if (!oldStamps || !newStamps) continue
+    if (
+      oldStamps.length !== newStamps.length ||
+      oldStamps.some((s, i) => s !== newStamps[i])
+    ) {
+      bumpCoverVersion(item.rel_path)
+    }
+  }
+}
+
+function mergePatchedAssets(incoming: Asset[], serverMutationSeq: number) {
+  if (serverMutationSeq >= 0) {
+    lastSeenMutationSeq = Math.max(lastSeenMutationSeq, serverMutationSeq)
+    for (const [path, entry] of patchedAssets) {
+      if (serverMutationSeq >= entry.mutationSeq) patchedAssets.delete(path)
+    }
+  }
+  if (!patchedAssets.size) return incoming
+  return incoming.map((item) => {
+    const entry = patchedAssets.get(item.rel_path)
+    return entry ? entry.apply(item) : item
+  })
+}
+
+export function patchAsset(
+  relPath: string,
+  updater: (asset: Asset) => Asset,
+  mutationSeq?: number,
+) {
+  const existing = patchedAssets.get(relPath)
+  const seq =
+    mutationSeq !== undefined
+      ? Math.max(mutationSeq, existing?.mutationSeq ?? 0)
+      : Math.max(
+          lastSeenMutationSeq,
+          confirmedMutationSeq,
+          existing?.mutationSeq ?? 0,
+        ) + 1
+  confirmedMutationSeq = Math.max(confirmedMutationSeq, seq)
+  const combined = existing
+    ? (asset: Asset) => updater(existing.apply(asset))
+    : updater
+  patchedAssets.set(relPath, { mutationSeq: seq, apply: combined })
+  const list = assets.value
+  const index = list.findIndex((item) => item.rel_path === relPath)
+  if (index < 0) return false
+  const next = list.slice()
+  next[index] = updater(list[index])
+  assets.value = next
+  catalogRevision.value++
+  return true
+}
 watch(
   () => filters.recursive,
   (value) => {
@@ -67,6 +200,11 @@ export function discardResults() {
   assets.value = []
   folders.value = []
   notices.value = []
+  patchedAssets.clear()
+  coverVersions.clear()
+  lastSeenMutationSeq = 0
+  confirmedMutationSeq = 0
+  scanState.lastCompletedJobId = ''
 }
 function adopt(config: Settings) {
   if (config.library_id !== library.value) {
@@ -79,11 +217,51 @@ function adopt(config: Settings) {
       } catch {}
     }
     revision.value++
+    catalogRevision.value++
   }
   scopeUncertain.value = false
   settings.value = config
 }
 let generation = 0
+let scanController: AbortController | undefined
+let activeScanPromise: Promise<void> | undefined
+let activeScanKey = ''
+let activeScanStartSeq = 0
+
+function progressLabel(task: ScanTask) {
+  if (task.phase === 'discovering') {
+    return task.discovered > 0
+      ? '正在扫描 · 已发现 ' + task.discovered + ' 枚'
+      : '正在扫描'
+  }
+  if (task.phase === 'indexing' || task.phase === 'finalizing') {
+    return task.total > 0
+      ? '正在扫描 ' + task.processed + ' / ' + task.total
+      : '正在扫描'
+  }
+  return '正在扫描'
+}
+
+function syncScanState(task: ScanTask) {
+  scanState.active = task.status === 'running'
+  scanState.jobId = task.job_id
+  scanState.phase = task.phase
+  scanState.force = task.force
+  scanState.discovered = task.discovered
+  scanState.processed = task.processed
+  scanState.total = task.total
+  scanState.readyCount = task.ready_count
+  scanState.hasCached = task.has_cached
+  scanState.partial = task.partial
+}
+
+function isScanTask(response: Scan | ScanTask): response is ScanTask {
+  return 'job_id' in response && typeof response.job_id === 'string'
+}
+
+function isAbortError(error: unknown) {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
 
 export type Health = {
   base_models: Record<string, number>
@@ -117,6 +295,12 @@ function invalidateScope(scope: string, error: Failure, turn: number) {
   if (scope !== library.value || turn !== generation) return
   // Retire other pending responses, including an in-flight scan.
   generation++
+  scanController?.abort()
+  scanController = undefined
+  activeScanPromise = undefined
+  activeScanKey = ''
+  activeScanStartSeq = 0
+  resetScanState()
   busy.value = ''
   scanAction.value = ''
   scopeUncertain.value = true
@@ -131,7 +315,40 @@ onLibraryChange((scope) => {
 })
 
 export function readHealth() {
-  return request<Health>('health', library.value)
+  const headers =
+    !scanState.active && scanState.lastCompletedJobId
+      ? { 'X-Scan-Job': scanState.lastCompletedJobId }
+      : undefined
+  return request<Health>(
+    'health',
+    library.value,
+    undefined,
+    'GET',
+    undefined,
+    headers,
+  )
+}
+
+export type ScanOptions = {
+  /**
+   * Authoritative post-write or post-conflict refresh:
+   * - Never attaches to an already-in-flight scan promise.
+   * - Asks the server for a fresh catalog scan rather than a stale cached snapshot.
+   * - When `minMutationSeq` is set, refuses pre-mutation snapshots until a
+   *   completed result with `mutation_seq >= minMutationSeq` arrives.
+   */
+  fresh?: boolean
+  minMutationSeq?: number
+}
+
+export function refreshCatalog(
+  expected?: string,
+  minMutationSeq?: number,
+): Promise<void> {
+  return scan(false, undefined, expected, 'refresh', {
+    fresh: true,
+    minMutationSeq,
+  })
 }
 
 export async function scan(
@@ -139,8 +356,43 @@ export async function scan(
   path?: string,
   expected?: string,
   action = path ? 'path' : force ? 'force' : '',
-) {
+  options?: ScanOptions,
+): Promise<void> {
+  const fresh = !!options?.fresh
+  const minMutationSeq = options?.minMutationSeq
   if (expected && (scopeUncertain.value || expected !== library.value)) return
+  // Deduplicate identical read-only scans on the live library, but NEVER reuse
+  // an in-flight promise for an authoritative post-write/post-conflict refresh
+  // or after a newer mutation has been confirmed in this window.
+  let precheckedConfig: Settings | undefined
+  if (
+    !path &&
+    !fresh &&
+    activeScanPromise &&
+    scanState.active &&
+    (!force || scanState.force) &&
+    activeScanKey &&
+    activeScanKey === library.value &&
+    activeScanStartSeq >= confirmedMutationSeq
+  ) {
+    try {
+      precheckedConfig = await request<Settings>('config')
+    } catch {
+      precheckedConfig = undefined
+    }
+    if (
+      precheckedConfig &&
+      precheckedConfig.library_id === activeScanKey &&
+      scanState.active &&
+      activeScanPromise &&
+      activeScanStartSeq >= confirmedMutationSeq
+    ) {
+      return activeScanPromise
+    }
+  }
+  scanController?.abort()
+  const controller = new AbortController()
+  scanController = controller
   scanAction.value = action
   const retrySwitch = action === 'retry' && !!path
   const baseLibrary = retrySwitch
@@ -148,91 +400,293 @@ export async function scan(
     : library.value
   retryArgs = { force, path, baseLibrary }
   const turn = ++generation
+  const startedOnSettings = force && !path && page.value === '设置'
+  let leftSettings = false
+  const stopSettingsWatch = startedOnSettings
+    ? watch(page, (next) => {
+        if (next !== '设置') leftSettings = true
+      })
+    : undefined
+  resetScanState()
+  scanState.active = true
+  scanState.phase = path ? 'switching' : 'discovering'
+  scanState.force = force
   busy.value = path ? '正在切换目录' : '正在扫描'
   problem.value = ''
-  try {
-    // Every POST creates a new library ID, even for the same directory.
-    // After a lost response, only replay if the original library is still
-    // current. A changed ID also covers canonical paths and another window.
-    let config: Settings | undefined
-    if (retrySwitch) {
-      const current = await request<Settings>('config')
-      if (turn !== generation) return
-      if (
-        current.lora_path === path ||
-        (current.library_id ?? '') !== baseLibrary
-      )
-        config = current
-    }
-    if (path && !config) {
-      // A different window can switch after the GET but before this write.
-      // Only a failed selection precondition consumes the retry intent.
-      try {
-        const saved = await request<{ library_id: string }>('config', '', {
-          lora_path: path,
-          expected_library_id: retrySwitch ? baseLibrary : undefined,
-        })
+
+  const run = (async () => {
+    try {
+      // Every POST creates a new library ID, even for the same directory.
+      // After a lost response, only replay if the original library is still
+      // current. A changed ID also covers canonical paths and another window.
+      let config: Settings | undefined = precheckedConfig
+      if (retrySwitch) {
+        const current = await request<Settings>(
+          'config',
+          '',
+          undefined,
+          'GET',
+          controller.signal,
+        )
         if (turn !== generation) return
-        // The switch is committed even if the following config GET fails.
-        adopt({
-          ...settings.value,
-          library_id: saved.library_id,
-          lora_path: path,
-        })
-      } catch (error) {
-        if (turn !== generation) return
-        // A lost POST response can hide a committed switch. Keep the retry
-        // precondition but never offer the old catalog as a fallback.
         if (
-          !(error instanceof Failure) ||
-          error.status >= 500 ||
-          libraryChanged(error)
-        ) {
-          scopeUncertain.value = true
-          discardResults()
-          page.value = '设置'
-        }
-        if (!retrySwitch || !libraryChanged(error)) throw error
+          current.lora_path === path ||
+          (current.library_id ?? '') !== baseLibrary
+        )
+          config = current
       }
+      if (path && !config) {
+        // A different window can switch after the GET but before this write.
+        // Only a failed selection precondition consumes the retry intent.
+        try {
+          const saved = await request<{ library_id: string }>(
+            'config',
+            '',
+            {
+              lora_path: path,
+              expected_library_id: retrySwitch ? baseLibrary : undefined,
+            },
+            'POST',
+            controller.signal,
+          )
+          if (turn !== generation) return
+          // The switch is committed even if the following config GET fails.
+          adopt({
+            ...settings.value,
+            library_id: saved.library_id,
+            lora_path: path,
+          })
+          // Navigate into the new library immediately upon switch commit,
+          // never asynchronously on scan completion.
+          page.value = '全部 LoRA'
+        } catch (error) {
+          if (turn !== generation || isAbortError(error)) return
+          // A lost POST response can hide a committed switch. Keep the retry
+          // precondition but never offer the old catalog as a fallback.
+          if (
+            !(error instanceof Failure) ||
+            error.status >= 500 ||
+            libraryChanged(error)
+          ) {
+            scopeUncertain.value = true
+            discardResults()
+            page.value = '设置'
+          }
+          if (!retrySwitch || !libraryChanged(error)) throw error
+        }
+        if (turn !== generation) return
+      }
+      retryArgs = { force }
+      config ??= await request<Settings>(
+        'config',
+        '',
+        undefined,
+        'GET',
+        controller.signal,
+      )
       if (turn !== generation) return
-    }
-    retryArgs = { force }
-    config ??= await request<Settings>('config')
-    if (turn !== generation) return
-    if (expected && config.library_id !== expected)
-      throw new Failure(409, 'Library changed')
-    adopt(config)
-    if (!library.value) return
-    busy.value = '正在扫描'
-    const response = await request<Scan>(
-      'scan-all-loras' + (force ? '?force=1' : ''),
-      library.value,
-    )
-    if (turn !== generation) return
-    if (response.library_id !== library.value)
-      throw new Failure(409, 'Library changed')
-    scanned.value = true
-    assets.value = response.lora_files
-    folders.value = response.directories
-    revision.value++
-    if (path || force || action === 'retry') {
-      if (path || (force && page.value !== '库体检')) page.value = '全部 LoRA'
-      // On small screens the report's live header is the completion receipt.
-      if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
-        notices.value = []
-      else notify('扫描完成 · ' + assets.value.length + ' 枚')
-    }
-  } catch (e) {
-    if (turn === generation) {
+      if (expected && config.library_id !== expected)
+        throw new Failure(409, 'Library changed')
+      adopt(config)
+      if (!library.value) return
+      activeScanKey = library.value
+      activeScanStartSeq = Math.max(confirmedMutationSeq, minMutationSeq ?? 0)
+      const requiredSeq = fresh
+        ? Math.max(minMutationSeq ?? 0, confirmedMutationSeq)
+        : 0
+      scanState.phase = 'discovering'
+      busy.value = '正在扫描'
+
+      const body: Record<string, unknown> = { force }
+      if (fresh) body.fresh = true
+      if (minMutationSeq !== undefined && minMutationSeq > 0) {
+        body.min_mutation_seq = minMutationSeq
+      }
+      const started = await request<ScanTask | Scan>(
+        'scan-tasks' + (force ? '?force=1' : ''),
+        library.value,
+        body,
+        'POST',
+        controller.signal,
+      )
+      if (turn !== generation) return
+      if (started.library_id !== library.value)
+        throw new Failure(409, 'Library changed')
+
+      if (!isScanTask(started)) {
+        scanned.value = true
+        const nextAssets = mergePatchedAssets(started.lora_files, -1)
+        syncCoverVersions(assets.value, nextAssets)
+        assets.value = nextAssets
+        folders.value = started.directories
+        catalogRevision.value++
+        if (path || force || action === 'retry') {
+          if (
+            page.value === '库体检' &&
+            matchMedia('(max-width: 959px)').matches
+          )
+            notices.value = []
+          else notify('扫描完成 · ' + assets.value.length + ' 枚')
+        }
+        return
+      }
+
+      let current: ScanTask = started
+      let snapshotVersion = -1
+      const applySnapshot = (task: ScanTask) => {
+        syncScanState(task)
+        const serverSeq = task.mutation_seq ?? -1
+        const staleRunningSnapshot =
+          requiredSeq > 0 &&
+          task.status === 'running' &&
+          serverSeq >= 0 &&
+          serverSeq < requiredSeq
+        if (
+          task.lora_files !== undefined &&
+          task.snapshot_version > snapshotVersion
+        ) {
+          snapshotVersion = task.snapshot_version
+          if (staleRunningSnapshot) return
+          const nextAssets = mergePatchedAssets(task.lora_files, serverSeq)
+          syncCoverVersions(assets.value, nextAssets)
+          assets.value = nextAssets
+          if (task.directories !== undefined) folders.value = task.directories
+          if (task.has_cached || task.status === 'completed') {
+            scanned.value = true
+          }
+        } else {
+          if (
+            staleRunningSnapshot &&
+            task.lora_files === undefined &&
+            task.snapshot_version > snapshotVersion
+          ) {
+            snapshotVersion = task.snapshot_version
+          }
+          if (
+            task.directories !== undefined &&
+            !folders.value.length &&
+            task.directories.length
+          ) {
+            folders.value = task.directories
+          }
+        }
+      }
+
+      applySnapshot(current)
+
+      while (turn === generation && current.status === 'running') {
+        busy.value = progressLabel(current)
+        const next = await request<ScanTask>(
+          'scan-tasks/' +
+            encodeURIComponent(current.job_id) +
+            '?since=' +
+            snapshotVersion +
+            '&wait=200',
+          library.value,
+          undefined,
+          'GET',
+          controller.signal,
+        )
+        if (turn !== generation) return
+        if (next.library_id !== library.value)
+          throw new Failure(409, 'Library changed')
+        current = next
+        applySnapshot(current)
+        if (current.status === 'cancelled' && current.superseded_by) {
+          current = {
+            ...current,
+            job_id: current.superseded_by,
+            status: 'running',
+            superseded_by: undefined,
+          }
+          snapshotVersion = -1
+        }
+      }
+
+      if (turn !== generation) return
+      if (current.status === 'cancelled') {
+        // Distinguish same-library superseding (handled above) from an
+        // external/cross-window library switch.
+        if (current.cancel_reason === 'library_changed') {
+          invalidateScope(
+            library.value,
+            new Failure(409, 'Library changed'),
+            turn,
+          )
+          return
+        }
+        try {
+          const live = await request<Settings>(
+            'config',
+            '',
+            undefined,
+            'GET',
+            controller.signal,
+          )
+          if (turn !== generation) return
+          if ((live.library_id ?? '') !== library.value) {
+            invalidateScope(
+              library.value,
+              new Failure(409, 'Library changed'),
+              turn,
+            )
+          }
+        } catch {
+          // Ignore if aborted or offline.
+        }
+        return
+      }
+      if (current.status === 'failed') {
+        throw new Failure(500, current.error || 'Scan failed')
+      }
+      if (
+        requiredSeq > 0 &&
+        current.mutation_seq !== undefined &&
+        current.mutation_seq < requiredSeq
+      ) {
+        throw new Failure(500, 'Scan snapshot is older than the confirmed change')
+      }
+
+      scanned.value = true
+      scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
+      catalogRevision.value++
+      if (path || force || action === 'retry') {
+        // Only return from Settings if the user stayed passively on Settings
+        // waiting for the force rescan; never hijack if they left Settings or
+        // are typing a path in the Settings input.
+        if (
+          startedOnSettings &&
+          !leftSettings &&
+          page.value === '设置' &&
+          typeof document !== 'undefined' &&
+          !document.activeElement?.closest('.setup input')
+        ) {
+          page.value = '全部 LoRA'
+        }
+        if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
+          notices.value = []
+        else notify('扫描完成 · ' + assets.value.length + ' 枚')
+      }
+    } catch (e) {
+      if (turn !== generation || isAbortError(e)) return
       if (e instanceof Failure && libraryChanged(e))
         return invalidateScope(library.value, e, turn)
       problem.value =
         message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
+    } finally {
+      stopSettingsWatch?.()
+      if (turn === generation) {
+        if (scanController === controller) scanController = undefined
+        activeScanPromise = undefined
+        activeScanKey = ''
+        activeScanStartSeq = 0
+        resetScanState()
+        busy.value = ''
+        scanAction.value = ''
+      }
     }
-  } finally {
-    if (turn === generation) {
-      busy.value = ''
-      scanAction.value = ''
-    }
-  }
+  })()
+
+  activeScanPromise = run
+  return run
 }
