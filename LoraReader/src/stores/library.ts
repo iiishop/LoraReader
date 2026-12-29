@@ -180,10 +180,16 @@ export function reset() {
   Object.assign(filters, defaults())
   page.value = '全部 LoRA'
 }
-export const notices = ref<{ id: number; text: string }[]>([])
+type Notice = { id: number; text: string; kind?: 'scan-complete' }
+export const notices = ref<Notice[]>([])
 let serial = 0
-export function notify(text: string) {
-  notices.value = [...notices.value.slice(-2), { id: ++serial, text }]
+export function notify(text: string, kind?: Notice['kind']) {
+  notices.value = [...notices.value.slice(-2), { id: ++serial, text, kind }]
+}
+function notifyScanComplete() {
+  if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
+    return
+  notify('扫描完成 · ' + assets.value.length + ' 枚', 'scan-complete')
 }
 export const scanAction = ref('')
 // expected belongs to the originating write. A manual refresh must adopt
@@ -291,8 +297,308 @@ export function useDraftProtection(active: () => boolean) {
   onScopeDispose(release)
 }
 
-function invalidateScope(scope: string, error: Failure, turn: number) {
+const LIBRARY_SWITCH_KEY = 'lorareader.library_switch'
+const LIBRARY_SWITCH_CHANNEL = 'lorareader.library'
+const windowId =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : 'win-' +
+      Math.random().toString(36).slice(2) +
+      '-' +
+      Date.now().toString(36)
+
+export type LibrarySwitchNotice = {
+  sender: string
+  token: string
+  libraryId?: string
+  librarySeq?: number
+  stateId?: string
+  invalidatedLibraryId?: string
+  uncertain?: boolean
+}
+
+type LibraryEpoch = {
+  libraryId: string
+  librarySeq?: number
+  stateId?: string
+}
+
+type SwitchBaseline = {
+  storageToken: string
+  externalEpoch: number
+}
+
+let switchSerial = 0
+let lastHandledSwitchToken = ''
+let externalSwitchEpoch = 0
+let latestExternalSwitch: LibrarySwitchNotice | undefined
+let switchingPostCount = 0
+let libraryChannel: BroadcastChannel | undefined
+
+const externalSwitchErrors = new WeakSet<Failure>()
+function externalSwitchFailure() {
+  const error = new Failure(409, 'Library changed')
+  externalSwitchErrors.add(error)
+  return error
+}
+
+function currentEpoch(): LibraryEpoch {
+  return {
+    libraryId: library.value,
+    librarySeq: settings.value.library_seq,
+    stateId: settings.value.state_id,
+  }
+}
+
+function parseSwitchNotice(raw: unknown): LibrarySwitchNotice | undefined {
+  let value = raw
+  if (typeof raw === 'string') {
+    if (!raw) return undefined
+    try {
+      value = JSON.parse(raw)
+    } catch {
+      return undefined
+    }
+  }
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.sender !== 'string' ||
+    typeof record.token !== 'string' ||
+    !record.sender ||
+    !record.token
+  ) {
+    return undefined
+  }
+  return {
+    sender: record.sender,
+    token: record.token,
+    libraryId:
+      typeof record.libraryId === 'string' && record.libraryId
+        ? record.libraryId
+        : undefined,
+    librarySeq:
+      typeof record.librarySeq === 'number' &&
+      Number.isInteger(record.librarySeq) &&
+      record.librarySeq >= 0
+        ? record.librarySeq
+        : undefined,
+    stateId:
+      typeof record.stateId === 'string' && record.stateId
+        ? record.stateId
+        : undefined,
+    invalidatedLibraryId:
+      typeof record.invalidatedLibraryId === 'string' &&
+      record.invalidatedLibraryId
+        ? record.invalidatedLibraryId
+        : undefined,
+    uncertain: record.uncertain === true,
+  }
+}
+
+function readSwitchNotice(): LibrarySwitchNotice | undefined {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined
+    return parseSwitchNotice(window.localStorage.getItem(LIBRARY_SWITCH_KEY))
+  } catch {
+    return undefined
+  }
+}
+
+function captureSwitchBaseline(): SwitchBaseline {
+  return {
+    storageToken: readSwitchNotice()?.token ?? '',
+    externalEpoch: externalSwitchEpoch,
+  }
+}
+
+function isStrictlyNewerEpoch(
+  candidate: { stateId?: string; librarySeq?: number },
+  reference: { stateId?: string; librarySeq?: number },
+): boolean | undefined {
+  if (
+    candidate.stateId &&
+    reference.stateId &&
+    candidate.stateId === reference.stateId &&
+    typeof candidate.librarySeq === 'number' &&
+    typeof reference.librarySeq === 'number'
+  ) {
+    return candidate.librarySeq > reference.librarySeq
+  }
+  return undefined
+}
+
+function noticePhase(notice: LibrarySwitchNotice): number {
+  return notice.uncertain && !notice.libraryId ? 1 : 0
+}
+
+function shouldPreserveStoredNotice(
+  stored: LibrarySwitchNotice | undefined,
+  incoming: LibrarySwitchNotice,
+): boolean {
+  if (!stored) return false
+  if (
+    stored.stateId &&
+    incoming.stateId &&
+    stored.stateId === incoming.stateId &&
+    typeof stored.librarySeq === 'number' &&
+    typeof incoming.librarySeq === 'number'
+  ) {
+    if (stored.librarySeq > incoming.librarySeq) return true
+    // Within the same library_seq, an invalidation tombstone (phase 1) strictly
+    // outranks the earlier alive record (phase 0), so a tombstone replaces an
+    // alive record at the same seq, while a stale alive record cannot resurrect
+    // a tombstoned seq.
+    if (
+      stored.librarySeq === incoming.librarySeq &&
+      noticePhase(stored) > noticePhase(incoming)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function doesSwitchInvalidate(
+  notice: LibrarySwitchNotice,
+  target: LibraryEpoch,
+): boolean {
+  if (notice.sender === windowId) return false
+  if (notice.libraryId) {
+    if (!target.libraryId || notice.libraryId === target.libraryId) return false
+    const newer = isStrictlyNewerEpoch(notice, target)
+    if (newer !== undefined) return newer
+    return true
+  }
+  if (notice.uncertain) {
+    if (notice.invalidatedLibraryId) {
+      if (!target.libraryId) return true
+      if (notice.invalidatedLibraryId !== target.libraryId) return false
+      if (
+        notice.stateId &&
+        target.stateId &&
+        notice.stateId === target.stateId &&
+        typeof notice.librarySeq === 'number' &&
+        typeof target.librarySeq === 'number' &&
+        notice.librarySeq < target.librarySeq
+      ) {
+        return false
+      }
+      return true
+    }
+    return true
+  }
+  return false
+}
+
+function hasExternalSwitchSince(
+  baseline: SwitchBaseline,
+  target: LibraryEpoch,
+): boolean {
+  const stored = readSwitchNotice()
+  if (stored) {
+    if (
+      stored.sender !== windowId &&
+      stored.libraryId &&
+      target.libraryId &&
+      stored.libraryId !== target.libraryId &&
+      isStrictlyNewerEpoch(stored, target) === true
+    ) {
+      return true
+    }
+    if (
+      stored.token !== baseline.storageToken &&
+      doesSwitchInvalidate(stored, target)
+    ) {
+      return true
+    }
+  }
+  if (latestExternalSwitch) {
+    if (
+      latestExternalSwitch.sender !== windowId &&
+      latestExternalSwitch.libraryId &&
+      target.libraryId &&
+      latestExternalSwitch.libraryId !== target.libraryId &&
+      isStrictlyNewerEpoch(latestExternalSwitch, target) === true
+    ) {
+      return true
+    }
+    if (
+      externalSwitchEpoch !== baseline.externalEpoch &&
+      doesSwitchInvalidate(latestExternalSwitch, target)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function assertNoExternalSwitch(
+  baseline: SwitchBaseline,
+  target: LibraryEpoch,
+) {
+  if (hasExternalSwitchSince(baseline, target)) {
+    throw externalSwitchFailure()
+  }
+}
+
+function publishLibrarySwitch(
+  payload: Omit<LibrarySwitchNotice, 'sender' | 'token'>,
+): SwitchBaseline {
+  const token = windowId + ':' + ++switchSerial
+  const notice: LibrarySwitchNotice = {
+    sender: windowId,
+    token,
+    ...payload,
+  }
+  const stored = readSwitchNotice()
+  if (
+    shouldPreserveStoredNotice(stored, notice) ||
+    shouldPreserveStoredNotice(latestExternalSwitch, notice)
+  ) {
+    return captureSwitchBaseline()
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(LIBRARY_SWITCH_KEY, JSON.stringify(notice))
+    }
+  } catch {}
+  try {
+    if (libraryChannel) {
+      libraryChannel.postMessage(notice)
+    } else if (
+      typeof window !== 'undefined' &&
+      typeof BroadcastChannel === 'function'
+    ) {
+      const channel = new BroadcastChannel(LIBRARY_SWITCH_CHANNEL)
+      try {
+        channel.postMessage(notice)
+      } finally {
+        channel.close()
+      }
+    }
+  } catch {}
+  return {
+    storageToken: readSwitchNotice()?.token ?? token,
+    externalEpoch: externalSwitchEpoch,
+  }
+}
+
+function invalidateScope(
+  scope: string,
+  error: Failure,
+  turn: number,
+  remote = false,
+) {
   if (scope !== library.value || turn !== generation) return
+  if (!remote && scope) {
+    publishLibrarySwitch({
+      invalidatedLibraryId: scope,
+      librarySeq: settings.value.library_seq,
+      stateId: settings.value.state_id,
+      uncertain: true,
+    })
+  }
   // Retire other pending responses, including an in-flight scan.
   generation++
   scanController?.abort()
@@ -309,6 +615,44 @@ function invalidateScope(scope: string, error: Failure, turn: number) {
   notices.value = []
   if (!protectedDraft.value) discardResults()
 }
+
+export function applyExternalLibrarySwitch(raw: unknown): boolean {
+  const notice = parseSwitchNotice(raw)
+  if (!notice || notice.sender === windowId) return false
+  if (notice.token === lastHandledSwitchToken) return false
+  lastHandledSwitchToken = notice.token
+  if (!shouldPreserveStoredNotice(latestExternalSwitch, notice)) {
+    externalSwitchEpoch++
+    latestExternalSwitch = notice
+  }
+  if (switchingPostCount > 0) return false
+  const current = currentEpoch()
+  const affected = current.libraryId
+    ? doesSwitchInvalidate(notice, current)
+    : scanState.active && !!notice.uncertain
+  if (!affected) return false
+  invalidateScope(current.libraryId, externalSwitchFailure(), generation, true)
+  return true
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === LIBRARY_SWITCH_KEY && event.newValue) {
+      applyExternalLibrarySwitch(event.newValue)
+    }
+  })
+  if (typeof BroadcastChannel === 'function') {
+    try {
+      libraryChannel = new BroadcastChannel(LIBRARY_SWITCH_CHANNEL)
+      libraryChannel.onmessage = (event) => {
+        applyExternalLibrarySwitch(event.data)
+      }
+    } catch {
+      libraryChannel = undefined
+    }
+  }
+}
+
 onLibraryChange((scope) => {
   const turn = generation
   return (error) => invalidateScope(scope, error, turn)
@@ -365,6 +709,7 @@ export async function scan(
   // an in-flight promise for an authoritative post-write/post-conflict refresh
   // or after a newer mutation has been confirmed in this window.
   let precheckedConfig: Settings | undefined
+  let precheckBaseline: SwitchBaseline | undefined
   if (
     !path &&
     !fresh &&
@@ -375,10 +720,23 @@ export async function scan(
     activeScanKey === library.value &&
     activeScanStartSeq >= confirmedMutationSeq
   ) {
+    precheckBaseline = captureSwitchBaseline()
     try {
       precheckedConfig = await request<Settings>('config')
     } catch {
       precheckedConfig = undefined
+    }
+    if (
+      precheckedConfig &&
+      (scopeUncertain.value ||
+        hasExternalSwitchSince(precheckBaseline, {
+          libraryId: precheckedConfig.library_id || '',
+          librarySeq: precheckedConfig.library_seq,
+          stateId: precheckedConfig.state_id,
+        }))
+    ) {
+      precheckedConfig = undefined
+      precheckBaseline = undefined
     }
     if (
       precheckedConfig &&
@@ -398,8 +756,14 @@ export async function scan(
   const baseLibrary = retrySwitch
     ? (retryArgs.baseLibrary ?? '')
     : library.value
+  const baseLibrarySeq =
+    settings.value.library_id === baseLibrary
+      ? settings.value.library_seq
+      : undefined
+  const baseStateId = settings.value.state_id
   retryArgs = { force, path, baseLibrary }
   const turn = ++generation
+  let switchBaseline = precheckBaseline ?? captureSwitchBaseline()
   const startedOnSettings = force && !path && page.value === '设置'
   let leftSettings = false
   const stopSettingsWatch = startedOnSettings
@@ -407,6 +771,8 @@ export async function scan(
         if (next !== '设置') leftSettings = true
       })
     : undefined
+  if (notices.value.some((n) => n.kind === 'scan-complete'))
+    notices.value = notices.value.filter((n) => n.kind !== 'scan-complete')
   resetScanState()
   scanState.active = true
   scanState.phase = path ? 'switching' : 'discovering'
@@ -415,6 +781,11 @@ export async function scan(
   problem.value = ''
 
   const run = (async () => {
+    let savedLibraryId = ''
+    let savedEpoch: LibraryEpoch | undefined
+    let supersededDuringPost = false
+    let publishedSavedSwitch = false
+    let postReturnedBaseline: SwitchBaseline | undefined
     try {
       // Every POST creates a new library ID, even for the same directory.
       // After a lost response, only replay if the original library is still
@@ -438,8 +809,13 @@ export async function scan(
       if (path && !config) {
         // A different window can switch after the GET but before this write.
         // Only a failed selection precondition consumes the retry intent.
+        switchingPostCount++
         try {
-          const saved = await request<{ library_id: string }>(
+          const saved = await request<{
+            library_id: string
+            library_seq?: number
+            state_id?: string
+          }>(
             'config',
             '',
             {
@@ -450,17 +826,51 @@ export async function scan(
             controller.signal,
           )
           if (turn !== generation) return
-          // The switch is committed even if the following config GET fails.
-          adopt({
-            ...settings.value,
-            library_id: saved.library_id,
-            lora_path: path,
-          })
-          // Navigate into the new library immediately upon switch commit,
-          // never asynchronously on scan completion.
-          page.value = '全部 LoRA'
+          savedLibraryId = saved.library_id
+          savedEpoch = {
+            libraryId: saved.library_id,
+            librarySeq: saved.library_seq,
+            stateId: saved.state_id,
+          }
+          const orderedByServer =
+            typeof saved.library_seq === 'number' && !!saved.state_id
+          supersededDuringPost = hasExternalSwitchSince(
+            switchBaseline,
+            savedEpoch,
+          )
+          if (supersededDuringPost && orderedByServer) {
+            // A strictly higher server library_seq was already committed by a
+            // sibling window: do not publish, adopt, or overwrite the winner.
+            throw externalSwitchFailure()
+          }
+          if (!supersededDuringPost) {
+            // Broadcast immediately upon POST commit so sibling scanning tabs
+            // cannot announce stale completions while GET /config is still in flight.
+            // Server-monotonic (state_id, library_seq) ensures an out-of-order older
+            // commit never invalidates a window already holding a higher sequence.
+            switchBaseline = publishLibrarySwitch({
+              libraryId: saved.library_id,
+              librarySeq: saved.library_seq,
+              stateId: saved.state_id,
+            })
+            publishedSavedSwitch = true
+            // The switch is committed even if the following config GET fails.
+            adopt({
+              ...settings.value,
+              library_id: saved.library_id,
+              library_seq: saved.library_seq,
+              state_id: saved.state_id,
+              lora_path: path,
+            })
+            // Navigate into the new library immediately upon switch commit,
+            // never asynchronously on scan completion.
+            page.value = '全部 LoRA'
+          }
+          postReturnedBaseline = captureSwitchBaseline()
         } catch (error) {
           if (turn !== generation || isAbortError(error)) return
+          if (error instanceof Failure && externalSwitchErrors.has(error))
+            throw error
           // A lost POST response can hide a committed switch. Keep the retry
           // precondition but never offer the old catalog as a fallback.
           if (
@@ -468,11 +878,24 @@ export async function scan(
             error.status >= 500 ||
             libraryChanged(error)
           ) {
+            if (
+              baseLibrary &&
+              !hasExternalSwitchSince(switchBaseline, { libraryId: '' })
+            ) {
+              switchBaseline = publishLibrarySwitch({
+                invalidatedLibraryId: baseLibrary,
+                librarySeq: baseLibrarySeq,
+                stateId: baseStateId,
+                uncertain: true,
+              })
+            }
             scopeUncertain.value = true
             discardResults()
             page.value = '设置'
           }
           if (!retrySwitch || !libraryChanged(error)) throw error
+        } finally {
+          switchingPostCount--
         }
         if (turn !== generation) return
       }
@@ -485,6 +908,43 @@ export async function scan(
         controller.signal,
       )
       if (turn !== generation) return
+      const activeBaseline = postReturnedBaseline ?? switchBaseline
+      const configEpoch: LibraryEpoch = {
+        libraryId: config.library_id || '',
+        librarySeq: config.library_seq,
+        stateId: config.state_id,
+      }
+      assertNoExternalSwitch(activeBaseline, configEpoch)
+      if (savedLibraryId) {
+        if (config.library_id !== savedLibraryId) {
+          throw externalSwitchFailure()
+        }
+        if (!publishedSavedSwitch) {
+          switchBaseline = publishLibrarySwitch({
+            libraryId: savedLibraryId,
+            librarySeq: config.library_seq,
+            stateId: config.state_id,
+          })
+          publishedSavedSwitch = true
+        }
+      } else if (
+        config.library_id &&
+        config.state_id &&
+        typeof config.library_seq === 'number'
+      ) {
+        const stored = readSwitchNotice()
+        if (
+          (stored && isStrictlyNewerEpoch(configEpoch, stored) === true) ||
+          (latestExternalSwitch &&
+            isStrictlyNewerEpoch(configEpoch, latestExternalSwitch) === true)
+        ) {
+          switchBaseline = publishLibrarySwitch({
+            libraryId: config.library_id,
+            librarySeq: config.library_seq,
+            stateId: config.state_id,
+          })
+        }
+      }
       if (expected && config.library_id !== expected)
         throw new Failure(409, 'Library changed')
       adopt(config)
@@ -502,6 +962,7 @@ export async function scan(
       if (minMutationSeq !== undefined && minMutationSeq > 0) {
         body.min_mutation_seq = minMutationSeq
       }
+      const announce = !!path || force || action === 'retry'
       const started = await request<ScanTask | Scan>(
         'scan-tasks' + (force ? '?force=1' : ''),
         library.value,
@@ -512,6 +973,7 @@ export async function scan(
       if (turn !== generation) return
       if (started.library_id !== library.value)
         throw new Failure(409, 'Library changed')
+      assertNoExternalSwitch(switchBaseline, currentEpoch())
 
       if (!isScanTask(started)) {
         scanned.value = true
@@ -520,14 +982,7 @@ export async function scan(
         assets.value = nextAssets
         folders.value = started.directories
         catalogRevision.value++
-        if (path || force || action === 'retry') {
-          if (
-            page.value === '库体检' &&
-            matchMedia('(max-width: 959px)').matches
-          )
-            notices.value = []
-          else notify('扫描完成 · ' + assets.value.length + ' 枚')
-        }
+        if (announce) notifyScanComplete()
         return
       }
 
@@ -590,6 +1045,7 @@ export async function scan(
         if (turn !== generation) return
         if (next.library_id !== library.value)
           throw new Failure(409, 'Library changed')
+        assertNoExternalSwitch(switchBaseline, currentEpoch())
         current = next
         applySnapshot(current)
         if (current.status === 'cancelled' && current.superseded_by) {
@@ -644,13 +1100,17 @@ export async function scan(
         current.mutation_seq !== undefined &&
         current.mutation_seq < requiredSeq
       ) {
-        throw new Failure(500, 'Scan snapshot is older than the confirmed change')
+        throw new Failure(
+          500,
+          'Scan snapshot is older than the confirmed change',
+        )
       }
 
+      assertNoExternalSwitch(switchBaseline, currentEpoch())
       scanned.value = true
       scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
       catalogRevision.value++
-      if (path || force || action === 'retry') {
+      if (announce) {
         // Only return from Settings if the user stayed passively on Settings
         // waiting for the force rescan; never hijack if they left Settings or
         // are typing a path in the Settings input.
@@ -663,14 +1123,34 @@ export async function scan(
         ) {
           page.value = '全部 LoRA'
         }
-        if (page.value === '库体检' && matchMedia('(max-width: 959px)').matches)
-          notices.value = []
-        else notify('扫描完成 · ' + assets.value.length + ' 枚')
+        notifyScanComplete()
       }
     } catch (e) {
       if (turn !== generation || isAbortError(e)) return
       if (e instanceof Failure && libraryChanged(e))
-        return invalidateScope(library.value, e, turn)
+        return invalidateScope(
+          library.value,
+          e,
+          turn,
+          externalSwitchErrors.has(e),
+        )
+      if (
+        savedLibraryId &&
+        !publishedSavedSwitch &&
+        !supersededDuringPost &&
+        baseLibrary &&
+        !hasExternalSwitchSince(
+          switchBaseline,
+          savedEpoch ?? { libraryId: savedLibraryId },
+        )
+      ) {
+        publishLibrarySwitch({
+          invalidatedLibraryId: baseLibrary,
+          librarySeq: baseLibrarySeq,
+          stateId: baseStateId,
+          uncertain: true,
+        })
+      }
       problem.value =
         message(e) + (assets.value.length ? ' · 仍显示上次扫描结果' : '')
     } finally {

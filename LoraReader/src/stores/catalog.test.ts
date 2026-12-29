@@ -27,6 +27,8 @@ import {
   protectedDraft,
   useDraftProtection,
   notices,
+  notify,
+  applyExternalLibrarySwitch,
 } from './library'
 import { request, type Asset } from '../api'
 function model(folder: string, family: string, dim: string, notes: string) {
@@ -138,7 +140,7 @@ describe('latest request owns data, errors and loading', () => {
         }),
       )
     vi.stubGlobal('fetch', fetch)
-    const first = scan()
+    const first = scan(true)
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     await scan()
     slow.resolve(
@@ -148,10 +150,600 @@ describe('latest request owns data, errors and loading', () => {
       }),
     )
     await first
+    expect(notices.value).toEqual([])
     expect(assets.value).toEqual([a])
     expect(problem.value).toBe('')
     expect(busy.value).toBe('')
   })
+
+  it('invalidates an in-flight scan immediately on a same-origin switch broadcast and ignores a late completed 200', async () => {
+    const original = { library_id: 'first-window' }
+    const job = { ...original, job_id: 'held', snapshot_version: 1 }
+    const held = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(original))
+      .mockResolvedValueOnce(Response.json({ ...job, status: 'running' }))
+      .mockReturnValueOnce(held.promise)
+    vi.stubGlobal('fetch', fetch)
+    const running = scan(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'other-tab',
+        token: 'other-tab:1',
+        libraryId: 'other-window',
+      }),
+    ).toBe(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(problem.value).toContain('其他窗口')
+    expect(notices.value).toEqual([])
+    held.resolve(
+      Response.json({ ...job, status: 'completed', lora_files: [a] }),
+    )
+    await running
+    expect(notices.value).toEqual([])
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([])
+    expect(busy.value).toBe('')
+  })
+
+  it('rejects a late config 200 or completed 200 via synchronous shared storage even before async events fire', async () => {
+    const storage = new Map<string, string>()
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value)
+      },
+    }
+    vi.stubGlobal('window', { localStorage })
+    // Pre-existing stale record from an earlier session must not invalidate a fresh scan.
+    localStorage.setItem(
+      'lorareader.library_switch',
+      JSON.stringify({
+        sender: 'yesterday',
+        token: 'yesterday:1',
+        libraryId: 'stale-old-session',
+      }),
+    )
+    const heldConfig = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'sync-first' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'sync-first',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockReturnValueOnce(heldConfig.promise)
+    vi.stubGlobal('fetch', fetch)
+    await scan(true)
+    expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+
+    const second = scan(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    // Sibling tab commits a switch (even same path gets a new library_id) into shared storage.
+    localStorage.setItem(
+      'lorareader.library_switch',
+      JSON.stringify({
+        sender: 'tab-b',
+        token: 'tab-b:2',
+        libraryId: 'sync-second',
+      }),
+    )
+    heldConfig.resolve(Response.json({ library_id: 'sync-first' }))
+    await second
+    expect(notices.value).toEqual([])
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([])
+    expect(problem.value).toContain('其他窗口')
+    expect(busy.value).toBe('')
+  })
+
+  it('publishes same-origin switch notices on POST /config commit and preserves drafts on external invalidation', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'committed-id' }))
+      .mockResolvedValueOnce(
+        Response.json({ library_id: 'committed-id', lora_path: '/lib/a' }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'committed-id',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan(false, '/lib/a')
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ libraryId: 'committed-id' })
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toMatchObject({ libraryId: 'committed-id' })
+
+    // Protected draft stays intact when another window switches libraries.
+    const dirty = ref(true)
+    const scope = effectScope()
+    scope.run(() => useDraftProtection(() => dirty.value))
+    expect(protectedDraft.value).toBe(true)
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'tab-c',
+        token: 'tab-c:3',
+        libraryId: 'committed-id-2',
+      }),
+    ).toBe(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([a])
+    expect(notices.value).toEqual([])
+    // A scoped tombstone for an older library must not affect a window already on a newer library.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'tab-d',
+        token: 'tab-d:4',
+        invalidatedLibraryId: 'unrelated-old-id',
+        uncertain: true,
+      }),
+    ).toBe(false)
+    // Remote invalidations must not echo back into BroadcastChannel.
+    expect(posted).toHaveLength(1)
+    dirty.value = false
+    scope.stop()
+    expect(assets.value).toEqual([])
+
+    // A server-confirmed 409 broadcasts a scoped tombstone to sibling windows.
+    const conflictFetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'server-409-lib' }))
+      .mockResolvedValueOnce(
+        Response.json({ error: 'Library changed' }, { status: 409 }),
+      )
+    vi.stubGlobal('fetch', conflictFetch)
+    await scan(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toMatchObject({
+      invalidatedLibraryId: 'server-409-lib',
+      uncertain: true,
+    })
+  })
+
+  it('never broadcasts a superseded POST /config 200 or overwrites a newer sibling window', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const heldPost = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'initial-160' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'initial-160',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockReturnValueOnce(heldPost.promise)
+      .mockResolvedValueOnce(
+        Response.json({ library_id: 'winner-12', lora_path: '/lib/c' }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+
+    const staleSwitch = scan(false, '/lib/b')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    // Sibling window B commits a newer switch while A's earlier POST 200 is still held.
+    const newerNotice = {
+      sender: 'window-b',
+      token: 'window-b:1',
+      libraryId: 'winner-12',
+    }
+    storage.set('lorareader.library_switch', JSON.stringify(newerNotice))
+    applyExternalLibrarySwitch(newerNotice)
+
+    heldPost.resolve(Response.json({ library_id: 'older-8' }))
+    await staleSwitch
+    expect(posted).toEqual([])
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toEqual(newerNotice)
+    expect(notices.value).toEqual([])
+    expect(scopeUncertain.value).toBe(true)
+    expect(problem.value).toContain('其他窗口')
+    expect(assets.value).toEqual([])
+  })
+
+  it('publishes a winning POST /config 200 after GET /config confirms it superseded an earlier sibling switch', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const heldPost = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ library_id: 'start-win' }))
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'start-win',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockReturnValueOnce(heldPost.promise)
+      .mockResolvedValueOnce(
+        Response.json({ library_id: 'server-winner', lora_path: '/lib/b' }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'server-winner',
+          directories: ['A'],
+          lora_files: [b],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+
+    const winningSwitch = scan(false, '/lib/b')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    // Sibling window committed earlier on server and published first.
+    const earlierNotice = {
+      sender: 'window-b',
+      token: 'window-b:2',
+      libraryId: 'earlier-loser',
+    }
+    storage.set('lorareader.library_switch', JSON.stringify(earlierNotice))
+    applyExternalLibrarySwitch(earlierNotice)
+
+    heldPost.resolve(Response.json({ library_id: 'server-winner' }))
+    await winningSwitch
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({ libraryId: 'server-winner' })
+    expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+    expect(assets.value).toEqual([b])
+    expect(scopeUncertain.value).toBe(false)
+  })
+
+  it('broadcasts immediately on POST /config commit before GET /config resolves and ignores lower library_seq', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    const heldGet = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-1',
+          library_seq: 1,
+          state_id: 'state-mono',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-1',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-3',
+          library_seq: 3,
+          state_id: 'state-mono',
+        }),
+      )
+      .mockReturnValueOnce(heldGet.promise)
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'seq-3',
+          directories: ['A'],
+          lora_files: [b],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+
+    const switching = scan(false, '/lib/c')
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4))
+    // Broadcast happens immediately upon POST /config 200 while GET /config is still pending.
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({
+      libraryId: 'seq-3',
+      librarySeq: 3,
+      stateId: 'state-mono',
+    })
+    // An out-of-order older POST commit (seq=2 < seq=3) must NOT invalidate this newer window.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'older-tab',
+        token: 'older-tab:1',
+        libraryId: 'seq-2',
+        librarySeq: 2,
+        stateId: 'state-mono',
+      }),
+    ).toBe(false)
+    expect(scopeUncertain.value).toBe(false)
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toMatchObject({
+      libraryId: 'seq-3',
+      librarySeq: 3,
+      stateId: 'state-mono',
+    })
+
+    heldGet.resolve(
+      Response.json({
+        library_id: 'seq-3',
+        library_seq: 3,
+        state_id: 'state-mono',
+        lora_path: '/lib/c',
+      }),
+    )
+    await switching
+    expect(assets.value).toEqual([b])
+    expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+    expect(scopeUncertain.value).toBe(false)
+
+    // Conversely, an older POST 200 (seq=2) arriving when shared storage already has seq=3
+    // is rejected immediately without calling GET /config or overwriting shared storage.
+    const olderPost = deferred<Response>()
+    const staleFetch = vi.fn().mockReturnValueOnce(olderPost.promise)
+    vi.stubGlobal('fetch', staleFetch)
+    const staleRun = scan(false, '/lib/b')
+    await vi.waitFor(() => expect(staleFetch).toHaveBeenCalledTimes(1))
+    // Pretend sibling window advanced to seq=4 while this POST (seq=3) was in flight.
+    const seq4 = {
+      sender: 'newer-tab',
+      token: 'newer-tab:2',
+      libraryId: 'seq-4',
+      librarySeq: 4,
+      stateId: 'state-mono',
+    }
+    storage.set('lorareader.library_switch', JSON.stringify(seq4))
+    applyExternalLibrarySwitch(seq4)
+    olderPost.resolve(
+      Response.json({
+        library_id: 'seq-3-late',
+        library_seq: 3,
+        state_id: 'state-mono',
+      }),
+    )
+    await staleRun
+    expect(staleFetch).toHaveBeenCalledTimes(1)
+    expect(posted).toHaveLength(1)
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toEqual(seq4)
+    expect(scopeUncertain.value).toBe(true)
+    expect(notices.value).toEqual([])
+  })
+
+  it('publishes same-seq invalidation tombstones over alive records while protecting higher library_seq windows', async () => {
+    const storage = new Map<string, string>()
+    const posted: unknown[] = []
+    class FakeBroadcastChannel {
+      constructor(public name: string) {}
+      postMessage(data: unknown) {
+        posted.push(data)
+      }
+      close() {}
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storage.set(key, value)
+        },
+      },
+    })
+    // Seed shared storage with an alive record at seq=2 (as after a prior UI switch).
+    storage.set(
+      'lorareader.library_switch',
+      JSON.stringify({
+        sender: 'seed-tab',
+        token: 'seed-tab:1',
+        libraryId: 'lib-seq-2',
+        librarySeq: 2,
+        stateId: 'state-tomb',
+      }),
+    )
+    // Load seq=2, then observe a real server 409 on seq=2 -> must publish (seq=2, uncertain) tombstone!
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-2',
+          library_seq: 2,
+          state_id: 'state-tomb',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-2',
+          directories: ['A'],
+          lora_files: [a],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-2',
+          library_seq: 2,
+          state_id: 'state-tomb',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: 'Library changed' }, { status: 409 }),
+      )
+      // Subsequent retry GET /config observes strictly newer seq=3 -> must advance shared storage to seq=3!
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-3',
+          library_seq: 3,
+          state_id: 'state-tomb',
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          library_id: 'lib-seq-3',
+          directories: ['A'],
+          lora_files: [b],
+        }),
+      )
+    vi.stubGlobal('fetch', fetch)
+    await scan()
+    await scan(true)
+    expect(scopeUncertain.value).toBe(true)
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({
+      invalidatedLibraryId: 'lib-seq-2',
+      librarySeq: 2,
+      stateId: 'state-tomb',
+      uncertain: true,
+    })
+    expect(
+      JSON.parse(storage.get('lorareader.library_switch') || '{}'),
+    ).toMatchObject({
+      invalidatedLibraryId: 'lib-seq-2',
+      librarySeq: 2,
+      stateId: 'state-tomb',
+      uncertain: true,
+    })
+
+    // Retrying adopts seq=3 and upgrades shared storage from (seq=2, tombstone) to (seq=3, alive).
+    await scan(false, undefined, undefined, 'retry')
+    expect(scopeUncertain.value).toBe(false)
+    expect(assets.value).toEqual([b])
+    expect(posted).toHaveLength(2)
+    expect(posted[1]).toMatchObject({
+      libraryId: 'lib-seq-3',
+      librarySeq: 3,
+      stateId: 'state-tomb',
+    })
+
+    // A late tombstone for seq=2 must NOT invalidate this window already on seq=3.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'slow-tab',
+        token: 'slow-tab:1',
+        invalidatedLibraryId: 'lib-seq-2',
+        librarySeq: 2,
+        stateId: 'state-tomb',
+        uncertain: true,
+      }),
+    ).toBe(false)
+    expect(scopeUncertain.value).toBe(false)
+    // A same-seq tombstone for seq=3 DOES invalidate this window on seq=3.
+    expect(
+      applyExternalLibrarySwitch({
+        sender: 'other-tab',
+        token: 'other-tab:2',
+        invalidatedLibraryId: 'lib-seq-3',
+        librarySeq: 3,
+        stateId: 'state-tomb',
+        uncertain: true,
+      }),
+    ).toBe(true)
+    expect(scopeUncertain.value).toBe(true)
+  })
+
+  it.each(['completed', 'failed', 'cancelled'])(
+    'retires only the previous completion before a second scan ends as %s',
+    async (status) => {
+      const config = { library_id: 'repeat-' + status }
+      const first = { ...config, directories: ['A'], lora_files: [a] }
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(config))
+        .mockResolvedValueOnce(Response.json(first))
+        .mockResolvedValueOnce(Response.json(config))
+        .mockResolvedValueOnce(
+          Response.json({
+            ...first,
+            job_id: 'second',
+            status,
+            snapshot_version: 1,
+            lora_files: [a, b],
+          }),
+        )
+        .mockResolvedValueOnce(Response.json(config))
+      vi.stubGlobal('fetch', fetch)
+      await scan(true)
+      expect(notices.value.map((n) => n.text)).toEqual(['扫描完成 · 1 枚'])
+      notify('已复制')
+      const copy = notices.value[1]
+      const second = scan(true)
+      expect(notices.value).toEqual([copy])
+      await second
+      expect(notices.value.map((n) => n.text)).toEqual(
+        status === 'completed' ? ['已复制', '扫描完成 · 2 枚'] : ['已复制'],
+      )
+    },
+  )
 
   it('streams progressive scan tasks without hijacking active page or bumping revision', async () => {
     const poll = deferred<Response>()
@@ -603,6 +1195,7 @@ describe('library-scoped request invalidation', () => {
     await scan(true)
     expect(scopeUncertain.value).toBe(true)
     expect(problem.value).toContain('其他窗口')
+    expect(notices.value).toEqual([])
     expect(assets.value).toEqual([a])
     scope.stop()
     expect(assets.value).toEqual([])
@@ -734,6 +1327,7 @@ describe('library-scoped request invalidation', () => {
       }),
     )
     await oldScan
+    expect(notices.value).toEqual([])
     expect(assets.value.map((x) => x.rel_path)).toEqual([
       'A/B/alpha.safetensors',
     ])
@@ -821,6 +1415,7 @@ describe('library-scoped request invalidation', () => {
       }),
     )
     await oldScan
+    expect(notices.value).toEqual([])
     expect(assets.value[0].config.notes).toBe('after-write')
   })
 })

@@ -57,7 +57,23 @@ const diagnostics = ref<InstanceType<typeof Diagnostics>>()
 const gallery = ref<InstanceType<typeof Gallery>>(),
   path = ref(''),
   picking = ref(false)
-const dismiss = exitAt(8, 0.16)
+const fadeNotice = exitAt(8, 0.16)
+function dismiss(el: Element, done: () => void) {
+  if (el.getAttribute('data-kind') !== 'scan-complete')
+    return fadeNotice(el, done)
+  if (scanState.active) return done()
+  // Manual dismissal may already be fading out when a new scan starts.
+  const stop = watch(
+    () => scanState.active,
+    (active) => {
+      if (active) el.setAttribute('hidden', '')
+    },
+  )
+  fadeNotice(el, () => {
+    stop()
+    done()
+  })
+}
 const mobile = matchMedia('(max-width:959px)')
 const spacious = matchMedia('(min-width:1400px)')
 const wide = matchMedia('(min-width:1200px)'),
@@ -504,7 +520,7 @@ scan()
       role="status"
     >
       <TransitionGroup :css="false" @leave="dismiss">
-        <div data-shift v-for="n in notices" :key="n.id">
+        <div data-shift v-for="n in notices" :key="n.id" :data-kind="n.kind">
           <Toast @dismiss="notices = notices.filter((x) => x !== n)">
             {{ n.text }}
           </Toast>

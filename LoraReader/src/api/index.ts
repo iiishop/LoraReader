@@ -89,6 +89,8 @@ export type ScanTask = {
 }
 export type Settings = {
   library_id?: string
+  library_seq?: number
+  state_id?: string
   lora_path: string
   desktop?: boolean
 }
