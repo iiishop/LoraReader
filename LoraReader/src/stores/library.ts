@@ -510,6 +510,20 @@ export async function scan(
       if (minMutationSeq !== undefined && minMutationSeq > 0) {
         body.min_mutation_seq = minMutationSeq
       }
+      const announce = !!path || force || action === 'retry'
+      // A successful response may have been in transit while another window
+      // switched libraries. Check only terminal results that would be announced.
+      const confirmLibrary = async () => {
+        const live = await request<Settings>(
+          'config',
+          '',
+          undefined,
+          'GET',
+          controller.signal,
+        )
+        if (live.library_id !== config.library_id)
+          throw new Failure(409, 'Library changed')
+      }
       const started = await request<ScanTask | Scan>(
         'scan-tasks' + (force ? '?force=1' : ''),
         library.value,
@@ -521,6 +535,10 @@ export async function scan(
       if (started.library_id !== library.value)
         throw new Failure(409, 'Library changed')
 
+      if (announce && (!isScanTask(started) || started.status === 'completed')) {
+        await confirmLibrary()
+        if (turn !== generation) return
+      }
       if (!isScanTask(started)) {
         scanned.value = true
         const nextAssets = mergePatchedAssets(started.lora_files, -1)
@@ -528,7 +546,7 @@ export async function scan(
         assets.value = nextAssets
         folders.value = started.directories
         catalogRevision.value++
-        if (path || force || action === 'retry') notifyScanComplete()
+        if (announce) notifyScanComplete()
         return
       }
 
@@ -591,6 +609,10 @@ export async function scan(
         if (turn !== generation) return
         if (next.library_id !== library.value)
           throw new Failure(409, 'Library changed')
+        if (announce && next.status === 'completed') {
+          await confirmLibrary()
+          if (turn !== generation) return
+        }
         current = next
         applySnapshot(current)
         if (current.status === 'cancelled' && current.superseded_by) {
@@ -651,7 +673,7 @@ export async function scan(
       scanned.value = true
       scanState.lastCompletedJobId = patchedAssets.size ? '' : current.job_id
       catalogRevision.value++
-      if (path || force || action === 'retry') {
+      if (announce) {
         // Only return from Settings if the user stayed passively on Settings
         // waiting for the force rescan; never hijack if they left Settings or
         // are typing a path in the Settings input.

@@ -155,6 +155,52 @@ describe('latest request owns data, errors and loading', () => {
     expect(busy.value).toBe('')
   })
 
+  it('rejects a completed 200 delivered after another window changed libraries', async () => {
+    const original = { library_id: 'first-window' }
+    const job = { ...original, job_id: 'held', snapshot_version: 1 }
+    const held = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(original))
+      .mockResolvedValueOnce(Response.json({ ...job, status: 'running' }))
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(Response.json({ library_id: 'other-window' }))
+    vi.stubGlobal('fetch', fetch)
+    const running = scan(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    held.resolve(
+      Response.json({ ...job, status: 'completed', lora_files: [a] }),
+    )
+    await running
+    expect(notices.value).toEqual([])
+    expect(scopeUncertain.value).toBe(true)
+    expect(assets.value).toEqual([])
+    expect(problem.value).toContain('其他窗口')
+    expect(busy.value).toBe('')
+  })
+
+  it('ignores a late completion check after a newer scan', async () => {
+    const config = { library_id: 'before' }
+    const next = { library_id: 'after' }
+    const held = deferred<Response>()
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(config))
+      .mockResolvedValueOnce(Response.json({ ...config, lora_files: [a] }))
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(Response.json(next))
+      .mockResolvedValueOnce(Response.json({ ...next, lora_files: [b] }))
+    vi.stubGlobal('fetch', fetch)
+    const first = scan(true)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    await refreshCatalog()
+    held.resolve(Response.json(config))
+    await first
+    expect(assets.value).toEqual([b])
+    expect(notices.value).toEqual([])
+    expect(problem.value).toBe('')
+  })
+
   it.each(['completed', 'failed', 'cancelled'])(
     'retires only the previous completion before a second scan ends as %s',
     async (status) => {
@@ -164,6 +210,7 @@ describe('latest request owns data, errors and loading', () => {
         .fn()
         .mockResolvedValueOnce(Response.json(config))
         .mockResolvedValueOnce(Response.json(first))
+        .mockResolvedValueOnce(Response.json(config))
         .mockResolvedValueOnce(Response.json(config))
         .mockResolvedValueOnce(
           Response.json({
@@ -214,6 +261,7 @@ describe('latest request owns data, errors and loading', () => {
         }),
       )
       .mockReturnValueOnce(poll.promise)
+      .mockResolvedValueOnce(Response.json({ library_id: 'prog' }))
     vi.stubGlobal('fetch', fetch)
     page.value = '设置'
     const run = scan(true)
@@ -281,6 +329,7 @@ describe('latest request owns data, errors and loading', () => {
       )
       .mockReturnValueOnce(poll.promise)
       .mockResolvedValueOnce(Response.json({ library_id: 'same-lib' }))
+      .mockResolvedValueOnce(Response.json({ library_id: 'same-lib' }))
     vi.stubGlobal('fetch', fetch)
 
     const first = scan(true)
@@ -314,7 +363,8 @@ describe('latest request owns data, errors and loading', () => {
       }),
     )
     await Promise.all([first, second])
-    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(fetch).toHaveBeenCalledTimes(5)
+    expect(fetch.mock.calls[4][0]).toBe('/api/config')
     expect(assets.value[0].config.notes).toBe('patched')
   })
 
@@ -520,6 +570,7 @@ describe('library-scoped request invalidation', () => {
       )
       .mockReturnValueOnce(batch.promise)
       .mockReturnValueOnce(done.promise)
+      .mockResolvedValueOnce(Response.json({ library_id: 'edit-race' }))
     vi.stubGlobal('fetch', fetch)
 
     const running = scan(true)

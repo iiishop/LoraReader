@@ -59,10 +59,20 @@ const gallery = ref<InstanceType<typeof Gallery>>(),
   picking = ref(false)
 const fadeNotice = exitAt(8, 0.16)
 function dismiss(el: Element, done: () => void) {
-  // A leaving toast would still be visible beside the next scan's progress.
-  if (scanState.active && el.getAttribute('data-kind') === 'scan-complete')
-    return done()
-  fadeNotice(el, done)
+  if (el.getAttribute('data-kind') !== 'scan-complete')
+    return fadeNotice(el, done)
+  if (scanState.active) return done()
+  // Manual dismissal may already be fading out when a new scan starts.
+  const stop = watch(
+    () => scanState.active,
+    (active) => {
+      if (active) el.setAttribute('hidden', '')
+    },
+  )
+  fadeNotice(el, () => {
+    stop()
+    done()
+  })
 }
 const mobile = matchMedia('(max-width:959px)')
 const spacious = matchMedia('(min-width:1400px)')
