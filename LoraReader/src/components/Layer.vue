@@ -3,6 +3,7 @@
 // dialogs dismissed in the same Vue update (e.g. Move and its parent).
 const layers: string[] = []
 let unwinding = false
+let handlingBack: string | undefined
 function rewind() {
   if (
     unwinding ||
@@ -47,14 +48,20 @@ const token = crypto.randomUUID()
 async function back() {
   if (unwinding || layers.at(-1) !== token || history.state?.layer === token)
     return
+  handlingBack = token
   emit('close')
   await nextTick()
+  handlingBack = undefined
   if (root.value?.open && layers.at(-1) === token)
     history.pushState({ layer: token }, '')
 }
 onMounted(() => {
   const el = root.value!
   el.showModal()
+  // Back consumed the parent's entry. If it opens a confirmation instead
+  // of closing, restore it before the child becomes the top history entry.
+  if (handlingBack && layers.at(-1) === handlingBack)
+    history.pushState({ layer: handlingBack }, '')
   layers.push(token)
   history.pushState({ layer: token }, '')
   window.addEventListener('popstate', back)
