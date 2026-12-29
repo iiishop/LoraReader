@@ -65,6 +65,7 @@ def run(page, root, url):
         page.locator(SOURCE).click()
         expect(page.locator(CENTER)).to_be_visible()
         settle(page)
+        expect(page.locator(".detail-plate")).to_have_css("transform", "none")
 
     open_detail()
     hero = page.locator(".hero")
