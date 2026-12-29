@@ -15,7 +15,7 @@ from PIL import Image, PngImagePlugin
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
-from lora_reader import create_app, index
+from lora_reader import create_app, index, scan_tasks
 
 
 def legacy(root):
@@ -91,21 +91,25 @@ def legacy(root):
 
 def backend(state, pipe):
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
-    parse, scan = index.parse, index.scan
+    parse = index.parse
+    run_task = scan_tasks.ScanTaskManager._run
     threads = []
 
     def counted(path):
         threads.append(get_ident())
         return parse(path)
 
-    def measured(*args, **kwargs):
+    def measured_task(self, task):
         threads.clear()
-        results = scan(*args, **kwargs)
-        pipe.send((len(threads), len(set(threads))))
-        return results
+        try:
+            return run_task(self, task)
+        finally:
+            if task.status == "completed":
+                pipe.send((len(threads), len(set(threads))))
 
-    index.parse, index.scan = counted, measured
-    with make_server("127.0.0.1", 0, create_app(state)) as server:
+    index.parse = counted
+    scan_tasks.ScanTaskManager._run = measured_task
+    with make_server("127.0.0.1", 0, create_app(state), threaded=True) as server:
         pipe.send(f"http://127.0.0.1:{server.server_port}")
         server.serve_forever()
 

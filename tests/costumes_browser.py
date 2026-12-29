@@ -394,8 +394,8 @@ def check_detail_snapshot(browser, root, state):
         field = a.get_by_label("服装词", exact=True)
         field.fill("winter")
         # A real upload refreshes pictures before its catalog response arrives.
-        a.route("**/scan-all-loras", held.append, times=1)
-        with a.expect_request("**/scan-all-loras"):
+        a.route("**/scan-tasks", held.append, times=1)
+        with a.expect_request("**/scan-tasks"):
             a.locator(".costumes input[type=file]").set_input_files(root / "A/Iris.png")
         expect(a.locator(".costumes .swatch")).to_have_count(2)
         expect(field).to_have_value("winter")
@@ -420,12 +420,12 @@ def check_detail_snapshot(browser, root, state):
         expect(field).to_have_value("winter")
         expect(a.locator(".costumes .swatch")).to_have_count(2)
         # A failed catalog refresh also keeps the original draft and CAS baseline.
-        a.route("**/scan-all-loras", lambda r: r.abort(), times=1)
+        a.route("**/scan-tasks", lambda r: r.abort(), times=1)
         button(a, "保存服装").click()
         expect(a.locator(".drawer [role=alert]")).to_contain_text("核对")
         expect(field).to_have_value("winter")
         # Deliver the real pre-swap catalog last. The saved detail must not regress.
-        a.route("**/scan-all-loras", lambda r: r.fulfill(response=stale), times=1)
+        a.route("**/scan-tasks", lambda r: r.fulfill(response=stale), times=1)
         button(a, "保存服装").click()
         expect(a.locator(".costumes pre")).to_have_text("winter")
         expect(image).to_have_attribute("src", re.compile(digest))

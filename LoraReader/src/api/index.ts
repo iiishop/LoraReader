@@ -26,6 +26,7 @@ export type Asset = {
   metadata: Detection & Record<string, unknown>
   automatic: Detection
   covers: string[]
+  cover_stamps?: string[]
 }
 export type Picture = {
   filename: string
@@ -55,6 +56,33 @@ export type Scan = {
   library_id: string
   lora_files: Asset[]
   directories: string[]
+}
+export type ScanPhase =
+  | 'idle'
+  | 'switching'
+  | 'discovering'
+  | 'indexing'
+  | 'finalizing'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+export type ScanTask = {
+  job_id: string
+  library_id: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  phase: ScanPhase
+  force: boolean
+  discovered: number
+  processed: number
+  total: number
+  ready_count: number
+  snapshot_version: number
+  has_cached: boolean
+  partial: boolean
+  error: string
+  lora_files?: Asset[]
+  directories?: string[]
+  superseded_by?: string
 }
 export type Settings = {
   library_id?: string
@@ -107,9 +135,11 @@ export async function request<T>(
   library = '',
   body?: object,
   method = body ? 'POST' : 'GET',
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const invalidate = library ? observeScope?.(library) : undefined
-  const headers = new Headers()
+  const headers = new Headers(extraHeaders)
   if (library) headers.set('X-Library-Id', library)
   if (body && !(body instanceof FormData))
     headers.set('Content-Type', 'application/json')
@@ -118,6 +148,7 @@ export async function request<T>(
     cache: 'no-store',
     headers,
     body: body instanceof FormData ? body : JSON.stringify(body),
+    signal,
   })
   if (!res.ok) {
     const failure = new Failure(
@@ -129,10 +160,25 @@ export async function request<T>(
   }
   return res.json()
 }
-export function photo(url: string, id: string, version = 0) {
+export function photo(url: string, id: string, version: number | string = 0) {
   return (
-    '/api' + url + '&library_id=' + encodeURIComponent(id) + '&v=' + version
+    '/api' +
+    url +
+    '&library_id=' +
+    encodeURIComponent(id) +
+    '&v=' +
+    encodeURIComponent(String(version))
   )
+}
+export function assetCoverUrl(
+  asset: Asset,
+  index: number,
+  id: string,
+  fallbackVersion: number | string = 0,
+) {
+  const cover = asset.covers[index]
+  if (!cover) return ''
+  return photo(cover, id, asset.cover_stamps?.[index] ?? fallbackVersion)
 }
 export function message(e: unknown) {
   if (!(e instanceof Failure) || e.status >= 500)

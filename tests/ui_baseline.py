@@ -390,7 +390,7 @@ def states(page, empty):
     for title, endpoint, loading, ready in [
         ("组合配方", "lora-combinations", "正在读取配方", ".desk .empty"),
         ("库体检", "health", "正在读取体检", ".report"),
-        ("设置", "scan-all-loras?force=1", "正在扫描", ".title b"),
+        ("设置", "scan-tasks?force=1", "正在扫描", ".toast"),
     ]:
         # Hold only the first request. The retry must reach the real server.
         held = []

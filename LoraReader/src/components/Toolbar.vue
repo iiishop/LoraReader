@@ -12,6 +12,7 @@ import {
 import {
   busy,
   scanned,
+  scanState,
   assets,
   filters as f,
   query,
@@ -170,6 +171,23 @@ watch(
   },
   { flush: 'post' },
 )
+const statusText = computed(() => {
+  if (!busy.value) return ''
+  if (scanState.partial && assets.value.length) {
+    return (
+      '已就绪 ' +
+      assets.value.length +
+      (scanState.total ? ' / ' + scanState.total : '') +
+      ' · 后台扫描中'
+    )
+  }
+  if (scanned.value || assets.value.length) {
+    return scanState.total > 0
+      ? '正在更新 ' + scanState.processed + ' / ' + scanState.total
+      : '正在更新'
+  }
+  return busy.value
+})
 </script>
 <template>
   <header @keydown.esc="popup && !$event.isComposing && finish()">
@@ -179,15 +197,15 @@ watch(
         <option :value="true">包含子目录</option>
         <option :value="false">仅当前目录</option>
       </select>
-      <span v-if="scanned" class="muted">
+      <span v-if="scanned || assets.length" class="muted">
         匹配
         <b ref="digits">
           <i v-for="(d, i) in numbers" :key="i">{{ d }}</i>
         </b>
         / 全库 {{ assets.length }}
       </span>
-      <span v-if="busy" class="muted" role="status">{{
-        scanned ? '正在更新' : busy
+      <span v-if="statusText" class="muted" role="status">{{
+        statusText
       }}</span>
       <label class="search">
         <Search />

@@ -38,6 +38,7 @@ from .files import (
 )
 from .files import recover as recover_moves
 from .safetensors_meta import MODELS
+from .scan_tasks import ScanTaskManager
 
 PROJECT = Path(__file__).resolve().parent.parent
 
@@ -177,6 +178,9 @@ def create_app(state=None):
             data["library_id"] = hashlib.sha256(data["lora_path"].encode()).hexdigest()
         return data
 
+    scan_manager = ScanTaskManager(state, lock, settings)
+    app.extensions["scan_manager"] = scan_manager
+
     @app.before_request
     def prepare():
         if request.headers.get(
@@ -185,7 +189,15 @@ def create_app(state=None):
             raise Forbidden()
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
             raise Forbidden()
-        if request.endpoint in ("static", "home", "icon", "select", "models", None):
+        if request.endpoint in (
+            "static",
+            "home",
+            "icon",
+            "select",
+            "models",
+            "scan_task_status",
+            None,
+        ):
             return
         lock.acquire()
         g.locked = True
@@ -276,6 +288,7 @@ def create_app(state=None):
             recover(previous, state)
         library_id = uuid4().hex
         save(config, {"lora_path": str(Path(base).resolve()), "library_id": library_id})
+        scan_manager.cancel_except(library_id)
         return {"status": "success", "library_id": library_id}
 
     @app.get("/select-folder")
@@ -341,8 +354,62 @@ def create_app(state=None):
             "current_path": folder or "/",
         }
 
+    @app.post("/scan-tasks")
+    def start_scan_task():
+        data = request.get_json(silent=True)
+        if data is not None and not isinstance(data, dict):
+            raise BadRequest()
+        force = bool(
+            (data or {}).get("force") or request.args.get("force") in ("1", "true")
+        )
+        return scan_manager.start(g.root, g.library_id, force=force)
+
+    @app.get("/scan-tasks/<job_id>")
+    def scan_task_status(job_id):
+        # Validate current library identity under a brief lock, then release before
+        # waiting so polling never blocks preview/detail/config requests.
+        with lock:
+            current = settings()
+            base = current.get("lora_path")
+            library_id = current.get("library_id")
+            expected = request.headers.get(
+                "X-Library-Id", request.args.get("library_id")
+            )
+            if expected is not None and expected != library_id:
+                raise Conflict("Library changed")
+            if not base:
+                raise Conflict("Select a library first")
+            root = Path(base)
+            if not root.is_absolute() or not root.is_dir() or root.resolve() != root:
+                raise NotFound("Library unavailable")
+        try:
+            since = int(request.args.get("since", "-1"))
+            wait_ms = int(request.args.get("wait", "0"))
+        except ValueError:
+            raise BadRequest("Invalid scan task query") from None
+        result = scan_manager.status(job_id, library_id, since=since, wait_ms=wait_ms)
+        if result is None:
+            raise NotFound("Scan task not found")
+        return result
+
+    @app.delete("/scan-tasks/<job_id>")
+    def cancel_scan_task(job_id):
+        result = scan_manager.cancel(job_id, g.library_id)
+        if result is None:
+            raise NotFound("Scan task not found")
+        return result
+
     @app.get("/health")
     def health():
+        if request.method != "HEAD":
+            scan_job = request.headers.get("X-Scan-Job", request.args.get("scan_job"))
+            cached_only = request.args.get("cached") in ("1", "true")
+            if scan_job or cached_only:
+                items = scan_manager.available_items(
+                    g.library_id, job_id=scan_job, allow_active=cached_only
+                )
+                if items is not None:
+                    return index.health(items)
         return index.health(
             index.scan(g.root, state, {}, ephemeral=request.method == "HEAD")
         )
@@ -415,6 +482,10 @@ def create_app(state=None):
         changed, inverse = costumes.edit_preview(rows, owned, change, undo)
         if changed:
             save(side, record)
+            scan_manager.note_mutation(
+                g.library_id,
+                folder.relative_to(g.root).as_posix() if folder != g.root else "",
+            )
         result = {
             "status": "success",
             "changed": changed,
@@ -470,6 +541,12 @@ def create_app(state=None):
                             raise Conflict("Costume preview changed")
             record[ALIASES.get(k, k)] = v
         save(side, record)
+        scan_manager.note_mutation(
+            g.library_id,
+            model.parent.relative_to(g.root).as_posix()
+            if model.parent != g.root
+            else "",
+        )
         return {"status": "success", "has_config": True}
 
     @app.get("/preview")
@@ -528,6 +605,7 @@ def create_app(state=None):
             recover(g.root, state)
         else:
             path.unlink()
+        scan_manager.note_mutation(g.library_id, folder)
         return {"status": "success"}
 
     @app.get("/previews")
@@ -552,6 +630,10 @@ def create_app(state=None):
                 model.stem,
                 costumes.reserved_previews(model),
                 cover=pics[0] if pics else None,
+            )
+            scan_manager.note_mutation(
+                g.library_id,
+                folder.relative_to(g.root).as_posix() if folder != g.root else "",
             )
             return {
                 "status": "success",
@@ -592,6 +674,10 @@ def create_app(state=None):
                 g.root, model, pics, {a.name: other.name, b.name: main.name}
             )
             move_batch(g.root, state, [(a, temp), (b, main), (temp, other)], updates)
+            scan_manager.note_mutation(
+                g.library_id,
+                folder.relative_to(g.root).as_posix() if folder != g.root else "",
+            )
         return {"status": "success"}
 
     @app.post("/move-lora")
@@ -614,6 +700,14 @@ def create_app(state=None):
             costumes.updates(g.root, model, pics, {name: name for name in pics}, dst)
         )
         move_batch(g.root, state, pairs, updates)
+        scan_manager.note_mutation(
+            g.library_id,
+            src.relative_to(g.root).as_posix() if src != g.root else "",
+        )
+        scan_manager.note_mutation(
+            g.library_id,
+            dst.relative_to(g.root).as_posix() if dst != g.root else "",
+        )
         return {"status": "success", "moved_files": names}
 
     def checked_recipe(key):
@@ -645,10 +739,29 @@ def create_app(state=None):
             if request.method == "DELETE":
                 recipes.delete(folder)
                 return {"status": "success"}
-        assets = {
-            a["rel_path"]: a
-            for a in index.scan(g.root, state, {}, ephemeral=request.method == "HEAD")
-        }
+        available = None
+        if request.method == "GET":
+            available = scan_manager.available_items(
+                g.library_id,
+                job_id=request.headers.get("X-Scan-Job", request.args.get("scan_job")),
+                allow_active=True,
+            )
+        elif request.method in ("POST", "PUT"):
+            active_items = scan_manager.available_items(g.library_id, allow_active=True)
+            if active_items:
+                by_rel = {a["rel_path"]: a for a in active_items}
+                requested = payload().get("loras")
+                if isinstance(requested, list) and all(
+                    isinstance(m, dict)
+                    and (not m.get("rel_path") or m.get("rel_path") in by_rel)
+                    for m in requested
+                ):
+                    available = active_items
+        if available is None:
+            available = index.scan(
+                g.root, state, {}, ephemeral=request.method == "HEAD"
+            )
+        assets = {a["rel_path"]: a for a in available}
         if request.method in ("POST", "PUT"):
             return recipes.write(g.root, payload(), assets, key)
         if key:

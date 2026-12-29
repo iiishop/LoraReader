@@ -481,9 +481,9 @@ def motion_feedback(page, root):
     scan = button(page, "重新扫描")
     page.set_viewport_size({"width": 1280, "height": 760})
     held = []
-    page.route("**/scan-all-loras?force=1", lambda route: held.append(route), times=1)
+    page.route("**/scan-tasks?force=1", lambda route: held.append(route), times=1)
     top = scan.evaluate("e=>e.getBoundingClientRect().top")
-    with page.expect_request("**/scan-all-loras?force=1"):
+    with page.expect_request("**/scan-tasks?force=1"):
         scan.click()
     expect(page.locator(".desk [role=status]")).to_contain_text("更新中")
     expect(page.locator(".banner")).to_have_count(0)
@@ -499,10 +499,10 @@ def motion_feedback(page, root):
         "seen.has('bar') && seen.has('.findings article:not([inert])')"
     )
     print("PASS stable rescan top", top)
-    page.route("**/scan-all-loras?force=1", lambda r: r.abort(), times=1)
+    page.route("**/scan-tasks?force=1", lambda r: r.abort(), times=1)
     scan.click()
     expect(page.locator(".banner.danger")).to_contain_text("仍显示上次扫描结果")
-    with page.expect_request("**/scan-all-loras?force=1"):
+    with page.expect_request("**/scan-tasks?force=1"):
         button(page, "重试").click()
     toasts = page.locator(".notices > div:not([inert]) .toast")
     expect(toasts).to_have_count(2)
@@ -560,8 +560,9 @@ def retry_after_library_change(page, url, app, root):
         writes = []
 
         def record(request):
-            if request.method != "GET":
-                writes.append(urlsplit(request.url).path)
+            path = urlsplit(request.url).path
+            if request.method != "GET" and path != "/api/scan-tasks":
+                writes.append(path)
 
         page.on("request", record)
         page.route("**/config", switch, times=1)
@@ -1023,16 +1024,18 @@ def narrow_scan_actions(page, url, empty):
     sort.focus()
     tab_to("换个目录")
     rescan = tab_to("重新扫描")
-    with page.expect_request("**/scan-all-loras?force=1"):
+    with page.expect_request("**/scan-tasks?force=1"):
         click_center(rescan)
     expect(button(page, "换个目录")).to_be_visible()
     sort.focus()
     click_center(tab_to("换个目录"))
     page.locator(".setup input").focus()
     force = tab_to("强制重扫")
-    with page.expect_request("**/scan-all-loras?force=1"):
+    with page.expect_request("**/scan-tasks?force=1"):
         click_center(force)
-    expect(button(page, "换个目录")).to_be_visible()
+    # Completion stays on Settings without hijacking the active page or focus.
+    expect(page.locator(".toast")).to_contain_text("扫描完成")
+    expect(page.locator(".setup")).to_be_visible()
     print("PASS narrow scan actions and hover pause", empty.name)
 
 
@@ -1053,11 +1056,19 @@ def scan_feedback(page, url, app, root):
     button(page, "设置").click()
     force = button(page, "强制重扫")
     primary = page.locator(".setup .primary").bounding_box()
-    assert abs(force.bounding_box()["y"] - primary["y"] - primary["height"] - 12) < 1
+    setup_gap = float(
+        page.locator(".setup")
+        .evaluate("e => getComputedStyle(e).rowGap")
+        .removesuffix("px")
+    )
+    assert (
+        abs(force.bounding_box()["y"] - primary["y"] - primary["height"] - setup_gap)
+        < 1
+    )
     assert page.locator(".setup input").bounding_box()["height"] < 60
     held = []
-    page.route("**/scan-all-loras?force=1", held.append, times=1)
-    with page.expect_request("**/scan-all-loras?force=1"):
+    page.route("**/scan-tasks?force=1", held.append, times=1)
+    with page.expect_request("**/scan-tasks?force=1"):
         force.click()
     expect(page.locator(".setup")).to_contain_text("正在扫描")
     expect(page.locator(".banner")).to_have_count(0)
@@ -1124,8 +1135,8 @@ def scan_feedback(page, url, app, root):
     expect(page.locator(".findings:not([inert])")).to_be_visible()
     button(page, "设置").click()
     page.locator(".setup input").fill(str(empty))
-    page.route("**/scan-all-loras", held.append, times=1)
-    with page.expect_request("**/scan-all-loras"):
+    page.route("**/scan-tasks", held.append, times=1)
+    with page.expect_request("**/scan-tasks"):
         button(page, "切换目录").click()
     expect(page.locator(".scan-grid")).to_be_visible()
     expect(page.locator(".title b,.card,.report,.toast")).to_have_count(0)

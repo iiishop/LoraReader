@@ -27,7 +27,7 @@ import {
   scanned,
 } from '../stores/library'
 import { tag, empty } from '../stores/catalog'
-import { photo, type Asset } from '../api'
+import { assetCoverUrl, type Asset } from '../api'
 import {
   layout,
   intersects,
@@ -86,7 +86,7 @@ function step(a: Asset, d: number) {
   position.set(a.rel_path, (pic(a) + a.covers.length + d) % a.covers.length)
 }
 function src(a: Asset) {
-  return photo(a.covers[pic(a)], library.value, revision.value)
+  return assetCoverUrl(a, pic(a), library.value, revision.value)
 }
 function open(a: Asset, i: number, e: Event) {
   current.value = i
@@ -196,18 +196,26 @@ watch(
       masonrySlots = undefined
       return
     }
-    // A same-library rescan invalidates image URLs. Preserve only the slots
-    // when the layout and model order are unchanged, and reload the pixels.
+    // A same-library rescan or cover-stamp update may refresh image URLs.
+    // Preserve existing masonry slots when layout inputs and model order are
+    // unchanged, and carry forward measured per-path slots on progressive batches.
     if (
       masonry.value &&
-      version !== oldVersion &&
       inputs === oldInputs &&
-      rows.length === previous?.length &&
+      oldMode === mode &&
+      previous &&
+      rows.length === previous.length &&
       rows.every((a, i) => a.rel_path === previous[i].rel_path)
     )
       return
+    const priorSlots =
+      masonry.value && inputs === oldInputs && oldMode === mode && previous
+        ? new Map(previous.map((a, i) => [a.rel_path, slots.value[i]]))
+        : undefined
     slots.value = rows.map((a) =>
-      masonry.value && a.covers.length ? (ratios.get(src(a)) ?? 1.25) : 1.25,
+      masonry.value && a.covers.length
+        ? (priorSlots?.get(a.rel_path) ?? ratios.get(src(a)) ?? 1.25)
+        : 1.25,
     )
   },
   { immediate: true },
@@ -381,71 +389,85 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(frame)
 })
 
+const planPaths = computed(() => results.value.map((a) => a.rel_path))
 // Preserve the leading visible card, or the active keyboard target, across
-// repacking. Apply scroll after Vue has committed the new scroll extent.
-watch([plan, viewport, inset], ([next], [old, oldHeight, oldInset]) => {
-  const s = scroller.value
-  if (!s || !old.size) return
-  if (pinned && results.value[pinned.i]?.rel_path !== pinned.path)
-    pinned = undefined
-  const oldTop = s.scrollTop - oldInset
-  const active = old.items[current.value]
-  const focused =
-    active &&
-    grid.value?.contains(document.activeElement) &&
-    intersects(active, oldTop, oldTop + oldHeight)
-  if (!focused && (!s.scrollTop || oldTop < 0)) return
-  const action =
-    focused &&
-    grid.value?.querySelector<HTMLElement>('.quick button:focus-visible')
-  // Keep the same anchor through successive image batches. A different
-  // column may acquire an earlier visible index after each repack.
-  const anchor = focused
-    ? active
-    : (pinned && old.items[pinned.i]) ||
-      old.items.find((t) => intersects(t, oldTop, oldTop + oldHeight))
-  const target = anchor && next.items[anchor.i]
-  if (!anchor || !target) return
-  // Packing the buffer must not scroll a partially visible focused card.
-  if (
-    oldHeight === viewport.value &&
-    oldInset === inset.value &&
-    old.size === next.size &&
-    anchor.y === target.y &&
-    anchor.bottom === target.bottom
-  )
-    return
-  const original = pinned?.i === anchor.i ? pinned.offset : oldTop - anchor.y
-  const offset = Math.min(original, Math.max(0, target.bottom - target.y - 48))
-  // Clamp the focused tile before the virtual window can unmount it.
-  const y = target.y + offset
-  top.value = focused
-    ? Math.max(
-        0,
-        Math.min(target.y, Math.max(y, target.bottom - viewport.value)),
-      )
-    : Math.max(0, y)
-  nextTick(() => {
-    s.scrollTop = top.value + inset.value
-    // A layout change moves the button without firing focusin.
-    // Recheck ownership after Vue has placed it and restored the card.
-    if (action && action === document.activeElement) revealQuickAction(action)
-    pinned = {
-      path: results.value[anchor.i]?.rel_path,
-      i: anchor.i,
-      offset: original,
-      scroll: s.scrollTop,
+// repacking and progressive background scan batches. Apply scroll after Vue
+// has committed the new scroll extent.
+watch(
+  [plan, viewport, inset, planPaths],
+  ([next, , , nextPaths], [old, oldHeight, oldInset, oldPaths]) => {
+    const s = scroller.value
+    if (!s || !old.size) return
+    if (pinned && nextPaths[pinned.i] !== pinned.path) {
+      const relocated = nextPaths.indexOf(pinned.path)
+      if (relocated >= 0) pinned = { ...pinned, i: relocated }
+      else pinned = undefined
     }
-    update()
-  })
-})
+    const oldTop = s.scrollTop - oldInset
+    const active = old.items[current.value]
+    const focused =
+      active &&
+      grid.value?.contains(document.activeElement) &&
+      intersects(active, oldTop, oldTop + oldHeight)
+    if (!focused && (!s.scrollTop || oldTop < 0)) return
+    const action =
+      focused &&
+      grid.value?.querySelector<HTMLElement>('.quick button:focus-visible')
+    // Keep the same anchor through successive image batches and progressive
+    // catalog insertions by tracking rel_path rather than positional index.
+    const anchor = focused
+      ? active
+      : (pinned && old.items[pinned.i]) ||
+        old.items.find((t) => intersects(t, oldTop, oldTop + oldHeight))
+    if (!anchor) return
+    const anchorPath =
+      (!focused && pinned && oldPaths[pinned.i] === pinned.path
+        ? pinned.path
+        : oldPaths[anchor.i]) || ''
+    const targetIndex = anchorPath ? nextPaths.indexOf(anchorPath) : anchor.i
+    const target = targetIndex >= 0 ? next.items[targetIndex] : undefined
+    if (!target) return
+    if (focused && current.value !== targetIndex) current.value = targetIndex
+    // Packing the buffer must not scroll a partially visible focused card.
+    if (
+      oldHeight === viewport.value &&
+      oldInset === inset.value &&
+      old.size === next.size &&
+      anchor.y === target.y &&
+      anchor.bottom === target.bottom
+    )
+      return
+    const original =
+      pinned && pinned.path === anchorPath ? pinned.offset : oldTop - anchor.y
+    const offset = Math.min(
+      original,
+      Math.max(0, target.bottom - target.y - 48),
+    )
+    // Clamp the focused tile before the virtual window can unmount it.
+    const y = target.y + offset
+    top.value = focused
+      ? Math.max(
+          0,
+          Math.min(target.y, Math.max(y, target.bottom - viewport.value)),
+        )
+      : Math.max(0, y)
+    nextTick(() => {
+      s.scrollTop = top.value + inset.value
+      // A layout change moves the button without firing focusin.
+      // Recheck ownership after Vue has placed it and restored the card.
+      if (action && action === document.activeElement) revealQuickAction(action)
+      pinned = {
+        path: nextPaths[targetIndex],
+        i: targetIndex,
+        offset: original,
+        scroll: s.scrollTop,
+      }
+      update()
+    })
+  },
+)
 watch([width, viewport, inset], cancelFlip)
 watch(revision, () => {
-  stopFlight()
-  cancelFlip()
-  position.clear()
-  ratios.clear()
-  loaded.clear()
   bad.clear()
 })
 watch(filters, () => {
@@ -552,8 +574,14 @@ function enterEmpty(el: Element) {
 <template>
   <div class="scroll" ref="scroller" @scroll="update">
     <Toolbar v-model:masonry="masonry" v-model:density="density" />
+    <div v-if="busy && !scanned && !assets.length" class="scan-progress">
+      <strong>{{ busy }}</strong>
+      <span class="muted"
+        >首批模型就绪后将自动显示，扫描期间可先切换页面、调整筛选或更换目录</span
+      >
+    </div>
     <div
-      v-if="busy && !scanned"
+      v-if="busy && !scanned && !assets.length"
       class="scan-grid"
       aria-hidden="true"
       :style="{

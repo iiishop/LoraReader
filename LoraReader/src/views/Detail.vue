@@ -23,6 +23,7 @@ import {
   detailAsset,
   message,
   photo,
+  assetCoverUrl,
   Failure,
   type Asset,
   type Config,
@@ -37,6 +38,8 @@ import {
   revision,
   assets,
   scan,
+  scanState,
+  patchAsset,
   folders,
   filters,
   reset,
@@ -138,10 +141,9 @@ const queue = ref<Upload[]>([])
 
 const flight = useFlight()
 const version = revision.value
-const initial = model.covers[props.initial]
 const origin = props.origin?.image
 const waitingForHero = ref(true)
-const initialUrl = initial && photo(initial, id, version)
+const initialUrl = assetCoverUrl(model, props.initial, id, version)
 function validOrigin(opening = false) {
   const scroll = origin?.closest<HTMLElement>('.scroll')
   return (
@@ -158,14 +160,15 @@ function validOrigin(opening = false) {
   )
 }
 const coverUrl = computed(() => {
-  const cover = model.covers[index.value]
+  const asset = current.value
+  const cover = asset.covers[index.value]
   if (
     !cover ||
     (picture.value &&
       picture.value.url !== cover + '&image_id=' + picture.value.image_id)
   )
     return ''
-  return photo(cover, id, version)
+  return assetCoverUrl(asset, index.value, id, version)
 })
 
 // Keep the already decoded card visible while the snapshot or its digest URL
@@ -808,9 +811,26 @@ async function write(action: () => Promise<void>) {
       nextTick(() => (alertBox.value ?? readError.value)?.focus())
   }
 }
+async function syncCatalog() {
+  // While a background library scan is active, patch the edited model locally
+  // so Detail stays responsive; the backend already noted the mutation and
+  // reconciles this folder before committing the background scan.
+  if (scanState.active && data.value) {
+    const snap = data.value
+    patchAsset(model.rel_path, (asset) => ({
+      ...asset,
+      config: snap.config,
+      has_config: snap.has_config,
+      covers: snap.items.map((p) => p.url.split('&image_id=')[0]),
+      cover_stamps: snap.items.map((p) => p.image_id),
+    }))
+    return
+  }
+  await scan(false, undefined, id)
+}
 async function reloadPictures(identity?: string, filename?: string) {
   await refresh(identity, filename)
-  await scan(false, undefined, id)
+  await syncCatalog()
   if (problem.value) issue.value = problem.value
 }
 function remove() {
@@ -845,7 +865,7 @@ function swap() {
       swapping.value = undefined
       if (ordinal.value < 0 && items.value.length) all.value = true
     }
-    await scan(false, undefined, id)
+    await syncCatalog()
     if (problem.value) issue.value = problem.value
   })
 }
@@ -918,7 +938,7 @@ function save(
     })
     await refresh()
     if (!data.value) uncertain.value = true
-    await scan(false, undefined, id)
+    await syncCatalog()
     if (problem.value) issue.value = problem.value
     if (!data.value || problem.value) return
     editor.value?.saved()

@@ -7,11 +7,12 @@ import {
   scopeUncertain,
   problem,
   busy,
+  scanState,
   readHealth,
   type Health,
   filters,
   reset,
-  revision,
+  catalogRevision,
   scan,
 } from '../stores/library'
 import type { Asset } from '../api'
@@ -30,13 +31,25 @@ const { data: snapshot, load, clear, error, loading } = useLatest<Health>()
 // snapshot mounted across same-library refreshes for focus and reflow.
 const data = shallowRef<Health>()
 const pending = computed(
-  () =>
-    !!busy.value ||
-    loading.value ||
-    !!problem.value ||
-    !!error.value ||
-    !scanned.value,
+  () => loading.value || !!problem.value || !!error.value || !scanned.value,
 )
+const statusText = computed(() => {
+  if (busy.value) {
+    if (data.value) {
+      return scanState.total > 0
+        ? '更新中 ' + scanState.processed + ' / ' + scanState.total
+        : '更新中'
+    }
+    return busy.value
+  }
+  return loading.value
+    ? '正在读取体检'
+    : error.value
+      ? '读取失败'
+      : problem.value
+        ? '扫描失败'
+        : '体检完成'
+})
 const vGroup = useSelection('[aria-pressed=true]')
 const leaveRow = exitAt(-4, 0.12)
 const tabs = ref<HTMLElement>()
@@ -135,10 +148,11 @@ watch(
   { flush: 'post' },
 )
 watch(
-  [revision, busy],
+  [catalogRevision, busy],
   () => {
-    if (busy.value) clear()
-    else if (scanned.value && !problem.value) refresh()
+    if (busy.value) {
+      if (!data.value) clear()
+    } else if (scanned.value && !problem.value) refresh()
   },
   { immediate: true },
 )
@@ -156,19 +170,14 @@ function filter(name: string) {
     <div class="line">
       <h1>库体检</h1>
       <span class="muted" role="status">
-        {{
-          (busy && data ? '更新中' : busy) ||
-          (loading
-            ? '正在读取体检'
-            : error
-              ? '读取失败'
-              : problem
-                ? '扫描失败'
-                : '体检完成')
-        }}
-        <template v-if="!pending">· {{ assets.length }} 枚</template>
+        {{ statusText }}
+        <template v-if="!pending && !busy">· {{ assets.length }} 枚</template>
       </span>
-      <button class="push" :disabled="!!busy || loading" @click="scan(true)">
+      <button
+        class="push"
+        :disabled="(!!busy && scanState.force) || loading"
+        @click="scan(true)"
+      >
         <component :is="busy ? Loader : RefreshCw" class="scan-icon" />
         重新扫描
       </button>
