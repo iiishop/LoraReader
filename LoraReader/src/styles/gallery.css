@@ -1001,6 +1001,8 @@ dialog.model-detail {
   --detail-height: min(720px, 100dvh - 2 * var(--edge));
   height: var(--detail-height);
   overflow: hidden auto;
+  scrollbar-width: none;
+  padding-right: 39px;
   overflow-wrap: anywhere;
   transform-origin: top left;
   scroll-padding: 68px 0 calc(16px + var(--receipt-height, 0px));
@@ -1430,7 +1432,7 @@ h3 {
   border-top: 1px solid var(--line);
 }
 /* Cover the sticky footer's full bleed at the raised edge of the tilted plate. */
-.model-detail:has(.draft-actions) .detail-plate {
+.model-detail:has(.draft-actions) :is(.detail-plate, .detail-rail-plane) {
   height: calc(var(--detail-height) + 8px);
 }
 .model-detail:has(.draft-actions) {

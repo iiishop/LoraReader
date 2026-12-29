@@ -488,7 +488,11 @@ async function focus(i: number, returning = false) {
 defineExpose({
   async restore(a: Asset, index: number, shot?: ReturnType<typeof capture>) {
     pinned = undefined
-    const i = results.value.findIndex((x) => x.rel_path === a.rel_path)
+    const sameAsset = (x: Asset) =>
+      x.rel_path === a.rel_path &&
+      x.file_size === a.file_size &&
+      x.mtime_ns === a.mtime_ns
+    const i = results.value.findIndex(sameAsset)
     if (i >= 0) {
       position.set(a.rel_path, index)
       if (
@@ -501,20 +505,19 @@ defineExpose({
         ratios.set(url, ratio)
       }
     }
-    await focus(i >= 0 ? i : current.value, true)
+    await focus(i >= 0 ? i : (entry.value ?? 0), true)
     const item = results.value[i],
       s = scroller.value
+    if (!s || !item || !sameAsset(item)) return
+    const card = s.querySelector<HTMLElement>('[data-card="' + i + '"]')
     if (
-      !s ||
-      !item ||
-      item.rel_path !== a.rel_path ||
-      pic(item) !== index ||
-      !item.covers[index]
+      !card ||
+      card.closest('article')?.dataset.path !== a.rel_path ||
+      !inView(card, s)
     )
       return
-    const image = s.querySelector<HTMLImageElement>(
-      '[data-card="' + i + '"] img',
-    )
+    if (pic(item) !== index || !item.covers[index]) return { card }
+    const image = card.querySelector('img')
     const url = src(item)
     if (
       !image ||
@@ -525,8 +528,9 @@ defineExpose({
       bad.has(url) ||
       !inView(image, s)
     )
-      return
+      return { card }
     return {
+      card,
       image,
       url,
       fit: masonry.value ? ('contain' as const) : ('cover' as const),

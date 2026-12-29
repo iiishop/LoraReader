@@ -27,6 +27,8 @@ def trace(page):
           const img=f||hero
           motionFrames.push({
             fly:!!f,open:dialog.open,
+            plate:rect(plate),rail:rect(dialog.querySelector('.detail-rail-plane')),
+            scroll:dialog.scrollTop,content:rect(dialog.querySelector(".detail-content")),
             angle:parseFloat(getComputedStyle(img).rotate)||0,
             back:parseFloat(getComputedStyle(plate||dialog).rotate)||0,
             box:rect(img),cards:cards.map(rect),
@@ -90,6 +92,59 @@ def check(page):
         for f in opening
     )
     print("PASS", len(opening), len(closing), "moving frames")
+
+
+def deep_return(page):
+    card = page.locator(".grid .card").first
+    panel = page.locator(".model-detail")
+    for escape in (False, True):
+        trace(page)
+        card.click()
+        expect(panel.locator(".detail-plate")).to_have_css("transform", "none")
+        rail = panel.get_by_role("scrollbar", name="详情滚动条")
+        expect(rail).to_be_visible()
+        r = panel.bounding_box()
+        # Inside the tilted left edge but outside the scrollport.
+        page.mouse.click(r["x"] - 4, r["y"] + 70)
+        expect(panel).to_have_js_property("open", True)
+        thumb = rail.locator("span").bounding_box()
+        page.mouse.move(
+            thumb["x"] + thumb["width"] / 2, thumb["y"] + thumb["height"] / 2
+        )
+        page.mouse.down()
+        page.mouse.move(r["x"] + r["width"] + 60, r["y"] + 700, steps=8)
+        page.mouse.up()
+        expect(panel).to_have_js_property("open", True)
+        assert panel.evaluate("el=>el.scrollTop>500")
+        rail.press("Home")
+        expect(panel).to_have_js_property("scrollTop", 0)
+        rail.hover()
+        page.mouse.wheel(0, 180)
+        expect(panel).to_have_js_property("scrollTop", 180)
+        expect(rail).to_have_attribute("aria-valuenow", "180")
+        rail.press("End")
+        assert panel.evaluate("el=>el.scrollTop===el.scrollHeight-el.clientHeight")
+        if escape:
+            page.keyboard.press("Escape")
+        else:
+            # The upper right gray sliver was covered by the native bar.
+            page.mouse.click(r["x"] + r["width"] - 3, r["y"] + 70)
+        expect(
+            page.locator(".model-detail,.detail-shade,.detail-source")
+        ).to_have_count(0)
+        expect(card).to_be_focused()
+        frames = page.evaluate("()=>{cancelAnimationFrame(tick);return motionFrames}")
+        assert all(f["plate"] == f["rail"] for f in frames)
+        leaving = [f for f in frames if not f["open"]]
+        assert len(leaving) >= 2 and not any(f["fly"] for f in leaving)
+        assert all(c[1] > 0 for f in leaving for c in f["cards"])
+        assert leaving[0]["plate"][2] > 400
+        assert leaving[0]["scroll"] > 500
+        assert all(f["scroll"] == leaving[0]["scroll"] for f in leaving)
+        assert leaving[-1]["content"][2] < leaving[0]["content"][2] * 0.6
+        target = card.bounding_box()
+        assert abs(leaving[-1]["plate"][2] - target["width"]) <= 2
+    print("PASS tilted rail, edges, deep mask and Escape return")
 
 
 def interrupted(page):
@@ -164,7 +219,9 @@ def run(browser, tmp):
             }
             for name in ("Cloud", "Night", "Frost")
         ]
-        model.with_suffix(".json").write_text(json.dumps({"costumes": rows}))
+        model.with_suffix(".json").write_text(
+            json.dumps({"costumes": rows, "description": "long line\n" * 80})
+        )
     with serve(tmp / "state") as url:
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.set_default_timeout(5000)
@@ -172,6 +229,7 @@ def run(browser, tmp):
         choose(page, root)
         settle(page)
         check(page)
+        deep_return(page)
         interrupted(page)
         page.get_by_title("瀑布流").click()
         expect(page.locator(".grid article[style*=transform]")).to_have_count(0)
@@ -192,6 +250,6 @@ def run(browser, tmp):
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     with TemporaryDirectory() as tmp, sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(ignore_default_args=["--hide-scrollbars"])
         run(browser, Path(tmp))
         browser.close()

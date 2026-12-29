@@ -18,10 +18,10 @@ const { motion, rollDigits, usePlate, flipVisible, leave } =
 afterAll(() => vi.unstubAllGlobals())
 
 it('shares the 500ms display curve on entry and return', async () => {
-  const { detailDuration, returnDuration, detailEase } =
+  const { detailDuration, detailReturnDuration, detailEase } =
     await import('./motion')
   expect(detailDuration).toBe(0.5)
-  expect(returnDuration).toBe(detailDuration)
+  expect(detailReturnDuration()).toBe(detailDuration)
   // At parameter t=.5 the cubic curve crosses x=.3125, y=.5375.
   expect(detailEase(0.3125)).toBeCloseTo(0.5375, 2)
 })

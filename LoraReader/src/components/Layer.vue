@@ -25,6 +25,7 @@ function rewind() {
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { motion, mountDetail, type CardOrigin } from '../composables/motion'
+import DetailRail from './DetailRail.vue'
 const props = defineProps<{
   label: string
   kind?: string
@@ -34,14 +35,29 @@ const emit = defineEmits<{ close: [] }>()
 const root = ref<HTMLDialogElement>()
 let tween: ReturnType<typeof motion>
 let release: (() => void) | undefined
-function outside(e: MouseEvent) {
-  const r = root.value!.getBoundingClientRect()
-  if (
-    e.clientX < r.left ||
-    (props.kind === 'model-detail' &&
-      (e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom))
+// Let browser hit testing account for the transformed, rounded plate,
+// including the slivers outside the dialog's rectangular scrollport.
+let pressedOutside = false
+function onShade(e: MouseEvent) {
+  return (
+    e.target === root.value &&
+    !document.elementsFromPoint(e.clientX, e.clientY).includes(plate.value!)
   )
-    emit('close')
+}
+const plate = ref<HTMLElement>()
+// Fixed children are outside the scrollport's native wheel chain.
+function wheel(e: WheelEvent) {
+  const el = root.value!
+  if (e.ctrlKey || !e.deltaY || e.defaultPrevented) return
+  e.preventDefault()
+  const unit = e.deltaMode === 2 ? el.clientHeight : e.deltaMode === 1 ? 40 : 1
+  el.scrollTop += e.deltaY * unit
+}
+function outside(e: MouseEvent) {
+  if (props.kind === 'model-detail') {
+    if (pressedOutside && onShade(e)) emit('close')
+    pressedOutside = false
+  } else if (e.clientX < root.value!.getBoundingClientRect().left) emit('close')
 }
 const token = crypto.randomUUID()
 async function back() {
@@ -84,12 +100,25 @@ onBeforeUnmount(() => {
       }
     "
     @cancel.prevent="emit('close')"
+    :id="kind === 'model-detail' ? token : undefined"
+    @pointerdown.capture="
+      (e) => {
+        if (plate && e.isPrimary) pressedOutside = onShade(e)
+      }
+    "
     @click.self="outside"
   >
     <div
       v-if="kind === 'model-detail'"
+      ref="plate"
       class="detail-plate"
+      @wheel="wheel"
       aria-hidden="true"
+    />
+    <DetailRail
+      v-if="kind === 'model-detail'"
+      :controls="token"
+      @wheel="wheel"
     />
     <slot />
   </dialog>

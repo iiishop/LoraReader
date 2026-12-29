@@ -381,26 +381,59 @@ dialog.model-detail {
   background: transparent;
   box-shadow: none;
 }
-.model-detail[style*='--reveal'] > div:not(.detail-plate) > :not(.costume-fan) {
+.model-detail[style*='--reveal'] > .detail-content > :not(.costume-fan) {
   opacity: var(--reveal);
 }
-.model-detail .detail-plate {
+.model-detail :is(.detail-plate, .detail-rail-plane) {
   position: fixed;
   top: inherit;
   left: inherit;
   width: inherit;
   height: inherit;
   border-radius: inherit;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  box-shadow: var(--raised);
-  pointer-events: none;
-  z-index: -1;
   transform-origin: center;
   rotate: calc(-1.6deg * var(--tilt, 1));
 }
+.model-detail .detail-plate {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--raised);
+  z-index: -1;
+}
+.model-detail .detail-rail-plane {
+  pointer-events: none;
+  z-index: 4;
+}
+.detail-rail {
+  position: absolute;
+  inset: 20px 4px 20px auto;
+  width: 16px;
+  pointer-events: auto;
+  touch-action: none;
+  border-radius: 8px;
+}
+.detail-rail::before,
+.detail-rail span {
+  position: absolute;
+  inset: 0 5px;
+  border-radius: 4px;
+  background: var(--line);
+  content: '';
+}
+.detail-rail span {
+  background: var(--muted);
+}
+@media (forced-colors: active) {
+  .detail-rail span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
+.detail-rail:is(:hover, .dragging) span {
+  inset-inline: 4px;
+}
 @media (max-width: 959px), (max-height: 480px) {
-  .model-detail .detail-plate {
+  .model-detail :is(.detail-plate, .detail-rail-plane) {
     rotate: calc(-1deg * var(--tilt, 1));
   }
 }
