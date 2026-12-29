@@ -3,7 +3,7 @@ import sys
 
 import pytest
 from test_comfy_loader import host as host_fixture
-from test_comfy_loader import row, run
+from test_comfy_loader import loader, row, run
 
 host = host_fixture
 
@@ -331,7 +331,6 @@ def test_constant_branch(kind):
 
 
 def test_only_active_and_sha_fallback(host):
-    from test_comfy_loader import loader
 
     from naiba_adapter import guard_graph
 
